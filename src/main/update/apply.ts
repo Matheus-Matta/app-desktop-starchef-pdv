@@ -5,14 +5,14 @@
  *   linux-zip  o mesmo no Linux
  *   linux-deb  .deb: pede a senha do administrador (pkexec) para instalar e reabre
  */
-import { dirname, join } from "node:path";
+import { posix, win32 } from "node:path";
 
 import type { UpdateKind } from "../../shared/ipc.ts";
 
 export const UNINSTALLER = "Uninstall StarChef Desktop.exe";
 
 export function detectKind(platform: NodeJS.Platform, execPath: string, exists: (p: string) => boolean): UpdateKind | null {
-  if (platform === "win32") return exists(join(dirname(execPath), UNINSTALLER)) ? "win-setup" : "win-zip";
+  if (platform === "win32") return exists(win32.join(win32.dirname(execPath), UNINSTALLER)) ? "win-setup" : "win-zip";
   if (platform === "linux") return execPath.startsWith("/opt/") ? "linux-deb" : "linux-zip";
   return null;
 }
@@ -27,7 +27,9 @@ export type Plan = { command: string; args: string[]; script?: { file: string; t
  * Se a troca de pasta falhar, a versão antiga volta para o lugar e abre: o caixa nunca fica sem app.
  */
 export function plan(kind: UpdateKind, o: { pid: number; execPath: string; file: string; newDir?: string; scriptDir: string }): Plan {
-  const app = dirname(o.execPath);
+  // caminhos do sistema de destino, não de quem roda (os testes rodam os dois tipos em qualquer sistema)
+  const path = kind.startsWith("win-") ? win32 : posix;
+  const app = path.dirname(o.execPath);
   if (kind === "win-setup") return { command: o.file, args: ["/S", "--force-run"] };
   if (kind === "win-zip") {
     const text = [
@@ -44,7 +46,7 @@ export function plan(kind: UpdateKind, o: { pid: number; execPath: string; file:
       "if ($moved) { Start-Sleep -Seconds 8; Remove-Item -LiteralPath $old -Recurse -Force }",
       "",
     ].join("\r\n");
-    const file = join(o.scriptDir, "trocar-versao.ps1");
+    const file = path.join(o.scriptDir, "trocar-versao.ps1");
     return { command: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", file], script: { file, text } };
   }
   const wait = `while kill -0 ${o.pid} 2>/dev/null; do sleep 0.5; done`;
@@ -52,6 +54,6 @@ export function plan(kind: UpdateKind, o: { pid: number; execPath: string; file:
     ? ["#!/bin/sh", `app=${sh(app)}; new=${sh(o.newDir ?? "")}; old=${sh(`${app}.old`)}; exe=${sh(o.execPath)}`, wait, "sleep 1", 'rm -rf "$old"',
       'if mv "$app" "$old"; then', '  if ! mv "$new" "$app"; then mv "$old" "$app"; fi', "fi", 'nohup "$exe" >/dev/null 2>&1 &', 'sleep 8; [ -d "$app" ] && rm -rf "$old"', ""]
     : ["#!/bin/sh", wait, `pkexec dpkg -i ${sh(o.file)} || true`, `nohup ${sh(o.execPath)} >/dev/null 2>&1 &`, ""];
-  const file = join(o.scriptDir, "trocar-versao.sh");
+  const file = path.join(o.scriptDir, "trocar-versao.sh");
   return { command: "/bin/sh", args: [file], script: { file, text: lines.join("\n") } };
 }

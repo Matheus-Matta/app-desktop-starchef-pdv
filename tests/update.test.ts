@@ -169,7 +169,7 @@ test("zip portátil: extrai pastas, arquivos e o modo de executável; caminho pe
 
 test("jeito de instalar: desinstalador ao lado do .exe = instalado; /opt = .deb; o resto é portátil", () => {
   const has = (set: string[]) => (p: string) => set.includes(p);
-  assert.equal(detectKind("win32", "C:\\Apps\\StarChef\\StarChef Desktop.exe", has([join("C:\\Apps\\StarChef", "Uninstall StarChef Desktop.exe")])), "win-setup");
+  assert.equal(detectKind("win32", "C:\\Apps\\StarChef\\StarChef Desktop.exe", has(["C:\\Apps\\StarChef\\Uninstall StarChef Desktop.exe"])), "win-setup");
   assert.equal(detectKind("win32", "D:\\pdv\\StarChef Desktop.exe", has([])), "win-zip");
   assert.equal(detectKind("linux", "/opt/StarChef Desktop/starchef-desktop", has([])), "linux-deb");
   assert.equal(detectKind("linux", "/home/caixa/pdv/starchef-desktop", has([])), "linux-zip");
@@ -185,7 +185,7 @@ test("troca de versão: instalador em silêncio; portátil espera o app fechar, 
   assert.ok(z.script!.text.includes("'D:\\pdv d''Ana'") && z.script!.text.includes("'D:\\pdv d''Ana.new'"), "aspas escapadas");
   assert.match(z.script!.text, /Move-Item -LiteralPath \$old -Destination \$app/);
   const l = plan("linux-zip", { pid: 7, execPath: "/home/a/pdv/starchef-desktop", file: "x.zip", newDir: "/home/a/pdv.new", scriptDir: "/tmp/u" });
-  assert.deepEqual([l.command, l.args], ["/bin/sh", [join("/tmp/u", "trocar-versao.sh")]]);
+  assert.deepEqual([l.command, l.args], ["/bin/sh", ["/tmp/u/trocar-versao.sh"]]);
   assert.match(l.script!.text, /kill -0 7[\s\S]*mv "\$app" "\$old"[\s\S]*mv "\$old" "\$app"/);
   const d = plan("linux-deb", { pid: 7, execPath: "/opt/StarChef Desktop/starchef-desktop", file: "/u/a'b.deb", scriptDir: "/u" });
   assert.match(d.script!.text, /pkexec dpkg -i '\/u\/a'\\''b\.deb'/);
