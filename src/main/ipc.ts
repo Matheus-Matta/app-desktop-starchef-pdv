@@ -1,0 +1,207 @@
+/** Registro do IPC de negócio. Erro de regra vira `Result`; erro inesperado é logado sem vazar detalhe. */
+import type { Result } from "../shared/ipc.ts";
+import type { SessionService } from "./backend/session.ts";
+import type { Handle } from "./database/index.ts";
+import type { Sale } from "../shared/sale.ts";
+import { loadReference } from "./backend/reference.ts";
+import type { CommercialSync } from "./sync/commercial.ts";
+import { findProduct, getProduct, listProducts, searchProducts } from "./backend/catalog.ts";
+import { PrinterError } from "./hardware/printers/transport.ts";
+import { ScaleError } from "./hardware/scales/manager.ts";
+import { cancelSale, type NoteCanceller, recentSales, saleDetail } from "./services/cancel.ts";
+import type { CancelInput } from "../shared/ipc.ts";
+import * as commands from "./services/commands.ts";
+import { checkCoupon, suggestCoupons } from "./services/coupons.ts";
+import { getOrder, listOrders } from "./services/orders.ts";
+import { report } from "./services/reports.ts";
+import { parseOptions } from "../shared/sale.ts";
+import * as cash from "./services/cash.ts";
+import { audit, DomainError } from "./services/common.ts";
+import * as sales from "./services/sales.ts";
+
+export type Register = (channel: string, fn: (...args: never[]) => unknown) => void;
+
+function result<T>(fn: () => T): Result<T> {
+  try {
+    return { ok: true, data: fn() };
+  } catch (e) {
+    if (e instanceof DomainError || e instanceof TypeError) return { ok: false, error: e.message };
+    console.error("[ipc]", e);
+    return { ok: false, error: "Falha inesperada ao gravar no banco local." };
+  }
+}
+
+export async function resultAsync<T>(fn: () => Promise<T>): Promise<Result<T>> {
+  try {
+    return { ok: true, data: await fn() };
+  } catch (e) {
+    if (e instanceof DomainError || e instanceof TypeError || e instanceof ScaleError || e instanceof PrinterError) return { ok: false, error: e.message };
+    console.error("[ipc]", e);
+    return { ok: false, error: "Falha inesperada." };
+  }
+}
+
+export function registerBusinessIpc(handle: Register, session: SessionService, hooks: { cashPaper?: { auto(d: cash.CashDocData): void; print(d: cash.CashDocData): Promise<void> }; seal?: (saleId: string, secret: string) => Promise<void>; onSale: (h: Handle, sale: Sale) => void; afterSale: (saleId: string) => void; cancelNote: NoteCanceller; printCommand: commands.OfflineTicket; sync: CommercialSync }) {
+  const db = () => session.handle();
+  const who = () => session.operatorId;
+  const push = () => void hooks.sync.run().catch((e: unknown) => console.error("[sync]", e));
+  /** Grava e já pede o envio, sem esperar por ele. */
+  const thenPush = <T>(r: Result<T>) => { if (r.ok) push(); return r; };
+  handle("session:current", () => result(() => session.info()));
+  handle("session:login", (u: string, p: string) => resultAsync(() => session.login(String(u ?? ""), String(p ?? ""))));
+  handle("session:choose", (id: string) => resultAsync(() => session.choose(id)));
+  handle("session:logout", () => resultAsync(async () => { await session.logout(); return null; }));
+  handle("catalog:find", (code: string) => result(() => findProduct(db(), code)));
+  handle("catalog:get", (id: string) => result(() => getProduct(db(), id)));
+  handle("catalog:list", (q: Parameters<typeof listProducts>[1]) => result(() => listProducts(db(), q ?? {})));
+  handle("catalog:search", (text: string) => result(() => searchProducts(db(), text)));
+  handle("catalog:sync", () => resultAsync(() => session.refreshCatalog()));
+  handle("sales:load-drafts", () => result(() => sales.loadDrafts(db())));
+  handle("sales:save-drafts", (drafts: { current: unknown; suspended: unknown[] }) =>
+    result(() => { sales.saveDrafts(db(), { current: drafts?.current ?? null, suspended: drafts?.suspended }); return null; }));
+  const ctx = () => {
+    const c = session.context();
+    if (!c) throw new DomainError("Entre no sistema para continuar.");
+    return c;
+  };
+  handle("sales:complete", (sale: unknown) => resultAsync(async () => {
+    const before = db();
+    session.need("receber pagamentos", "payments.manage");
+    await commands.verifyCommands(ctx(), sale);
+    const h = db();
+    if (h !== before) throw new DomainError("A sessão mudou durante a venda.");
+    // Desconto de quem não é gerente: vale a liberação da senha do restaurante, que vai junto no envio.
+    const grant = (sale as { approval?: unknown } | null)?.approval, id = String((sale as { id?: unknown } | null)?.id ?? "");
+    const approved = !session.canDiscount && session.grants.has(grant, "discount");
+    if (approved) {
+      if (!hooks.seal) throw new DomainError("Este terminal não consegue guardar a aprovação do desconto.");
+      await hooks.seal(id, session.grants.take(grant, "discount")!);
+    }
+    const done = sales.completeSale(h, sale, who(), (s) => hooks.onSale(h, s), session.canDiscount, approved);
+    // depois do commit, sem esperar: a venda não depende da nota, da impressora nem da rede
+    if (!done.duplicate) hooks.afterSale(done.id);
+    push();
+    return done;
+  }));
+  handle("approval:verify", (password: unknown, purpose: unknown, detail: unknown) => resultAsync(async () => {
+    const p = ["discount", "cancel-item", "cancel-sale", "cancel-order", "cash"].includes(String(purpose)) ? (String(purpose) as "discount") : null;
+    if (!p) throw new DomainError("Operação inválida.");
+    return session.approve(typeof password === "string" ? password.slice(0, 200) : "", p, typeof detail === "string" ? detail.slice(0, 120) : "");
+  }));
+  handle("sales:discarded", (saleId: unknown, reason: unknown, grant: unknown) => result(() => {
+    const why = typeof reason === "string" ? reason.replace(/\s+/g, " ").trim().slice(0, 200) : "";
+    if (why.length < 3) throw new DomainError("Informe o motivo do cancelamento.");
+    if (session.needsPassword && !session.grants.take(grant, "cancel-sale")) throw new DomainError("Cancelar a venda precisa da senha do restaurante.");
+    audit(db().db, "sale.discarded", "sale", typeof saleId === "string" ? saleId.slice(0, 64) : null, why, who());
+    return null;
+  }));
+  handle("sales:item-cancel", (grant: unknown) => result(() => {
+    db();
+    if (session.needsPassword && !session.grants.take(grant, "cancel-item")) throw new DomainError("Cancelar item precisa da senha do restaurante.");
+    return null;
+  }));
+  handle("sales:detail", (id: unknown) => result(() => saleDetail(db(), id)));
+  handle("sales:recent", () => result(() => recentSales(db())));
+  handle("sales:cancel", (input: CancelInput) => resultAsync(async () => {
+    const c = session.context();
+    if (!c) throw new DomainError("Entre no sistema para continuar.");
+    const text = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
+    const cashPassword = text(input?.cashPassword, 200);
+    if (!cashPassword) throw new DomainError("Informe a senha do restaurante.");
+    // A senha de agora no StarChef: uma senha trocada lá não pode cancelar a nota aqui e ser recusada depois.
+    if (!(await session.refreshCashAuth())) throw new DomainError("Não deu para conferir a senha do restaurante no StarChef agora. Tente de novo.");
+    session.grants.take(await session.approve(cashPassword, "cancel-order", text(input?.saleId, 64)), "cancel-order");
+    await cancelSale({ ...c, simulated: hooks.sync.simulated }, { saleId: text(input?.saleId, 64), reason: text(input?.reason, 300), cashPassword }, hooks.cancelNote);
+    return null;
+  }));
+  const none = async (p: Promise<void>) => { await p; return null; };
+  handle("commands:list", (i: { text?: unknown; occupied?: unknown }) => resultAsync(() => commands.listCommands(ctx(), i ?? {})));
+  handle("commands:find", (code: unknown) => resultAsync(() => commands.findCommand(ctx(), code)));
+  handle("commands:items", (id: unknown) => resultAsync(() => commands.commandItems(ctx(), id)));
+  handle("commands:launch", (id: unknown, i: { productId?: unknown; qtyMilli?: unknown; options?: unknown }) => resultAsync(() => commands.launch(ctx(), id, { productId: i?.productId, qtyMilli: i?.qtyMilli, options: i?.options == null ? null : parseOptions(i.options) })));
+  handle("commands:kitchen", (id: unknown) => resultAsync(() => commands.sendToKitchen(ctx(), id, hooks.printCommand)));
+  handle("commands:void", (id: unknown, item: unknown, i: { reason?: unknown; cashPassword?: unknown }) => resultAsync(() => none(commands.voidItem(ctx(), id, item, { reason: i?.reason, cashPassword: i?.cashPassword }))));
+  handle("commands:tables", () => resultAsync(() => commands.listTables(ctx())));
+  handle("commands:link-table", (id: unknown, table: unknown) => resultAsync(() => none(commands.linkTable(ctx(), id, table))));
+  handle("commands:transfer-table", (from: unknown, to: unknown) => resultAsync(() => none(commands.transferTable(ctx(), from, to))));
+  handle("coupons:suggest", (text: unknown) => resultAsync(() => suggestCoupons(ctx(), text)));
+  handle("coupons:check", (code: unknown, sale: unknown) => resultAsync(() => checkCoupon(ctx(), code, sale)));
+  handle("customers:list", (i: { text?: unknown; page?: unknown }) => resultAsync(() => commands.listCustomers(ctx(), i ?? {})));
+  handle("customers:create", (i: unknown) => resultAsync(() => commands.createCustomer(ctx(), i)));
+  handle("customers:get", (id: unknown) => resultAsync(() => commands.getCustomer(ctx(), id)));
+  handle("customers:update", (id: unknown, i: unknown) => resultAsync(() => commands.updateCustomer(ctx(), id, i)));
+  handle("orders:list", (i: { text?: unknown; day?: unknown; pending?: unknown; saved?: unknown }) => resultAsync(async () => { session.need("consultar pedidos", "orders.view", "orders.view.own", "orders.manage"); return listOrders(ctx(), i ?? {}); }));
+  handle("orders:get", (id: unknown) => resultAsync(async () => { session.need("consultar pedidos", "orders.view", "orders.view.own", "orders.manage"); return getOrder(ctx(), id); }));
+  handle("reports:get", (i: { from?: unknown; to?: unknown }) => result(() => report(db(), i ?? {})));
+  handle("cash:current", () => result(() => {
+    const c = cash.currentCash(db().db);
+    if (!c) return null;
+    const id = (db().raw.prepare("SELECT station_id s FROM cash_sessions WHERE id=?").get(c.id) as { s: string | null }).s;
+    return { ...c, station: loadReference(db()).stations.find((x) => x.id === id)?.name ?? "" };
+  }));
+  handle("cash:detail", () => result(() => cash.cashDetail(db())));
+  const station = (id: string | null) => loadReference(db()).stations.find((x) => x.id === id)?.name ?? "";
+  const paper = (doc: "opening" | "withdrawal" | "supply" | "closing", id?: string) => {
+    try { hooks.cashPaper?.auto(cash.cashDocument(db(), doc, id, station)); } catch (e) { console.error("[caixa] comprovante", e instanceof Error ? e.message : "erro"); }
+  };
+  /** Com senha cadastrada na loja, sangria, suprimento e divergência só passam com ela. */
+  const note = (justification: unknown) => {
+    const why = typeof justification === "string" ? justification.replace(/\s+/g, " ").trim().slice(0, 300) : "";
+    if (why.length < 3) throw new DomainError("Escreva a justificativa da autorização.");
+    return why;
+  };
+  const authorized = (approval: { grant?: unknown; justification?: unknown } | undefined) => {
+    const why = note(approval?.justification);
+    if (!session.grants.take(approval?.grant, "cash")) throw new DomainError("Digite a senha do restaurante para autorizar.");
+    return why;
+  };
+  handle("cash:approve", (kind: unknown, sessionId: unknown, grant: unknown, justification: unknown) => thenPush(result(() => {
+    if (kind !== "opening" && kind !== "closing") throw new DomainError("Operação inválida.");
+    // Loja sem senha do restaurante: vale a observação, e o StarChef confere que quem está logado pode aprovar.
+    const noPassword = session.info()?.cashPassword !== true;
+    const why = noPassword ? note(justification) : authorized({ grant, justification });
+    cash.approveSession(db(), { kind, sessionId: String(sessionId ?? ""), reason: why, operatorId: who(), manager: noPassword });
+    paper(kind, String(sessionId));
+    return null;
+  })));
+  handle("cash:print", (doc: unknown, id: unknown) => resultAsync(async () => {
+    if (!["opening", "withdrawal", "supply", "closing"].includes(String(doc))) throw new DomainError("Comprovante inválido.");
+    if (!hooks.cashPaper) throw new DomainError("Impressão indisponível.");
+    await hooks.cashPaper.print(cash.cashDocument(db(), doc as "opening", typeof id === "string" && id ? id : undefined, station));
+    return null;
+  }));
+  handle("cash:stations", () => result(() => loadReference(db()).stations));
+  handle("cash:open", (openingCents: number, stationId: string) => thenPush(result(() => {
+    session.need("abrir o caixa", "cash.open", "cash.manage");
+    const stations = loadReference(db()).stations;
+    if (stations.length === 0) throw new DomainError("Você não está vinculado a nenhum caixa no StarChef. Peça ao gerente e entre de novo.");
+    if (!stations.some((x) => x.id === stationId)) throw new DomainError("Escolha o caixa.");
+    const opened = cash.openCash(db(), { openingCents, stationId, operatorId: who(), operatorName: session.operatorName });
+    paper("opening", opened.id);
+    return opened;
+  })));
+  handle("cash:movement", (kind: "withdrawal" | "supply", amountCents: number, reason: string, approval?: { grant?: unknown; justification?: unknown }) =>
+    thenPush(result(() => {
+      if (kind === "withdrawal") session.need("fazer sangria", "cash.withdrawal", "cash.manage");
+      else session.need("fazer suprimento", "cash.supply", "cash.manage");
+      // Loja sem senha do restaurante: a movimentação espera o gerente no StarChef, como antes.
+      const why = session.info()?.cashPassword ? authorized(approval) : undefined;
+      const r = cash.addMovement(db(), { kind, amountCents, reason, operatorId: who(), approval: why });
+      paper(kind === "withdrawal" ? "withdrawal" : "supply");
+      return r;
+    })));
+  handle("cash:close", (countedCents: number) => thenPush(result(() => {
+    session.need("fechar o caixa", "cash.close.own", "cash.manage");
+    const r = cash.closeCash(db(), { countedCents, operatorId: who() });
+    const divergent = r.differenceCents !== 0;
+    // Com diferença o comprovante sai depois da autorização (ou da decisão de deixar para o gerente).
+    if (!divergent) paper("closing", r.id);
+    // Fechamento às cegas: quem não é administrador não vê o esperado nem a diferença.
+    return { sessionId: r.id, countedCents: r.countedCents, expectedCents: session.isAdmin ? r.expectedCents : null, differenceCents: session.isAdmin ? r.differenceCents : null, divergent };
+  })));
+  handle("sync:counts", () => result(() => hooks.sync.counts(db())));
+  handle("sync:list", () => result(() => hooks.sync.list(db())));
+  handle("sync:retry", (id: string) => thenPush(result(() => { hooks.sync.retry(db(), String(id), who()); return null; })));
+  handle("sync:discard", (id: string) => thenPush(result(() => { hooks.sync.discard(db(), String(id), who()); return null; })));
+  handle("sync:now", () => resultAsync(async () => { await hooks.sync.run(); return null; }));
+}

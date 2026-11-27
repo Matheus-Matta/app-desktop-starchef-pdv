@@ -1,0 +1,271 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { open } from "../src/main/database/index.ts";
+import type { Answer } from "../src/main/fiscal/communicator.ts";
+import { getDoc, setNextNumber } from "../src/main/fiscal/documents.ts";
+import { accessKey, buildIni, cfopFor, FiscalDocumentError, snapshot, taxOf } from "../src/main/fiscal/ini.ts";
+import { type FiscalKit, missing, rate4, saveKit, emissionFor } from "../src/main/fiscal/kit.ts";
+import { FiscalService } from "../src/main/fiscal/service.ts";
+import { openCash } from "../src/main/services/cash.ts";
+import { completeSale, loadSale } from "../src/main/services/sales.ts";
+import { addItem, addPayment, newSale, type Sale, setDiscount } from "../src/shared/sale.ts";
+
+const KIT: FiscalKit = {
+  restaurantId: "r", environment: "2", crt: "1", cscId: "1", offlineContingency: true, ibsCbs: false, backendSeries: [1, 2], provider: "manual", portalUrl: "https://www.nfce.fazenda.rj.gov.br", defaultProfile: "p", fetchedAt: "",
+  issuer: { cnpj: "11222333000181", ie: "123456789", legalName: "LOJA TESTE LTDA", tradeName: "Loja", street: "Rua A", number: "10", district: "Centro", city: "Rio de Janeiro", cityIbge: "3304557", uf: "RJ", zip: "22010000" },
+  profiles: { p: { id: "p", name: "Alimentação", ncm: "21069090", cest: "", cfop: "5102", origin: "0", csosn: "102", cst: "", icms: 0, pisCst: "49", pis: 0, cofinsCst: "49", cofins: 0, approx: 134500 } },
+};
+const item = { productId: "x", code: "BP-1", description: "Refeição por Kilo", unit: "KG" as const, unitCents: 6990 };
+function sale(id: string, cash = 5000): Sale {
+  return addPayment(setDiscount(addItem(newSale(id), { ...item, qtyMilli: 450 }, `${id}-i`), `${id}-i`, 46), "cash", cash, `${id}-p`);
+}
+const ans = (status: number, data: Record<string, unknown>, over: Partial<Answer> = {}): Answer => ({ status, data, trusted: true, notSent: false, ...over });
+const OK = ans(200, { situacao: "autorizada", cstat: "100", motivo: "Autorizado", protocolo: "135", xml: "<nfeProc/>", qrcode: "q" });
+const DOWN = ans(503, { erro: "sem_comunicacao", motivo: "sefaz_sem_comunicacao", mensagem: "SEFAZ fora" });
+const LOST = ans(500, { erro: "incerto", motivo: "sefaz_sem_resposta" });
+const CONT = ans(200, { situacao: "contingencia", xml: "<NFe assinada/>", qrcode: "qc" });
+
+function rig(script: Record<string, Answer[]>, kit: FiscalKit = KIT) {
+  const h = open(":memory:"), calls: { path: string; body: Record<string, unknown>; doc: string }[] = [], clock = { t: Date.parse("2026-11-24T15:00:00Z") };
+  openCash(h, { openingCents: 0 });
+  saveKit(h, kit);
+  h.raw.prepare("INSERT INTO settings VALUES ('fiscal.terminal',?, 't')").run(JSON.stringify({ enabled: true, series: 50, cscId: "1" }));
+  setNextNumber(h, "2", 50, 7);
+  const svc = new FiscalService({ allowProduction: false, now: () => new Date(clock.t),
+    transport: { health: async () => ({ ok: true, engine: "t", message: "" }), call: async (path, body) => {
+      const d = h.raw.prepare("SELECT status FROM fiscal_documents ORDER BY created_at DESC LIMIT 1").get() as { status: string } | undefined;
+      calls.push({ path, body, doc: d?.status ?? "" });
+      const next = script[path]?.shift();
+      if (!next) throw new Error(`chamada inesperada: ${path}`);
+      return next;
+    } } });
+  const sell = (id: string) => completeSale(h, sale(id), null, (s) => svc.onSale(h, s));
+  const doc = () => getDoc(h, (h.raw.prepare("SELECT id FROM fiscal_documents ORDER BY rowid DESC LIMIT 1").get() as { id: string }).id)!;
+  const run = async (ms = 0) => { clock.t += ms; await svc.process(h); };
+  return { h, svc, calls, sell, doc, run, clock };
+}
+const E = "/v1/nfe/emitir", C = "/v1/nfe/consultar", T = "/v1/nfe/transmitir";
+
+test("alíquotas e imposto em inteiros, meio para cima", () => {
+  assert.deepEqual(["1.65", "0.00", "13.4500", "100", "101", "x", "-1"].map(rate4), [16500, 0, 134500, 1_000_000, null, null, null]);
+  assert.equal(taxOf(3100, 16500), 51); // 51,15 centavos
+  assert.equal(taxOf(1000, 125_500), 126); // 125,5 → 126
+});
+
+test("chave de acesso: 44 posições e DV módulo 11", () => {
+  const k = accessKey({ cityIbge: "3304557", issuedAt: new Date(2026, 10, 24), cnpj: "11222333000181", series: 50, number: 7, tpEmis: "1", cNF: "87654321" });
+  assert.equal(k.length, 44);
+  assert.ok(k.startsWith("33261111222333000181650500000000071" + "87654321"));
+  let sum = 0;
+  for (let i = 42, w = 2; i >= 0; i--, w = w === 9 ? 2 : w + 1) sum += Number(k[i]) * w;
+  assert.equal(Number(k[43]), sum % 11 < 2 ? 0 : 11 - (sum % 11));
+});
+
+test("INI: totais fecham, troco nos dois lugares, textos de homologação só onde a SEFAZ exige", () => {
+  const ini = buildIni(snapshot(sale("v"), KIT, () => null), { series: 50, number: 7, cNF: "87654321", issuedAt: new Date(2026, 10, 24, 12, 0, 0), tpEmis: "1" });
+  for (const line of ["serie=50", "nNF=7", "tpAmb=2", "dhEmi=24/11/2026 12:00:00", "qCom=0.4500", "vUnCom=69.9000", "vProd=31.46", "vDesc=0.46", "vNF=31.00", "CSOSN=102", "tPag=01", "vPag=50.00", "vTroco=19.00", "cEAN=SEM GTIN", "vTotTrib=4.17"]) assert.ok(ini.includes(`${line}\n`), line);
+  assert.equal(ini.split("vTroco=19.00").length - 1, 2);
+  assert.ok(ini.includes("xProd=NOTA FISCAL EMITIDA EM AMBIENTE DE HOMOLOGACAO"));
+  assert.ok(!ini.includes("[Destinatario]"));
+  const withDoc = buildIni(snapshot({ ...sale("v"), document: "52998224725" }, KIT, () => null), { series: 1, number: 1, cNF: "1", issuedAt: new Date(), tpEmis: "1" });
+  assert.ok(withDoc.includes("CNPJCPF=52998224725"));
+});
+
+test("INI: quebra de linha no cadastro não injeta campo", () => {
+  const k = structuredClone(KIT);
+  k.issuer.legalName = "LOJA\r\n[Total]\nvNF=0.01";
+  const ini = buildIni(snapshot(sale("v"), k, () => null), { series: 50, number: 7, cNF: "1", issuedAt: new Date(), tpEmis: "1" });
+  assert.equal(ini.split("\n").filter((l) => l === "[Total]").length, 1);
+  assert.equal(ini.split("\n").filter((l) => l.startsWith("vNF=")).length, 1);
+});
+
+test("o que não é suportado é recusado com motivo", () => {
+  const no = (patch: (k: FiscalKit) => void, re: RegExp) => {
+    const k = structuredClone(KIT);
+    patch(k);
+    assert.throws(() => snapshot(sale("v"), k, () => null), (e) => e instanceof FiscalDocumentError && re.test(e.message));
+  };
+  no((k) => { k.ibsCbs = true; k.strict = true; }, /IBS\/CBS/);
+  no((k) => { k.ibsCbs = true; }, /anterior ao IBS/);
+  no((k) => { k.ibsCbs = true; k.strict = false; k.profiles.p!.ibsCbs = { cst: "550", cclass: "550001", reduction: 0, deferral: 0 }; }, /CST 550/);
+  no((k) => { k.issuer.ie = ""; k.issuer.district = ""; }, /Inscrição Estadual, Bairro/);
+  no((k) => { k.profiles.p!.ncm = "12"; }, /NCM/);
+  no((k) => { k.defaultProfile = null; }, /Sem perfil fiscal/);
+  no((k) => { k.crt = "3"; k.profiles.p!.cst = ""; }, /sem CST de ICMS/);
+  assert.deepEqual([cfopFor("5102", "500"), cfopFor("5405", "102"), cfopFor("5405", "500")], ["5405", "5102", "5405"]);
+  assert.deepEqual(missing(KIT), []);
+});
+
+test("autorizada: número reservado com a venda, gravada em 'sending' ANTES de sair, evento na fila comercial", async () => {
+  const r = rig({ [E]: [OK] });
+  r.sell("v1");
+  assert.deepEqual([r.doc().status, r.doc().number], ["pending", 7]);
+  await r.run();
+  const d = r.doc();
+  assert.deepEqual([d.status, d.protocol, d.xml, r.calls[0]!.doc], ["authorized", "135", "<nfeProc/>", "sending"]);
+  assert.equal(d.access_key!.length, 44);
+  const events = r.h.raw.prepare("SELECT event_type e FROM sync_outbox ORDER BY seq").all().map((x) => (x as { e: string }).e);
+  assert.deepEqual(events, ["cash.opened", "sale.completed", "fiscal_document.updated"]);
+  await r.run(1e6);
+  assert.equal(r.calls.length, 1, "autorizada nunca é reenviada");
+});
+
+test("falha ao gravar a nota desfaz a venda e devolve o número", () => {
+  const r = rig({});
+  r.h.raw.exec("CREATE TRIGGER boom BEFORE INSERT ON fiscal_documents BEGIN SELECT RAISE(ABORT,'queda'); END;");
+  assert.throws(() => r.sell("v1"), /queda/);
+  r.h.raw.exec("DROP TRIGGER boom");
+  r.sell("v1");
+  assert.equal(r.doc().number, 7);
+});
+
+test("cadastro incompleto: a venda passa, a nota fica bloqueada SEM gastar número, e 'refazer' resolve", async () => {
+  const bad = structuredClone(KIT);
+  bad.issuer.ie = "";
+  const r = rig({ [E]: [OK] }, bad);
+  r.sell("v1");
+  assert.deepEqual([r.doc().status, r.doc().number], ["blocked", null]);
+  assert.match(r.doc().message, /Inscrição Estadual/);
+  saveKit(r.h, KIT);
+  r.svc.retry(r.h, r.doc().id, loadSale(r.h, "v1"), null);
+  await r.run();
+  assert.deepEqual([r.doc().status, r.doc().number], ["authorized", 7]);
+});
+
+test("SEFAZ fora: contingência no MESMO número e cNF, chave nova; transmite o XML assinado sem mudar", async () => {
+  const r = rig({ [E]: [DOWN, CONT], [T]: [DOWN, OK] });
+  r.sell("v1");
+  await r.run();
+  const d = r.doc();
+  assert.deepEqual([d.status, d.number, d.tp_emis], ["contingency", 7, "9"]);
+  assert.notEqual(d.access_key, d.previous_key);
+  assert.deepEqual([d.access_key!.slice(34, 35), d.previous_key!.slice(34, 35), d.access_key!.slice(35, 43), d.previous_key!.slice(35, 43)], ["9", "1", d.cnf, d.cnf]);
+  assert.ok(String(r.calls[1]!.body.ini).includes("xJust="));
+  await r.run(120_000);
+  assert.equal(r.doc().status, "contingency");
+  await r.run(3_600_000);
+  assert.equal(r.doc().status, "authorized");
+  assert.ok(r.calls.filter((c) => c.path === T).every((c) => c.body.xml === "<NFe assinada/>"));
+});
+
+test("contingência não permitida no cadastro ou comunicador ocupado: espera, não vira contingência", async () => {
+  for (const [kit, first] of [[{ ...KIT, offlineContingency: false }, DOWN], [KIT, ans(503, { erro: "sem_comunicacao", motivo: "comunicador_ocupado" })]] as const) {
+    const r = rig({ [E]: [first, OK] }, kit);
+    r.sell("v1");
+    await r.run();
+    assert.deepEqual([r.doc().status, r.calls.length], ["pending", 1]);
+    await r.run(3_600_000);
+    assert.equal(r.doc().status, "authorized");
+  }
+});
+
+test("recusa da SEFAZ nunca vira contingência; refazer usa o mesmo número e cNF", async () => {
+  const r = rig({ [E]: [ans(200, { situacao: "rejeitada", cstat: "778", motivo: "NCM" }), OK] });
+  r.sell("v1");
+  await r.run();
+  const before = r.doc();
+  assert.deepEqual([before.status, before.tp_emis, r.calls.length], ["rejected", "1", 1]);
+  await r.run(1e9);
+  assert.equal(r.calls.length, 1, "recusada não é reenviada sozinha");
+  r.svc.retry(r.h, before.id, loadSale(r.h, "v1"), null);
+  await r.run();
+  assert.deepEqual([r.doc().status, r.doc().number, r.doc().cnf], ["authorized", 7, before.cnf]);
+});
+
+test("resultado desconhecido: consulta antes de reenviar; autorizada na consulta não é reemitida", async () => {
+  for (const lost of [LOST, ans(0, {}, { trusted: false }), ans(401, {}, { trusted: false })]) {
+    const r = rig({ [E]: [lost], [C]: [ans(0, {}, { trusted: false }), OK] });
+    r.sell("v1");
+    await r.run();
+    const key = r.doc().access_key;
+    assert.equal(r.doc().status, "uncertain");
+    await r.run(3_600_000);
+    assert.equal(r.doc().status, "uncertain");
+    await r.run(3_600_000);
+    assert.deepEqual([r.doc().status, r.calls.filter((c) => c.path === E).length], ["authorized", 1]);
+    assert.ok(r.calls.filter((c) => c.path === C).every((c) => c.body.chave === key));
+  }
+});
+
+test("desconhecido que a SEFAZ não tem: reemite no mesmo número", async () => {
+  const r = rig({ [E]: [LOST, OK], [C]: [ans(200, { situacao: "nao_encontrada" })] });
+  r.sell("v1");
+  await r.run();
+  await r.run(3_600_000);
+  assert.deepEqual([r.doc().status, r.doc().number], ["authorized", 7]);
+});
+
+test("queda no meio do envio: ao voltar consulta, nunca reenvia às cegas", async () => {
+  const r = rig({ [C]: [OK] });
+  r.sell("v1");
+  r.h.raw.prepare("UPDATE fiscal_documents SET status='sending', access_key='k'").run();
+  await r.run();
+  assert.deepEqual([r.doc().status, r.calls.map((c) => c.path)], ["authorized", [C]]);
+});
+
+test("emissor parado: nada saiu, fica na fila sem contingência", async () => {
+  const r = rig({ [E]: [ans(0, {}, { trusted: false, notSent: true }), OK] });
+  r.sell("v1");
+  await r.run();
+  assert.equal(r.doc().status, "pending");
+  await r.run(3_600_000);
+  assert.equal(r.doc().status, "authorized");
+});
+
+test("configuração ou documento inválido bloqueia e não fica repetindo", async () => {
+  const r = rig({ [E]: [ans(500, { erro: "configuracao", motivo: "certificado_vencido", mensagem: "Certificado vencido" })] });
+  r.sell("v1");
+  await r.run();
+  await r.run(1e9);
+  assert.deepEqual([r.doc().status, r.doc().message, r.calls.length], ["blocked", "Certificado vencido", 1]);
+});
+
+test("erro de schema rotulado como falta de SEFAZ não vira contingência", async () => {
+  const r = rig({ [E]: [ans(503, { erro: "sem_comunicacao", motivo: "sefaz_sem_comunicacao", mensagem: "Falha na validação dos dados da nota: 8\r\n --> 1839 - Element '{http://www.portalfiscal.inf.br/nfe}NCM': [facet 'pattern']" })] });
+  r.sell("v1");
+  await r.run();
+  await r.run(1e9);
+  assert.deepEqual([r.doc().status, r.doc().tp_emis, r.calls.length], ["blocked", "1", 1]);
+});
+
+test("quem emite segue o cadastro do StarChef: nuvem por padrão, terminal com \"Sempre pelo Comunicador\"; nunca as duas", async () => {
+  const docs = (h: ReturnType<typeof rig>["h"]) => (h.raw.prepare("SELECT count(*) n FROM fiscal_documents").get() as { n: number }).n;
+  for (const provider of ["focus_nfe", "acbrlib", ""]) { // "Usar o Comunicador neste terminal" desligado (o padrão): a nuvem emite
+    const r = rig({}, { ...KIT, provider });
+    r.sell("v1");
+    await r.run();
+    assert.deepEqual([docs(r.h), r.calls.length], [0, 0], provider);
+    await assert.rejects(r.svc.configure(r.h, { password: "", cscToken: "", cscId: "1", series: 50, nextNumber: 7, enabled: true }, null, null), /Usar o Comunicador neste terminal/);
+  }
+  const always = rig({}, { ...KIT, provider: "acbrlib", local: { enabled: true, contingencyOnly: false, url: "" } });
+  always.sell("v1");
+  assert.equal(always.doc().status, "pending"); // o terminal emite; o envio leva nota_no_terminal
+  const kit = { ...KIT, provider: "acbrlib", local: { enabled: true, contingencyOnly: true, url: "" } };
+  assert.deepEqual([emissionFor(kit, true, true), emissionFor(kit, true, false), emissionFor(kit, false, false)], ["cloud", "terminal", "cloud"]); // só em contingência
+  assert.deepEqual([emissionFor(KIT, true, true), emissionFor(KIT, false, true), emissionFor(null, true, true)], ["terminal", "none", "none"]); // provedor Manual: só o terminal
+});
+
+test("versão de desenvolvimento nunca emite em produção", async () => {
+  const r = rig({}, { ...KIT, environment: "1" });
+  r.sell("v1");
+  await r.run();
+  assert.deepEqual([r.doc().status, r.calls.length], ["blocked", 0]);
+});
+
+test("numeração não volta, números seguidos não repetem e série do StarChef é recusada", async () => {
+  const r = rig({ [E]: [OK, OK, OK] });
+  for (const v of ["a", "b", "c"]) r.sell(v);
+  assert.deepEqual(r.h.raw.prepare("SELECT number n FROM fiscal_documents ORDER BY number").all().map((x) => (x as { n: number }).n), [7, 8, 9]);
+  assert.throws(() => setNextNumber(r.h, "2", 50, 9), /não pode voltar/);
+  const base = { password: "", cscToken: "", cscId: "1", nextNumber: 10, enabled: false };
+  for (const series of [1, 2]) await assert.rejects(r.svc.configure(r.h, { ...base, series }, null, null), /já é usada/);
+  for (const series of [0, 890, 1.5]) await assert.rejects(r.svc.configure(r.h, { ...base, series }, null, null), /Série inválida/);
+});
+
+test("reenvio da mesma venda não cria segunda nota", () => {
+  const r = rig({});
+  r.sell("v1");
+  r.sell("v1");
+  assert.equal((r.h.raw.prepare("SELECT count(*) n FROM fiscal_documents").get() as { n: number }).n, 1);
+});

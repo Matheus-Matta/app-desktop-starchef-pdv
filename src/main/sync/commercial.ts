@@ -1,0 +1,382 @@
+/**
+ * Fila comercial: envia ao StarChef v3 o que já aconteceu aqui. Independente da fila fiscal.
+ * - caixa: POST /cash-register/open|{id}/withdrawal|supply|close, com Idempotency-Key = id do evento;
+ * - venda: POST /orders/submit/ — pedido, itens e recebimentos com o UUID daqui: reenviar nunca duplica.
+ * Recusa do servidor não é repetida sozinha: fica BLOQUEADA, com o motivo, até alguém resolver.
+ */
+import { randomUUID } from "node:crypto";
+
+import type { SyncItem } from "../../shared/ipc.ts";
+import { type ApiClient, ApiError, OfflineError, SessionExpired } from "../backend/api.ts";
+import { loadReference } from "../backend/reference.ts";
+import { loadKit } from "../fiscal/kit.ts";
+import { Hold, money, Refused, type SalePayload, saleBody } from "./body.ts";
+import { approval } from "../services/cash.ts";
+import { launchBody } from "../services/commands.ts";
+import type { Handle } from "../database/index.ts";
+import { audit, DomainError, nowIso, type Q } from "../services/common.ts";
+
+export const SUPPORTED = ["cash.opened", "cash.withdrawal", "cash.supply", "cash.closed", "cash.approval", "sale.completed", "fiscal_document.updated", "command.items", "command.kitchen"] as const;
+const IN = SUPPORTED.map((t) => `'${t}'`).join(",");
+
+type Row = { id: string; seq: number; event_type: string; entity_id: string; operator_id: string | null; payload: string; attempts: number };
+type CashRow = { id: string; station_id: string | null; remote_id: string | null; remote_note: string | null; opening_cents: number; operator_id: string | null; open_approval: string | null };
+/** Situações do caixa no StarChef em que ele não recebe mais nada: cancelado/liberado lá por um gerente. */
+const DEAD = new Set(["cancelled", "canceled", "force_released", "released"]);
+
+
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+const backoff = (n: number) => Math.min(5_000 * 2 ** Math.min(n, 7), 5 * 60_000);
+
+export { money, saleBody } from "./body.ts";
+
+export type CommercialDeps = {
+  /** Sessão atual, ou null fora de sessão. */
+  current: () => { h: Handle; api: ApiClient; operatorId: string; restaurantId: string } | null;
+  onChange: () => void; now?: () => number;
+  /** Emissor em modo de simulação (só fora do app instalado). */
+  simulated?: () => boolean;
+  /** Senha do restaurante guardada para a venda com desconto liberado (ver security/vault.ts). */
+  secrets?: { get(id: string): Promise<string | null>; drop(id: string): Promise<void> };
+  /** Prova da senha do restaurante para o caixa remoto (null: sem senha neste terminal). */
+  cashProof?: (remoteCashId: string, nonce: string) => string | null;
+};
+
+export class CommercialSync {
+  private running: Promise<void> | null = null;
+  private again = false;
+  private readonly d: CommercialDeps;
+  constructor(d: CommercialDeps) { this.d = d; }
+  private now() { return (this.d.now ?? Date.now)(); }
+
+  run(): Promise<void> {
+    if (this.running) {
+      this.again = true;
+      return this.running;
+    }
+    this.running = (async () => {
+      do {
+        this.again = false;
+        await this.pass();
+      } while (this.again);
+    })().finally(() => {
+      this.running = null;
+      this.d.onChange();
+    });
+    return this.running;
+  }
+
+  private async pass() {
+    const c = this.d.current();
+    if (!c) return;
+    await this.checkOpenings(c.h, c.api);
+    // Só o que ESTE operador fez: o backend grava a venda em nome de quem está autenticado. Lançamento de comanda não mexe
+    // em dinheiro e trava a cobrança dela: vai com quem estiver (quem lançou fica na auditoria daqui).
+    const rows = c.h.raw.prepare(`SELECT id, seq, event_type, entity_id, operator_id, payload, attempts FROM sync_outbox
+      WHERE event_type IN (${IN}) AND status IN ('pending','failed','sending') AND (operator_id = ? OR event_type LIKE 'command.%') AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY seq LIMIT 200`).all(c.operatorId, new Date(this.now()).toISOString()) as Row[];
+    for (const row of rows) {
+      if (!c.h.raw.open || this.d.current()?.h !== c.h) return; // saiu ou trocou de loja no meio
+      const mark = (status: string, reason: string | null, waitMs = 0, attempts = row.attempts) => {
+        if (!c.h.raw.open) return;
+        c.h.raw.prepare("UPDATE sync_outbox SET status=?, failure_reason=?, attempts=?, last_attempt_at=?, next_attempt_at=? WHERE id=?")
+          .run(status, reason, attempts, nowIso(), waitMs ? new Date(this.now() + waitMs).toISOString() : null, row.id);
+      };
+      try {
+        mark("sending", null, 0, row.attempts + 1);
+        await this.send(c.h, c.api, c.restaurantId, row);
+        mark("sent", null, 0, row.attempts + 1);
+      } catch (e) {
+        if (e instanceof Hold) mark("pending", e.message, 20_000);
+        else if (e instanceof Refused) this.block(c.h, row, e.message, mark);
+        else if (e instanceof SessionExpired) {
+          mark("pending", "Entre novamente para enviar.", 30_000);
+          return;
+        } else if (e instanceof OfflineError) {
+          mark("failed", e.message, backoff(row.attempts), row.attempts + 1);
+          if (e.status !== 500) return; // sem rede: o resto também não vai. 500 é desta operação: segue as outras.
+        } else if (e instanceof ApiError && (e.status === 429 || e.status === 401)) {
+          mark("pending", e.message, 60_000);
+          return;
+        } else if (e instanceof ApiError) this.block(c.h, row, e.message, mark);
+        else if (!c.h.raw.open) return;
+        else {
+          mark("failed", "Falha inesperada ao enviar.", backoff(row.attempts), row.attempts + 1);
+          console.error("[sync]", e);
+        }
+      }
+    }
+  }
+
+  /**
+   * Abertura ou fechamento esperando aprovação (remote_note 'pending' | 'closing'): o PDV fica bloqueado pedindo a autorização.
+   * Aprovado no StarChef, sem nada na fila ninguém mais perguntaria: confere lá e libera. Sem rede ou erro: próxima passada.
+   */
+  private async checkOpenings(h: Handle, api: ApiClient) {
+    const rows = h.raw.prepare(`SELECT id, remote_id, remote_note FROM cash_sessions WHERE remote_id IS NOT NULL
+      AND ((remote_note = 'closing' AND close_approval IS NULL) OR (remote_note IS NOT NULL AND remote_note <> 'closing' AND open_approval IS NULL)) ORDER BY opened_at LIMIT 5`).all() as { id: string; remote_id: string; remote_note: string }[];
+    for (const s of rows) {
+      const r = (await api.request("GET", `/cash-register/${s.remote_id}/`).catch(() => null)) as Record<string, unknown> | null;
+      if (!r || !h.raw.open) return;
+      const st = str(r.status);
+      if (!st) continue;
+      const closing = st.startsWith("pending") && r.pending_operation === "closing";
+      // a abertura valeu e agora é o fechamento que espera; aprovado (aberto/fechado) libera. Cancelado lá: a fila reabre.
+      const note = closing ? "closing" : s.remote_note === "closing" || (!st.startsWith("pending") && !DEAD.has(st)) ? null : s.remote_note;
+      if (note !== s.remote_note) h.raw.prepare("UPDATE cash_sessions SET remote_note=? WHERE id=? AND remote_id=?").run(note, s.id, s.remote_id);
+    }
+  }
+
+  private block(h: Handle, row: Row, reason: string, mark: (s: string, r: string) => void) {
+    mark("blocked", reason);
+    audit(h.db as unknown as Q, "sync.blocked", row.event_type, row.entity_id, reason.slice(0, 200), row.operator_id);
+  }
+
+  private cash(h: Handle, id: string) { return h.raw.prepare("SELECT id, station_id, remote_id, remote_note, opening_cents, operator_id, open_approval FROM cash_sessions WHERE id=?").get(id) as CashRow | undefined; }
+
+  private async send(h: Handle, api: ApiClient, restaurantId: string, row: Row) {
+    const p = JSON.parse(row.payload) as Record<string, unknown>;
+    if (row.event_type === "cash.opened") return this.openCash(h, api, restaurantId, row, p);
+    if (row.event_type === "fiscal_document.updated") return this.invoice(h, api, row);
+    if (row.event_type === "command.items") {
+      await api.request("POST", `/commands/${row.entity_id}/items/`, launchBody(p.item as Parameters<typeof launchBody>[0]), undefined);
+      return;
+    }
+    if (row.event_type === "command.kitchen") return this.commandKitchen(h, api, row, p);
+    if (row.event_type === "cash.approval") return this.approve(h, api, row, p);
+    const sessionId = str(row.event_type === "cash.closed" ? p.id : p.cashSessionId);
+    const cash = this.cash(h, sessionId);
+    if (!cash?.remote_id) throw new Hold("Aguardando a abertura do caixa chegar ao StarChef.");
+    await this.ensureOpen(h, api, restaurantId, cash);
+    try {
+      return await this.cashOp(h, api, restaurantId, row, p, sessionId, cash.remote_id);
+    } catch (e) {
+      // Recusa do StarChef: pode ser o caixa cancelado lá depois que este terminal abriu. Então reabre e tenta de novo.
+      if (!(e instanceof ApiError) || ![400, 404, 409].includes(e.status)) throw e;
+      if (!(await this.revive(h, api, restaurantId, cash))) throw e;
+      const again = this.cash(h, sessionId);
+      if (!again?.remote_id) throw new Hold("Aguardando a reabertura do caixa no StarChef.");
+      await this.ensureOpen(h, api, restaurantId, again);
+      return this.cashOp(h, api, restaurantId, row, p, sessionId, again.remote_id);
+    }
+  }
+
+  private async cashOp(h: Handle, api: ApiClient, restaurantId: string, row: Row, p: Record<string, unknown>, sessionId: string, remoteId: string) {
+    const cash = { remote_id: remoteId };
+    if (row.event_type === "sale.completed") {
+      // Comanda cobrada sem rede: o que foi lançado nela aqui vai antes (o StarChef precisa conhecer o item). Recusado não segura.
+      const cards = [...new Set((p as unknown as SalePayload).items.flatMap((i) => (i.command && !i.cancelled ? [i.command.id] : [])))];
+      const ahead = cards.length ? (h.raw.prepare(`SELECT count(*) n FROM sync_outbox WHERE seq < ? AND event_type='command.items' AND status IN ('pending','sending','failed') AND entity_id IN (${cards.map(() => "?").join(",")})`).get(row.seq, ...cards) as { n: number }).n : 0;
+      if (ahead > 0) throw new Hold(`A venda espera ${ahead} lançamento(s) de comanda feitos sem rede chegarem ao StarChef.`);
+      return this.sale(h, api, restaurantId, cash.remote_id, p as unknown as SalePayload);
+    }
+    if (row.event_type === "cash.closed") {
+      const before = h.raw.prepare(`SELECT count(*) n FROM sync_outbox WHERE seq < ? AND event_type IN (${IN}) AND status <> 'sent' AND json_extract(payload,'$.cashSessionId') = ?`).get(row.seq, sessionId) as { n: number };
+      if (before.n > 0) throw new Hold(`Fechamento espera ${before.n} operação(ões) deste caixa ainda não enviadas.`);
+      const c = (await api.request("POST", `/cash-register/${cash.remote_id}/close/`, { actual_amount: money(p.countedCents as number) }, row.id)) as Record<string, unknown> | null;
+      // fechou com diferença acima da tolerância: espera aprovação lá, e o caixa segue ocupado até ela
+      if (str(c?.status).startsWith("pending")) h.raw.prepare("UPDATE cash_sessions SET remote_note='closing' WHERE id=?").run(sessionId);
+      return;
+    }
+    const m = (await api.request("POST", `/cash-register/${cash.remote_id}/${row.event_type === "cash.supply" ? "supply" : "withdrawal"}/`, { amount: money(p.amountCents as number), reason: str(p.reason) }, row.id)) as Record<string, unknown> | null;
+    if (str(m?.id)) h.raw.prepare("UPDATE cash_movements SET remote_id=? WHERE id=?").run(str(m!.id), row.entity_id);
+  }
+
+  /**
+   * Autorização pela senha do restaurante, feita aqui (talvez sem rede): manda ao StarChef a PROVA (HMAC do hash), nunca a senha.
+   * Espera a operação chegar antes; divergência só é autorizada se lá ela ainda espera aprovação.
+   */
+  private async approve(h: Handle, api: ApiClient, row: Row, p: Record<string, unknown>) {
+    const sessionId = str(p.cashSessionId);
+    const before = h.raw.prepare(`SELECT count(*) n FROM sync_outbox WHERE seq < ? AND status <> 'sent' AND event_type LIKE ? AND (json_extract(payload,'$.cashSessionId') = ? OR (event_type IN ('cash.opened','cash.closed') AND entity_id = ?))`).get(row.seq, p.kind === "opening" ? "cash.opened" : "cash.%", sessionId, sessionId) as { n: number }; // a abertura não espera o que depende dela
+    if (before.n > 0) throw new Hold("A autorização espera a operação do caixa chegar ao StarChef.");
+    const cash = this.cash(h, sessionId);
+    if (!cash?.remote_id) throw new Hold("Aguardando a abertura do caixa chegar ao StarChef.");
+    // Sem senha na loja (manager): vai só a observação e o StarChef confere o login. Senão, a prova da senha do restaurante.
+    const nonce = str(p.nonce), proof = p.manager === true ? null : this.d.cashProof?.(cash.remote_id, nonce);
+    if (!proof && p.manager !== true) throw new Refused("A senha do restaurante não está mais neste terminal: autorize no StarChef.");
+    const body: Record<string, unknown> = proof ? { reason: str(p.reason), cash_password_proof: proof, proof_nonce: nonce } : { reason: str(p.reason) };
+    if (str(p.movementId)) {
+      const m = h.raw.prepare("SELECT remote_id r FROM cash_movements WHERE id=?").get(str(p.movementId)) as { r: string | null } | undefined;
+      if (!m?.r) throw new Hold("A autorização espera a movimentação chegar ao StarChef.");
+      body.movement = m.r;
+    } else {
+      // Fechou (ou abriu) dentro da tolerância lá: não há o que autorizar. Autorizar sessão que não espera mudaria o estado dela.
+      const r = (await api.request("GET", `/cash-register/${cash.remote_id}/`)) as Record<string, unknown>;
+      if (r.status !== "pending_manager_approval") return;
+    }
+    await api.request("POST", `/cash-register/${cash.remote_id}/approve/`, body, row.id);
+    if (p.kind === "opening") h.raw.prepare("UPDATE cash_sessions SET remote_note=NULL WHERE id=?").run(sessionId);
+  }
+
+  /** O servidor manda TUDO o que está pendente na comanda: só vale "já impresso" se os pendentes forem todos daqui. */
+  private async commandKitchen(h: Handle, api: ApiClient, row: Row, p: Record<string, unknown>) {
+    const before = h.raw.prepare("SELECT count(*) n FROM sync_outbox WHERE seq < ? AND event_type='command.items' AND entity_id=? AND status <> 'sent'").get(row.seq, row.entity_id) as { n: number };
+    if (before.n > 0) throw new Hold("A cozinha espera os lançamentos desta comanda.");
+    const d = (await api.request("GET", `/commands/${row.entity_id}/items/`)) as { items?: unknown };
+    const open = ((Array.isArray(d.items) ? d.items : []) as Record<string, unknown>[]).filter((i) => i.status === "pending").map((i) => str(i.id));
+    const mine = new Set(Array.isArray(p.itemIds) ? p.itemIds.map(String) : []);
+    if (!open.some((i) => mine.has(i))) return; // já foi: resposta perdida, ou outro mandou
+    await api.request("POST", `/commands/${row.entity_id}/send-to-kitchen/`, { client_batch_serial: p.serial, offline_printed: p.printed === true && open.every((i) => mine.has(i)) }, undefined);
+  }
+
+  private openCash(h: Handle, api: ApiClient, restaurantId: string, row: Row, p: Record<string, unknown>) {
+    return this.openRemote(h, api, restaurantId, row.entity_id, str(p.stationId), p.openingCents as number, row.id);
+  }
+
+  /**
+   * O caixa foi cancelado (liberado à força) no StarChef, mas aqui ele existiu e teve vendas: abre outro lá, com o mesmo
+   * troco, e o que falta enviar vai para ele. true = reabriu (ou já estava reaberto).
+   */
+  private async revive(h: Handle, api: ApiClient, restaurantId: string, cash: CashRow): Promise<boolean> {
+    if (!cash.remote_id) return false;
+    const r = (await api.request("GET", `/cash-register/${cash.remote_id}/`)) as Record<string, unknown>;
+    if (!DEAD.has(str(r.status))) return false;
+    const old = cash.remote_id;
+    await this.openRemote(h, api, restaurantId, cash.id, str(cash.station_id), cash.opening_cents, randomUUID());
+    h.db.transaction((tx) => {
+      audit(tx as unknown as Q, "cash.reopened", "cash_session", cash.id, `caixa ${old} estava ${str(r.status)} no StarChef; reaberto`, null);
+      // A autorização da abertura (senha do restaurante) foi para o caixa cancelado: vale de novo para o reaberto.
+      if (cash.open_approval) approval(tx as unknown as Q, { cashSessionId: cash.id, kind: "opening", reason: cash.open_approval, operatorId: cash.operator_id, manager: !this.d.cashProof?.(cash.remote_id ?? old, "-") });
+    });
+    return true;
+  }
+
+  private async openRemote(h: Handle, api: ApiClient, restaurantId: string, sessionId: string, station: string, openingCents: number, key: string) {
+    if (!station) throw new Refused("Este caixa foi aberto sem escolher a estação do StarChef.");
+    const row = { entity_id: sessionId };
+    let remote: Record<string, unknown>;
+    try {
+      remote = (await api.request("POST", "/cash-register/open/", { cash_station: station, opening_amount: money(openingCents) }, key)) as Record<string, unknown>;
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.status !== 409) throw e;
+      // Já aberto no StarChef por este operador, neste terminal e nesta estação (reinstalação, resposta perdida): é este caixa.
+      const current = (await api.request("GET", `/cash-register/current/?restaurant=${restaurantId}`).catch((x: unknown) => {
+        if (x instanceof ApiError) throw new Refused(e.message);
+        throw x;
+      })) as Record<string, unknown>;
+      const taken = h.raw.prepare("SELECT id, opened_at FROM cash_sessions WHERE remote_id=? AND id<>?").get(str(current.id), row.entity_id) as { id: string; opened_at: string } | undefined;
+      if (taken && str(current.status).startsWith("pending") && current.pending_operation === "closing") {
+        h.raw.prepare("UPDATE cash_sessions SET remote_note='closing' WHERE id=? AND close_approval IS NULL").run(taken.id);
+        throw new Hold(`O fechamento do turno anterior deste caixa (aberto em ${new Date(taken.opened_at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}) espera autorização: o PDV pede na tela, ou o gerente aprova no StarChef.`);
+      }
+      // Ocupado pelo turno ANTERIOR deste terminal (ainda enviando, ou esperando aprovação lá): este espera a vez, não é recusa.
+      if (taken && str(current.cash_station) === station) throw new Hold(`Espera o turno anterior deste caixa (aberto em ${new Date(taken.opened_at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}) terminar no StarChef: envio ou autorização pendente.`);
+      if (str(current.cash_station) !== station || taken) throw new Refused(e.message);
+      remote = current;
+    }
+    if (!str(remote.id)) throw new OfflineError("Resposta inesperada do servidor.");
+    h.raw.prepare("UPDATE cash_sessions SET remote_id=?, remote_note=? WHERE id=?").run(remote.id, remote.status === "open" ? null : "pending", row.entity_id);
+  }
+
+  /** Abertura com contagem diferente da última fecha espera gerente no StarChef; até lá ele recusa recebimento. */
+  private async ensureOpen(h: Handle, api: ApiClient, restaurantId: string, cash: CashRow) {
+    if (!cash.remote_note) return;
+    const r = (await api.request("GET", `/cash-register/${cash.remote_id}/`)) as Record<string, unknown>;
+    if (DEAD.has(str(r.status))) {
+      await this.revive(h, api, restaurantId, cash);
+      throw new Hold("O caixa tinha sido cancelado no StarChef: foi reaberto lá; o envio continua em seguida.");
+    }
+    if (str(r.status).startsWith("pending")) throw new Hold("A abertura deste caixa espera aprovação do gerente no StarChef, ou autorize aqui: página do Caixa › Últimos turnos › Autorizar (senha do restaurante).");
+    if (r.status !== "open") throw new Hold(`O caixa está "${str(r.status)}" no StarChef e não recebe vendas agora.`);
+    h.raw.prepare("UPDATE cash_sessions SET remote_note=NULL WHERE id=?").run(cash.id);
+  }
+
+  private async sale(h: Handle, api: ApiClient, restaurantId: string, remoteCash: string, p: SalePayload) {
+    const k = h.raw.prepare("SELECT batch_id b, printed_here p FROM kitchen_batches WHERE sale_id=?").get(p.id) as { b: string; p: number } | undefined;
+    const password = p.approved && p.totals.discounts > 0 ? await this.d.secrets?.get(p.id) : null;
+    if (p.approved && p.totals.discounts > 0 && !password) throw new Refused("O desconto foi liberado com a senha do restaurante, mas ela não está mais neste terminal. Cancele a venda no StarChef ou peça a um gerente para reenviar.");
+    // A nota é deste terminal (o documento nasceu com a venda): a nuvem não emite outra.
+    const local = !!h.raw.prepare("SELECT 1 FROM fiscal_documents WHERE sale_id=?").get(p.id);
+    const r = (await api.request("POST", "/orders/submit/", { ...saleBody(p, restaurantId, remoteCash, loadReference(h)), ...(local ? { nota_no_terminal: true } : {}), ...(k ? { kitchen: { client_batch_serial: k.b, offline_printed: k.p === 1 } } : {}), ...(password ? { cash_password: password } : {}) }, undefined)) as { order?: Record<string, unknown> };
+    if (password) await this.d.secrets?.drop(p.id).catch(() => undefined);
+    const o = r.order;
+    if (!o) throw new OfflineError("Resposta inesperada do servidor.");
+    if (p.service?.kind === "delivery" && o.delivery_address !== p.service.addressId) await api.request("PATCH", `/orders/${p.id}/`, { delivery_address: p.service.addressId }, undefined); // o envio não leva o endereço
+    h.raw.prepare("UPDATE sales SET remote_number=? WHERE id=?").run(o.sequence == null ? null : String(o.sequence), p.id);
+    if (o.payment_status !== "paid" || Number(o.total).toFixed(2) !== money(p.totals.total)) {
+      throw new Refused(`Enviada, mas o StarChef registrou R$ ${String(o.total)} (${String(o.payment_status)}). Confira o pedido ${String(o.sequence ?? "")}.`);
+    }
+    if (!local) await this.cloudInvoice(h, api, p.id);
+  }
+
+  /**
+   * Nota da nuvem: "Usar o Comunicador neste terminal" desligado (o padrão do StarChef). A venda paga já emite lá sozinha;
+   * o pedido explícito (POST /invoices/emit/) devolve a nota que existe, ou emite se a automática não saiu. Só informa:
+   * falha aqui não segura a venda, e a varredura de pagos sem nota do StarChef tenta de novo.
+   */
+  private async cloudInvoice(h: Handle, api: ApiClient, saleId: string) {
+    const kit = loadKit(h);
+    if (!kit || kit.provider === "manual") return; // manual não transmite: só o terminal emitiria
+    let state = "", number = "", message = "";
+    try {
+      const d = (await api.request("POST", "/invoices/emit/", { order: saleId }, `nota-${saleId}`)) as Record<string, unknown>;
+      state = str(d.fiscal_state) || str(d.status) || (d.emitted === false ? "not_emitted" : "");
+      number = d.number == null ? "" : String(d.number);
+      message = str(d.message) || str(d.error_message) || str(d.rejection_reason);
+    } catch (e) {
+      if (!(e instanceof ApiError)) return; // sem rede: a do StarChef continua valendo
+      state = "error";
+      message = e.message;
+    }
+    if (h.raw.open) h.raw.prepare("UPDATE sales SET cloud_fiscal=? WHERE id=?").run(JSON.stringify({ state, number, message: message.slice(0, 300), at: nowIso() }), saleId);
+  }
+
+  /** A NFC-e pronta (POST /invoices/register/): o StarChef guarda, nunca emite. Vale o estado de AGORA da nota. */
+  private async invoice(h: Handle, api: ApiClient, row: Row) {
+    const d = h.raw.prepare("SELECT sale_id, status, xml FROM fiscal_documents WHERE id=?").get(row.entity_id) as { sale_id: string; status: string; xml: string | null } | undefined;
+    if (d?.status === "rejected" || d?.status === "blocked") return this.refusal(api, d.sale_id, row);
+    if (!d || (d.status !== "authorized" && d.status !== "contingency")) return; // cancelada é registrada no próprio cancelamento
+    if (this.d.simulated?.()) return; // SEFAZ simulada não é nota
+    const sale = h.raw.prepare("SELECT status s FROM sync_outbox WHERE event_type='sale.completed' AND entity_id=?").get(d.sale_id) as { s: string } | undefined;
+    if (sale?.s !== "sent") throw new Hold("A nota espera a venda chegar ao StarChef.");
+    if (!d.xml) throw new Refused("Nota autorizada sem o XML neste terminal (recuperada por consulta). Baixe o XML no portal da SEFAZ.");
+    try {
+      await api.request("POST", "/invoices/register/", { order: d.sale_id, xml: d.xml }, undefined);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 405) throw new Hold("O StarChef desta loja ainda não recebe notas do desktop: atualize o servidor.");
+      throw e;
+    }
+  }
+
+  /** Motivo da recusa, para a retaguarda saber por que a venda está sem nota. É só aviso: servidor que não conhece não trava a fila. */
+  private async refusal(api: ApiClient, saleId: string, row: Row) {
+    if (this.d.simulated?.()) return;
+    const p = JSON.parse(row.payload) as Record<string, unknown>;
+    if (p.status !== "rejected" && p.status !== "blocked") return;
+    await api.request("POST", "/invoices/register/", { order: saleId, recusa: { situacao: p.status, motivo: str(p.message), chave: str(p.accessKey), serie: p.series, numero: p.number } }, undefined).catch((e: unknown) => {
+      if (!(e instanceof ApiError) || ![400, 404, 405, 409].includes(e.status)) throw e;
+    });
+  }
+
+  // ---------------------------------------------------------------- monitoramento
+
+  get simulated() { return this.d.simulated?.() ?? false; }
+
+  list(h: Handle): SyncItem[] {
+    const select = `SELECT o.id, o.event_type, o.status, o.attempts, o.failure_reason, o.created_at, o.operator_id, o.last_attempt_at, s.number AS sale_number, s.total_cents
+      FROM sync_outbox o LEFT JOIN sales s ON s.id = o.entity_id AND o.event_type = 'sale.completed' WHERE o.event_type IN (${IN})`;
+    // Pendente primeiro, recusado na frente; enviadas só para completar. Com anos de vendas, cada parte continua pelo índice.
+    const open = h.raw.prepare(`${select} AND o.status IN ('pending','sending','failed','blocked') ORDER BY (o.status = 'blocked') DESC, o.seq DESC LIMIT 100`).all() as Record<string, unknown>[];
+    const rows = [...open, ...(h.raw.prepare(`${select} AND o.status = 'sent' ORDER BY o.seq DESC LIMIT ?`).all(100 - open.length) as Record<string, unknown>[])];
+    return rows.map((r) => ({ id: str(r.id), type: str(r.event_type), status: r.status as SyncItem["status"], attempts: Number(r.attempts), reason: (r.failure_reason as string | null) ?? null,
+      createdAt: str(r.created_at), lastAttemptAt: (r.last_attempt_at as string | null) ?? null, operatorId: (r.operator_id as string | null) ?? null, saleNumber: (r.sale_number as number | null) ?? null, totalCents: (r.total_cents as number | null) ?? null }));
+  }
+
+  counts(h: Handle) {
+    const n = (w: string) => (h.raw.prepare(`SELECT count(*) n FROM sync_outbox WHERE event_type IN (${IN}) AND ${w}`).get() as { n: number }).n;
+    return { pending: n("status IN ('pending','failed','sending')"), blocked: n("status = 'blocked'") };
+  }
+
+  /** Lançamento de comanda que o StarChef recusou: não existe lá, e sem descartar a comanda nunca seria cobrada aqui. */
+  discard(h: Handle, id: string, operatorId: string | null) {
+    const r = h.raw.prepare("UPDATE sync_outbox SET status='sent', failure_reason='Descartado: ' || coalesce(failure_reason,'') WHERE id=? AND event_type='command.items' AND status='blocked'").run(id);
+    if (r.changes === 0) throw new DomainError("Só um lançamento de comanda recusado pode ser descartado.");
+    audit(h.db as unknown as Q, "sync.discard", "sync_outbox", id, "", operatorId);
+  }
+
+  retry(h: Handle, id: string, operatorId: string | null) {
+    const r = h.raw.prepare("UPDATE sync_outbox SET status='pending', failure_reason=NULL, next_attempt_at=NULL WHERE id=? AND status IN ('blocked','failed','pending')").run(id);
+    if (r.changes === 0) throw new DomainError("Esta operação não está pendente.");
+    audit(h.db as unknown as Q, "sync.retry", "sync_outbox", id, "", operatorId);
+  }
+}

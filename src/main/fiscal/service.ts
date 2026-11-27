@@ -1,0 +1,359 @@
+/**
+ * Emissão local de NFC-e. Regras que não podem quebrar:
+ * - "pode ter saído" (incerto, sem resposta, queda no meio) → consulta a chave ANTES de qualquer reenvio;
+ * - contingência só quando a nota comprovadamente NÃO saiu por falta da SEFAZ, nunca por recusa;
+ * - o mesmo número e o mesmo cNF em todas as tentativas da mesma venda;
+ * - a venda nunca espera nem falha por causa da nota.
+ */
+import type { FiscalSetup, FiscalStatusInfo } from "../../shared/ipc.ts";
+import type { Sale } from "../../shared/sale.ts";
+import type { Handle } from "../database/index.ts";
+import { audit, DomainError, nowIso, type Q } from "../services/common.ts";
+import type { Answer, FiscalTransport } from "./communicator.ts";
+import { tefApproval } from "../tef/service.ts";
+import * as V from "./voids.ts";
+import * as D from "./documents.ts";
+import { accessKey, buildIni, checkTotals, FiscalDocumentError, type Snapshot, snapshot, tzOffset } from "./ini.ts";
+import { cleanCnpj, type Csc, emissionFor, type FiscalKit, kitVersion, loadKit, missing } from "./kit.ts";
+
+export type TerminalFiscal = { enabled: boolean; series: number; cscId: string };
+type Deps = {
+  transport: FiscalTransport;
+  /** CSC do cadastro fiscal do StarChef, guardado cifrado neste PC. null = o StarChef não entregou: vale o do comunicador. */
+  csc?: () => Promise<Csc | null>;
+  /** O StarChef respondeu há pouco? (modo "Somente em contingência"). */
+  reachable?: () => boolean;
+  /** Ambiente de produção só no app instalado: a versão de desenvolvimento nunca emite nota válida. */
+  allowProduction: boolean;
+  now?: () => Date; onChange?: () => void;
+};
+
+const CLOUD = "A nota desta loja é emitida pela nuvem (StarChef). Para emitir neste terminal, ligue \"Usar o Comunicador neste terminal\" no cadastro fiscal do StarChef (Restaurantes › Configuração fiscal).";
+const CONTINGENCY_REASON = "Sem comunicacao com a SEFAZ no momento da venda";
+/**
+ * Erro de schema que o comunicador (1c97370) devolve como "sem_comunicacao": a mensagem traz "http://www.portalfiscal…" e
+ * o classificador dele confunde com rede. Sem isto, erro de cadastro viraria contingência.
+ */
+const SCHEMA_ERROR = /falha na valida|facet '|element '\{/i;
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+const backoff = (attempts: number) => Math.min(15_000 * 2 ** Math.min(attempts, 6), 10 * 60_000);
+
+export class FiscalService {
+  private running: Promise<void> | null = null;
+  private again = false;
+  private readonly d: Deps;
+  constructor(d: Deps) { this.d = d; }
+  private now() { return this.d.now?.() ?? new Date(); }
+
+  terminal(h: Handle): TerminalFiscal {
+    const row = h.raw.prepare("SELECT value FROM settings WHERE key='fiscal.terminal'").get() as { value: string } | undefined;
+    return row ? (JSON.parse(row.value) as TerminalFiscal) : { enabled: false, series: 0, cscId: "" };
+  }
+
+  // ---------------------------------------------------------------- configuração
+
+  /** Grava certificado, senha e CSC no comunicador (que confere senha, validade e CNPJ) e a série deste terminal. */
+  async configure(h: Handle, input: FiscalSetup, pfx: Buffer | null, operatorId: string | null): Promise<void> {
+    const kit = this.kit(h);
+    const { series, nextNumber } = input;
+    if (!Number.isSafeInteger(series) || series < 1 || series > 889) throw new DomainError("Série inválida: use de 1 a 889.");
+    if (kit.backendSeries.includes(series)) throw new DomainError(`A série ${series} já é usada pelo StarChef (loja ou nuvem). Escolha outra só para este terminal.`);
+    if (!Number.isSafeInteger(nextNumber) || nextNumber < 1 || nextNumber > 999_999_999) throw new DomainError("Próximo número inválido.");
+    const cscId = kit.cscId;
+    if (pfx && !input.password) throw new DomainError("Informe a senha do certificado.");
+    // Só o certificado e a senha ficam no comunicador. O CSC vai em cada pedido, do cadastro fiscal do StarChef.
+    if (pfx) {
+      const a = await this.d.transport.call("/v1/config/emitente", { cnpj: kit.issuer.cnpj, certificado: { pfx_base64: pfx.toString("base64"), senha: input.password } });
+      if (!a.trusted || a.status !== 200) throw new DomainError(this.message(a) || "O emissor fiscal não aceitou o certificado.");
+    }
+    if (input.enabled) {
+      if (kit.provider !== "manual" && !kit.local?.enabled) throw new DomainError(CLOUD);
+      const s = await this.stored(kit);
+      if (!s.certificate) throw new DomainError("Falta o certificado A1 deste emitente no Comunicador Fiscal.");
+      if (s.expired) throw new DomainError("O certificado A1 está vencido.");
+      if (!(await this.d.csc?.()) && !s.csc) throw new DomainError("Falta o CSC no cadastro fiscal do StarChef (Restaurantes › Configuração fiscal). Cadastre lá e entre de novo neste terminal.");
+    }
+    h.raw.transaction(() => {
+      D.setNextNumber(h, kit.environment, series, nextNumber);
+      const value = JSON.stringify({ enabled: input.enabled, series, cscId } satisfies TerminalFiscal);
+      h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('fiscal.terminal',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").run(value, nowIso());
+      audit(h.db as unknown as Q, "fiscal.configure", "settings", null, `série ${series}, próximo ${nextNumber}, ${input.enabled ? "ligado" : "desligado"}`, operatorId);
+    })();
+  }
+
+  private kit(h: Handle): FiscalKit {
+    const kit = loadKit(h);
+    if (!kit) throw new DomainError("Dados fiscais da loja ainda não baixados do StarChef.");
+    return kit;
+  }
+
+  private async stored(kit: FiscalKit) {
+    const a = await this.d.transport.call("/v1/config/ler", {});
+    const list = (a.trusted && Array.isArray(a.data.emitentes) ? a.data.emitentes : []) as { cnpj?: string; certificado?: Record<string, unknown>; csc?: Record<string, unknown> }[];
+    const e = list.find((x) => cleanCnpj(x.cnpj) === kit.issuer.cnpj);
+    return { certificate: e?.certificado?.presente === true, holder: str(e?.certificado?.titular), until: str(e?.certificado?.vence_em), expired: e?.certificado?.vencido === true, csc: e?.csc?.configurado === true };
+  }
+
+  async info(h: Handle): Promise<FiscalStatusInfo> {
+    const kit = loadKit(h), t = this.terminal(h);
+    const health = await this.d.transport.health();
+    const due = (h.raw.prepare("SELECT min(contingency_at) t FROM fiscal_documents WHERE status='contingency'").get() as { t: string | null }).t;
+    const s = kit && health.ok ? await this.stored(kit) : null;
+    const next = kit && t.series ? (h.raw.prepare("SELECT next_number n FROM fiscal_sequences WHERE environment=? AND series=?").get(kit.environment, t.series) as { n: number } | undefined)?.n : undefined;
+    return {
+      ready: kit !== null && t.enabled && health.ok && missing(kit).length === 0, emitter: { ok: health.ok, engine: health.engine, message: health.message },
+      kit: kit && { environment: kit.environment, cnpj: kit.issuer.cnpj, legalName: kit.issuer.legalName, uf: kit.issuer.uf, cscId: kit.cscId, missing: missing(kit), backendSeries: kit.backendSeries, contingency: kit.offlineContingency, fetchedAt: kit.fetchedAt },
+      certificate: s && s.certificate ? { holder: s.holder, until: s.until, expired: s.expired } : null, csc: (await this.d.csc?.()) != null || (s?.csc ?? false),
+      cloud: (h.raw.prepare("SELECT number n, cloud_fiscal c FROM sales WHERE cloud_fiscal IS NOT NULL ORDER BY completed_at DESC LIMIT 20").all() as { n: number; c: string }[])
+        .map((r) => { const c = JSON.parse(r.c) as Record<string, string>; return { saleNumber: r.n, state: c.state ?? "", number: c.number ?? "", message: c.message ?? "", at: c.at ?? "" }; }),
+      emission: emissionFor(kit, t.enabled, this.d.reachable?.() ?? true), localMode: !kit ? null : kit.provider === "manual" ? "manual" : !kit.local?.enabled ? "cloud" : kit.local.contingencyOnly ? "contingency" : "always",
+      enabled: t.enabled, series: t.series, nextNumber: next ?? 1, cscId: t.cscId, documents: D.recent(h), pending: D.pendingCount(h), sefaz: this.sefaz, kitVersion: kitVersion(h), contingencyDue: due ? new Date(Date.parse(due) + 86_400_000).toISOString() : null,
+    };
+  }
+
+  private sefaz: FiscalStatusInfo["sefaz"] = { state: "unknown", message: "" };
+  /** Consulta o serviço da SEFAZ. Espaçada por quem chama: consulta em excesso é bloqueada por ela. Só informa; não decide contingência. */
+  async checkSefaz(h: Handle): Promise<void> {
+    const kit = loadKit(h);
+    if (!kit || !this.terminal(h).enabled || missing(kit).length > 0 || (kit.environment === "1" && !this.d.allowProduction)) return this.setSefaz("unknown", "");
+    const a = await this.d.transport.call("/v1/status-servico", { modelo: "65", ambiente: kit.environment, uf: kit.issuer.uf, cnpj: kit.issuer.cnpj, fuso: tzOffset(this.now()) });
+    if (a.trusted && typeof a.data.online === "boolean") return this.setSefaz(a.data.online ? "online" : "offline", this.message(a));
+    if (a.trusted && a.data.erro === "sem_comunicacao") return this.setSefaz("offline", this.message(a));
+    this.setSefaz("unknown", this.message(a));
+  }
+  private setSefaz(state: FiscalStatusInfo["sefaz"]["state"], message: string) {
+    const changed = state !== this.sefaz.state;
+    this.sefaz = { state, message };
+    if (changed) this.d.onChange?.();
+  }
+
+  // ---------------------------------------------------------------- venda → documento
+
+  /** Chamada DENTRO da transação da venda. Problema fiscal não derruba a venda: vira pendência visível. */
+  onSale(h: Handle, sale: Sale) {
+    const t = this.terminal(h), kit = loadKit(h);
+    // A nota da nuvem: nada aqui. O envio leva a venda e pede a emissão ao StarChef (sync/commercial.ts).
+    if (emissionFor(kit, t.enabled, this.d.reachable?.() ?? true) !== "terminal") return;
+    if (!kit) return D.createBlocked(h, sale.id, "2", "Dados fiscais da loja ainda não baixados.");
+    try {
+      D.createDocument(h, sale.id, t.series, this.snapshot(h, sale, kit));
+    } catch (e) {
+      if (!(e instanceof FiscalDocumentError || e instanceof DomainError)) throw e;
+      D.createBlocked(h, sale.id, kit.environment, e.message);
+    }
+  }
+
+  private snapshot(h: Handle, sale: Sale, kit: FiscalKit): Snapshot {
+    if (kit.environment === "1" && !this.d.allowProduction) throw new FiscalDocumentError("Versão de desenvolvimento não emite em produção.");
+    const profile = h.raw.prepare("SELECT fiscal_profile_id p FROM products WHERE id=?");
+    const s = snapshot(sale, kit, (id) => (profile.get(id) as { p: string | null } | undefined)?.p ?? null);
+    s.payments.forEach((p, i) => { // a ordem é a da venda
+      const id = sale.payments[i]?.tefId, a = id ? tefApproval(h, id) : null;
+      if (a) p.card = { acquirerCnpj: a.acquirerCnpj, brand: a.brand, authorization: a.authorization };
+    });
+    checkTotals(s);
+    return s;
+  }
+
+  // ---------------------------------------------------------------- fila fiscal
+
+  /** Uma nota por vez. Chamadas durante o processamento pedem só mais uma volta. */
+  process(h: Handle): Promise<void> {
+    if (this.running) {
+      this.again = true;
+      return this.running;
+    }
+    this.running = (async () => {
+      do {
+        this.again = false;
+        for (const doc of D.due(h, this.now().toISOString())) {
+          if (!h.raw.open) return;
+          await this.step(h, doc);
+        }
+      } while (this.again && h.raw.open);
+    })().finally(() => {
+      this.running = null;
+      this.d.onChange?.();
+    });
+    return this.running;
+  }
+
+  private async step(h: Handle, doc: D.DocRow) {
+    if (doc.status === "contingency") return this.transmit(h, doc);
+    // Queda no meio do envio: pode ter saído. Contingência só assina localmente, então repetir é seguro.
+    if (doc.status === "sending" && doc.tp_emis === "9") return this.emit(h, doc, "9");
+    if (doc.status === "sending" || doc.status === "uncertain") return this.consult(h, doc);
+    return this.emit(h, doc, "1");
+  }
+
+  /** Em toda chamada: quem emite e onde, e o CSC do StarChef (sem ele, o comunicador usa o que tiver guardado). */
+  private async context(s: Snapshot) {
+    const csc = await this.d.csc?.().catch(() => null);
+    return { modelo: "65", ambiente: s.environment, uf: s.issuer.uf, cnpj: s.issuer.cnpj, fuso: tzOffset(this.now()), ...(csc ? { csc: { id: csc.id, token: csc.token } } : {}) };
+  }
+  private message(a: Answer) { return [a.data.cstat, a.data.motivo_texto ?? a.data.mensagem ?? a.data.motivo ?? a.data.detail].filter((x) => typeof x === "string" && x).join(" ").slice(0, 300); }
+
+  private later(h: Handle, doc: D.DocRow, message: string, patch: Partial<D.DocRow> = {}) {
+    const attempts = doc.attempts + 1;
+    D.update(h, doc.id, { status: "pending", ...patch, attempts, message, next_attempt_at: new Date(this.now().getTime() + backoff(attempts)).toISOString() });
+  }
+
+  private async emit(h: Handle, doc: D.DocRow, tpEmis: "1" | "9"): Promise<void> {
+    const s = JSON.parse(doc.snapshot) as Snapshot;
+    if (s.environment === "1" && !this.d.allowProduction) return D.update(h, doc.id, { status: "blocked", message: "Versão de desenvolvimento não emite em produção." });
+    const at = this.now();
+    const key = accessKey({ cityIbge: s.issuer.cityIbge, issuedAt: at, cnpj: s.issuer.cnpj, series: doc.series, number: doc.number, tpEmis, cNF: doc.cnf });
+    let ini: string;
+    try {
+      ini = buildIni(s, { series: doc.series, number: doc.number, cNF: doc.cnf, issuedAt: at, tpEmis, ...(tpEmis === "9" ? { contingency: { at, reason: CONTINGENCY_REASON } } : {}) });
+    } catch (e) {
+      if (!(e instanceof FiscalDocumentError)) throw e;
+      return D.update(h, doc.id, { status: "blocked", tp_emis: "1", message: e.message }, true); // ex.: virou o ano sem alíquota
+    }
+    // Em disco ANTES de sair: se cair agora, a chave existe para consultar.
+    D.update(h, doc.id, { status: "sending", tp_emis: tpEmis, access_key: key, issued_at: at.toISOString() });
+    const a = await this.d.transport.call("/v1/nfe/emitir", { ...(await this.context(s)), referencia: doc.id, ini, tp_emis: tpEmis });
+    if (!h.raw.open) return; // saiu da loja no meio: fica "sending" e será consultada na volta
+    const sent = { ...doc, access_key: key };
+    if (a.trusted && str(a.data.situacao)) return this.settle(h, sent, a, tpEmis);
+    const error = str(a.data.erro);
+    if (a.notSent) return this.later(h, doc, this.message(a), { tp_emis: "1" });
+    if (!a.trusted || error === "incerto") {
+      if (tpEmis === "9") return this.later(h, doc, this.message(a), { status: "sending" }); // só assinatura: repete
+      return this.later(h, doc, "Resultado desconhecido: consultando antes de reenviar.", { status: "uncertain" });
+    }
+    if (error === "sem_comunicacao" && !SCHEMA_ERROR.test(str(a.data.mensagem))) {
+      const down = a.data.motivo === "sefaz_sem_comunicacao";
+      if (tpEmis === "1" && down && loadKit(h)?.offlineContingency) return this.emit(h, { ...doc, previous_key: key }, "9");
+      return this.later(h, doc, this.message(a), { tp_emis: "1" });
+    }
+    // documento_invalido ou configuracao: nada saiu e repetir dá no mesmo. Espera correção.
+    D.update(h, doc.id, { status: "blocked", tp_emis: "1", message: this.message(a) || "O emissor recusou o documento." }, true);
+  }
+
+  private settle(h: Handle, doc: D.DocRow, a: Answer, tpEmis: "1" | "9") {
+    const situation = str(a.data.situacao), xml = str(a.data.xml) || null;
+    const returned = str(a.data.chave);
+    const common = { access_key: /^[0-9A-Z]{44}$/.test(returned) ? returned : doc.access_key, message: this.message(a), next_attempt_at: null as string | null };
+    if (situation === "autorizada") {
+      return D.update(h, doc.id, { ...common, status: "authorized", tp_emis: tpEmis, protocol: str(a.data.protocolo) || null, ...(xml ? { xml } : {}), ...(str(a.data.qrcode) ? { qrcode: str(a.data.qrcode) } : {}) }, true);
+    }
+    if (situation === "contingencia") {
+      if (!xml) return this.later(h, doc, "Contingência sem XML assinado.", { status: "sending", tp_emis: "9" });
+      return D.update(h, doc.id, { ...common, status: "contingency", tp_emis: "9", xml, qrcode: str(a.data.qrcode) || null, previous_key: doc.previous_key, contingency_at: this.now().toISOString(), message: "Emitida em contingência: transmitir em até 24 h.",
+        next_attempt_at: new Date(this.now().getTime() + 60_000).toISOString() }, true);
+    }
+    if (situation === "rejeitada" || situation === "denegada") return D.update(h, doc.id, { ...common, status: "rejected" }, true);
+    return this.later(h, doc, this.message(a) || "A SEFAZ ainda está processando.", { status: tpEmis === "9" ? "contingency" : "uncertain" });
+  }
+
+  private async consult(h: Handle, doc: D.DocRow) {
+    const s = JSON.parse(doc.snapshot) as Snapshot;
+    const a = await this.d.transport.call("/v1/nfe/consultar", { ...(await this.context(s)), chave: doc.access_key });
+    if (!h.raw.open) return;
+    const situation = a.trusted ? str(a.data.situacao) : "";
+    if (situation === "nao_encontrada") return this.emit(h, doc, "1"); // a SEFAZ não tem: mesmo número, mesmo cNF
+    if (["autorizada", "rejeitada", "denegada"].includes(situation)) return this.settle(h, doc, a, doc.tp_emis);
+    if (situation === "cancelada") return D.update(h, doc.id, { status: "rejected", message: "Esta nota consta como cancelada na SEFAZ." }, true);
+    this.later(h, doc, "Resultado desconhecido: aguardando para consultar de novo.", { status: "uncertain" });
+  }
+
+  /** Transmite a contingência com o XML EXATAMENTE como foi assinado e impresso. */
+  private async transmit(h: Handle, doc: D.DocRow) {
+    const s = JSON.parse(doc.snapshot) as Snapshot;
+    const a = await this.d.transport.call("/v1/nfe/transmitir", { ...(await this.context(s)), xml: doc.xml });
+    if (!h.raw.open) return;
+    if (a.trusted && str(a.data.situacao) && a.data.situacao !== "processando") {
+      if (a.data.situacao === "autorizada" || a.data.situacao === "rejeitada" || a.data.situacao === "denegada") return this.settle(h, doc, a, "9");
+    }
+    this.later(h, doc, "Em contingência: aguardando a SEFAZ.", { status: "contingency" });
+  }
+
+  /** Cancela na SEFAZ uma nota autorizada. Resultado perdido é conferido por consulta antes de qualquer novo pedido. */
+  async cancel(h: Handle, id: string, reason: string): Promise<void> {
+    const doc = D.getDoc(h, id);
+    if (!doc || doc.status === "cancelled") return;
+    if (doc.status !== "authorized" || !doc.access_key || !doc.protocol) throw new DomainError("Só uma nota autorizada pode ser cancelada.");
+    const s = JSON.parse(doc.snapshot) as Snapshot, ctx = await this.context(s);
+    const done = (protocol: string, xml = "") => D.update(h, id, { status: "cancelled", cancel_protocol: protocol, cancel_xml: xml || null, cancel_reason: doc.cancel_reason ?? reason, cancel_state: null, message: "Cancelada na SEFAZ." }, true);
+    if (doc.cancel_state === "uncertain") {
+      const q = await this.d.transport.call("/v1/nfe/consultar", { ...ctx, chave: doc.access_key });
+      if (!q.trusted || !str(q.data.situacao)) throw new DomainError("Não se sabe se a SEFAZ cancelou esta nota. Tente de novo em instantes.");
+      if (q.data.situacao === "cancelada") return done(str(q.data.protocolo) || doc.protocol);
+    }
+    // Gravado ANTES: queda no meio volta como "incerto" e é consultada.
+    D.update(h, id, { cancel_state: "uncertain", cancel_reason: reason });
+    const a = await this.d.transport.call("/v1/nfe/cancelar", { ...ctx, chave: doc.access_key, protocolo: doc.protocol, justificativa: reason });
+    if (!h.raw.open) throw new DomainError("A sessão mudou durante o cancelamento.");
+    const situation = a.trusted ? str(a.data.situacao) : "";
+    if (situation === "cancelada") return done(str(a.data.protocolo), str(a.data.xml));
+    if (situation || a.notSent || (a.trusted && str(a.data.erro) && a.data.erro !== "incerto")) {
+      D.update(h, id, { cancel_state: null, cancel_reason: null });
+      throw new DomainError(`A NFC-e não foi cancelada: ${this.message(a) || "a SEFAZ recusou"}`);
+    }
+    throw new DomainError("A SEFAZ não respondeu ao cancelamento. Tente de novo: a situação será conferida antes.");
+  }
+
+  private voiding = false;
+  async voidNumbers(h: Handle, input: { series: number; first: number; last: number; reason: string }, operatorId: string | null): Promise<void> {
+    if (this.voiding) throw new DomainError("Já há uma inutilização em andamento.");
+    const kit = this.kit(h);
+    if (kit.environment === "1" && !this.d.allowProduction) throw new DomainError("Versão de desenvolvimento não inutiliza em produção.");
+    this.voiding = true;
+    try {
+      const reason = input.reason.replace(/\s+/g, " ").trim();
+      const v = V.begin(h, kit.environment, { ...input, reason }, operatorId);
+      const a = await this.d.transport.call("/v1/nfe/inutilizar", { modelo: "65", ambiente: kit.environment, uf: kit.issuer.uf, cnpj: kit.issuer.cnpj, fuso: tzOffset(this.now()),
+        ano: v.year % 100, serie: input.series, numero_inicial: input.first, numero_final: input.last, justificativa: reason });
+      if (!h.raw.open) throw new DomainError("A sessão mudou durante a inutilização.");
+      const situation = a.trusted ? str(a.data.situacao) : "";
+      if (situation === "inutilizada") return V.finish(h, v.id, "done", { protocol: str(a.data.protocolo), xml: str(a.data.xml), message: this.message(a) || "Inutilizada" });
+      const why = a.status === 404 ? "O emissor desta versão não faz inutilização. Atualize o StarChef Desktop." : this.message(a);
+      if (situation || a.notSent || a.status === 404 || (a.trusted && str(a.data.erro) && a.data.erro !== "incerto")) {
+        V.finish(h, v.id, "rejected", { message: why || "A SEFAZ recusou" });
+        throw new DomainError(`Não foi inutilizado: ${why || "a SEFAZ recusou"}`);
+      }
+      throw new DomainError("A SEFAZ não respondeu. Repita a MESMA faixa: se já foi inutilizada, ela confirma.");
+    } finally {
+      this.voiding = false;
+      this.d.onChange?.();
+    }
+  }
+
+  voids(h: Handle) {
+    const kit = this.kit(h);
+    return { candidates: V.candidates(h, kit.environment).map(({ year: _y, ...c }) => c), voids: V.listVoids(h) };
+  }
+
+  /** Nota recusada ou bloqueada: refaz com o cadastro atual, no MESMO número. */
+  retry(h: Handle, id: string, sale: Sale | null, operatorId: string | null) {
+    const doc = D.getDoc(h, id);
+    if (!doc || !sale) throw new DomainError("Nota não encontrada.");
+    if (doc.status !== "rejected" && doc.status !== "blocked") throw new DomainError("Só nota recusada ou bloqueada pode ser refeita.");
+    if ((h.raw.prepare("SELECT status s FROM sales WHERE id=?").get(doc.sale_id) as { s: string }).s === "cancelled") throw new DomainError("A venda desta nota foi cancelada.");
+    if (doc.tp_emis === "9" && doc.status === "rejected") throw new DomainError("Contingência recusada depois de impressa: trate com o contador antes de refazer.");
+    const voided = V.voidOf(h, doc.environment, doc.series, doc.number);
+    if (voided === "sending") throw new DomainError("O número desta nota está sendo inutilizado. Conclua a inutilização antes.");
+    let s: Snapshot;
+    try {
+      s = this.snapshot(h, sale, this.kit(h));
+    } catch (e) {
+      throw e instanceof FiscalDocumentError ? new DomainError(e.message) : e;
+    }
+    const k = this.kit(h);
+    if (k.provider !== "manual" && !k.local?.enabled) throw new DomainError(CLOUD);
+    const t = this.terminal(h);
+    h.raw.transaction(() => {
+      audit(h.db as unknown as Q, "fiscal.retry", "fiscal_document", id, "", operatorId);
+      if (doc.number === null) { // nunca teve número
+        if (!t.enabled) throw new DomainError("A emissão está desligada neste terminal.");
+        h.raw.prepare("DELETE FROM fiscal_documents WHERE id=?").run(id);
+        D.createDocument(h, doc.sale_id, t.series, s);
+      } else {
+        if (voided === "done") D.renumber(h, id);
+        if (s.environment !== doc.environment) throw new DomainError("O ambiente fiscal mudou: esta nota não pode ser refeita.");
+        D.update(h, id, { status: "pending", tp_emis: "1", snapshot: JSON.stringify(s), kit_version: kitVersion(h)?.version ?? null, message: "", attempts: 0, next_attempt_at: null });
+      }
+    })();
+  }
+}

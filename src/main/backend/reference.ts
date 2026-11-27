@@ -1,0 +1,57 @@
+/** Cadastros da loja que o terminal usa sem rede: caixas, formas de pagamento, impressoras e balanças (backend v3). */
+import type { Reference } from "../../shared/ipc.ts";
+import type { Handle } from "../database/index.ts";
+import { nowIso } from "../services/common.ts";
+import { type ApiClient, ApiError } from "./api.ts";
+import { decimalToCents } from "./catalog.ts";
+
+export const EMPTY_REFERENCE: Reference = { stations: [], methods: [], printers: [], scales: [] };
+
+const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+const int = (v: unknown, fallback: number) => (Number.isSafeInteger(v) ? (v as number) : fallback);
+
+async function list(api: ApiClient, path: string): Promise<Record<string, unknown>[]> {
+  const d = (await api.request("GET", `${path}${path.includes("?") ? "&" : "?"}page_size=100&is_active=true`)) as { results?: unknown };
+  return (Array.isArray(d.results) ? d.results : []) as Record<string, unknown>[];
+}
+
+export async function fetchReference(api: ApiClient, restaurantId: string, userId: string): Promise<Reference> {
+  const here = (r: Record<string, unknown>) => r.restaurant === restaurantId && text(r.id) !== "";
+  const [stations, methods, printers, scales] = await Promise.all(["/cash-stations/", `/payments/methods/?restaurant=${restaurantId}`, "/printers/", "/scales/"].map((p) => list(api, p)));
+  const store = (await api.request("GET", `/restaurants/${restaurantId}/`).catch((e: unknown) => {
+    if (e instanceof ApiError) return {}; // perfil sem acesso ao cadastro: sem taxa automática
+    throw e;
+  })) as Record<string, unknown>;
+  return {
+    establishment: { tradeName: text(store.trade_name), legalName: text(store.legal_name), cnpj: text(store.cnpj), ie: text(store.state_registration), phone: text(store.phone),
+      address: text(store.address), city: text(store.city), state: text(store.state), zip: text(store.zip_code) },
+    feeBp: Math.min(10_000, decimalToCents(store.default_service_fee_percent) ?? 0),
+    // O backend só abre caixa em que o operador está vinculado.
+    stations: stations!.filter((s) => here(s) && Array.isArray(s.operators) && s.operators.map(String).includes(userId)).map((s) => ({ id: text(s.id), name: text(s.name) })),
+    methods: methods!.filter(here).map((m) => ({ id: text(m.id), name: text(m.name), type: text(m.method_type), reference: m.requires_reference === true })),
+    printers: printers!.filter(here).map((p) => ({ id: text(p.id), name: text(p.name), connection: text(p.connection_type), driver: text(p.driver_type), endpoint: text(p.endpoint), sectorId: text(p.sector) || null, autoPrint: p.auto_print === true, host: text(p.host), port: int(p.port, 9100),
+      drawerPin: int(p.cash_drawer_pin, 2) === 5 ? 5 : 2, drawerOnMs: int(p.cash_drawer_on_ms, 50), drawerOffMs: int(p.cash_drawer_off_ms, 500), baudRate: int((p.settings as Record<string, unknown> | null)?.baudrate, 9600) })),
+    scales: scales!.filter(here).map((s) => ({ id: text(s.id), name: text(s.name), port: text(s.port), protocol: text(s.protocol), baudRate: int((s.settings as Record<string, unknown> | null)?.baudrate, 9600) })),
+  };
+}
+
+export function saveReference(h: Handle, r: Reference) {
+  h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('reference',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").run(JSON.stringify(r), nowIso());
+}
+
+export function loadReference(h: Handle): Reference {
+  const row = h.raw.prepare("SELECT value FROM settings WHERE key='reference'").get() as { value: string } | undefined;
+  return row ? (JSON.parse(row.value) as Reference) : EMPTY_REFERENCE;
+}
+
+/** Forma do StarChef para cada tecla do PDV. Prefere a que não exige referência (no PDV ela é opcional). */
+export function methodFor(r: Reference, local: "cash" | "pix" | "credit" | "debit" | "voucher"): string | null {
+  const type = local === "cash" ? "cash" : local === "pix" || local === "voucher" ? local : "card";
+  const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+  const same = r.methods.filter((m) => m.type === type);
+  const named = local === "credit" ? same.filter((m) => fold(m.name).includes("credito")) : local === "debit" ? same.filter((m) => fold(m.name).includes("debito")) : same;
+  // Cartão sem o nome do subtipo: serve qualquer um que não diga o contrário.
+  const other = local === "credit" ? "debito" : "credito";
+  const pool = named.length ? named : type === "card" ? same.filter((m) => !fold(m.name).includes(other)) : same;
+  return (pool.find((m) => !m.reference) ?? pool[0])?.id ?? null;
+}

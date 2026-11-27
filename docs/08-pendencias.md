@@ -1,0 +1,117 @@
+# Pendências
+
+O que falta para dar o planejamento por encerrado e **depende do dono do projeto**. Responda na linha **Resposta**. Atualizado em 25/11/2026.
+
+| # | Pendência | O que trava | Prioridade |
+|---|---|---|---|
+| 1 | Homologação fiscal com certificado real | Uso em produção | Alta |
+| 2 | ~~Repositório git do desktop~~ | — | Criado em 26/11/2026 |
+| 3 | ~~Publicar StarChef v3.2.2~~ | — | Enviada em 25/11/2026 |
+| 4 | ~~Publicar o app-fiscal-acbr v1.2.0~~ | — | Enviada em 26/11/2026 |
+| 5 | Regras fiscais a confirmar com o contador | Nota certa na produção | Alta |
+| 6 | Taxa de entrega | Valor cobrado | Média |
+| 7 | Equipamentos reais | Uso em loja | Alta |
+| 8 | Atualização automática | Levar correções às lojas | Média |
+| 9 | Assinatura digital do instalador | Aviso do Windows | Média |
+| 10 | TEF e PIX integrado | Cartão sem digitar | Baixa |
+| 11 | Balança Rápida | Item do plano fora desta versão | Baixa |
+| 12 | Consumo interno | Item do plano | Baixa |
+| 13 | Emitente com CNPJ alfanumérico | Só empresas abertas com o CNPJ novo | Baixa |
+
+---
+
+## 1. Homologação fiscal
+Nenhuma nota foi autorizada pela SEFAZ real. Coloque certificado, senha e CSC em F8 › Nota fiscal (não envie por mensagem) e siga o bloco 1 e 2 de `07-testes-manuais.md`.
+
+**Resposta:**
+
+## 2. Repositório git do desktop
+O projeto só existe neste computador e não tem histórico. Posso criar o repositório local? Para ter cópia fora, informe o endereço no GitHub (privado).
+
+**Resposta:** não por enquanto (25/11/2026). Depois (26/11/2026): criado e enviado para `github.com/Matheus-Matta/app-desktop-starchef-pdv`, com o workflow que gera instalador e zip portátil para Windows e Linux.
+
+## 3. Publicar o StarChef v3.2.2
+Pronto e testado em `D:\projetos\starchef-nota-desktop`, sem commit: a rota passa a guardar na auditoria **por que** a venda do desktop está sem nota. Sem ela nada trava; só não aparece o motivo. Posso fazer commit, push e tag?
+
+**Resposta:** sim, se passar nos testes (25/11/2026). Feito: 2591 testes, nenhuma falha; tag v3.2.2 enviada.
+
+## 4. Publicar o app-fiscal-acbr v1.2.0
+A inutilização e o XML do evento de cancelamento estão prontos e testados **só localmente**: branch `feature/inutilizacao`, commit `f472a79`, em `D:\projetos\fiscal_acbr-inutilizacao`. O instalador atual do desktop já embute essa versão. Publico a v1.2.0 (push e tag)? Continua faltando o XML de nota recuperada por consulta: a ACBrLib não o devolve na consulta.
+
+**Resposta:** mexer só local (25/11/2026). Publicação: 
+
+**Mudança (26/11/2026):** o desktop não embute mais o comunicador; usa o que você instala e deixa aberto no PC. Então a inutilização só funciona se o comunicador instalado tiver essa versão. Com um mais antigo, a tela recusa com o motivo e o resto funciona.
+
+## 5. Regras a confirmar com o contador
+- **Entrega:** a nota sai como operação presencial (`indPres=1`). O StarChef usa `4` (entrega em domicílio) na emissão dele; nesse caso a SEFAZ costuma exigir destinatário e endereço na nota, o que precisa ser confirmado antes de mudar.
+- **IBS/CBS:** montado pelas regras do StarChef (CST 000, 200, 410, 510 e 515; alíquotas só de **2026**). Em dezembro é preciso informar as de 2027: sem elas o app **recusa** a nota em janeiro, de propósito, nas lojas com IBS/CBS ligado.
+- **CST 10, 20, 51, 70:** bloqueados com motivo. O cadastro do StarChef não tem redução de base nem ST próprias.
+- **Contingência:** o app avisa 24 h. Confirme o prazo da sua UF.
+- **PIS/COFINS:** base igual à do StarChef (sem excluir o ICMS).
+
+**Resposta:**
+
+## 6. Taxa de entrega
+A taxa de 10% já entra sozinha ao cobrar comanda, com opção de tirar (decidido em 25/11/2026). A de **entrega** continua pelo acréscimo: deve entrar sozinha? O StarChef tem zonas de entrega com valor; uso a zona do endereço?
+
+**Resposta:**
+
+## 6b. Senha do restaurante
+Desconto de quem não é gerente agora pede a senha de ações do caixa da loja (cadastro do restaurante no StarChef). Sem senha cadastrada, só gerente dá desconto. Observação do StarChef: depois de cadastrada, a senha só pode ser trocada; enviar vazio mantém a atual (API e Admin). Decidido em 25/11/2026: aprovação só pela senha do restaurante (sem usuário e senha). Cancelar venda concluída no desktop exige que a loja tenha a senha cadastrada. Gerente continua sem digitar a senha para desconto e para cancelar item ou venda em andamento: está certo?
+
+**Resposta:**
+
+## 7. Equipamentos
+Nenhuma balança, impressora, leitor serial ou segundo monitor foi usado. Informe marca e modelo do que a loja usa e teste pelos blocos 3 a 6 e 9 de `07-testes-manuais.md`.
+
+**Resposta:**
+
+## 8. Atualização automática
+Pronta e desligada. Onde publicar os arquivos (endereço https)? A chave de assinatura deve ser criada e guardada por você (`05-atualizacao.md`). Falta testar uma troca real de versão.
+
+**Resposta:**
+
+## 9. Assinatura digital
+Exige comprar um certificado de código. Sem ele o Windows mostra "editor desconhecido" e o antivírus pode acusar.
+
+**Resposta:**
+
+## 10. TEF e PIX integrado
+A estrutura está pronta, sem fornecedor. Qual será (SiTef, PayGo, Mercado Pago, outro)?
+
+**Resposta:** não usamos ainda (informado em 25/11/2026).
+
+## 11. Balança Rápida
+Fora desta versão por decisão sua; o plano a pede (seção 10, cenário 4). Entra em qual versão?
+
+**Resposta:**
+
+## 12. Consumo interno
+O envio de vendas do StarChef não aceita esse tipo de pedido. Precisa de mudança no servidor e de definir o que acontece com estoque, nota e caixa. É necessário?
+
+**Resposta:**
+
+## 13. Emitente com CNPJ alfanumérico
+O CNPJ com letras do **consumidor** já é aceito. Para o **emitente**, o emissor (`app-fiscal-acbr`) ainda exige chave só com números na consulta e no cancelamento. Só afeta loja aberta com o CNPJ novo. Corrijo junto da v1.2.0?
+
+**Resposta:**
+
+## 14. Publicar a mudança do StarChef para o desktop (CSC e nota do terminal)
+Pronto **só localmente**, sem commit: branch `feature/csc-para-o-desktop` em `D:\projetos\starchef-nota-desktop`. (1) `GET /fiscal/config/{id}/desktop-csc/` entrega o CSC a quem é da loja (ou admin), com auditoria; (2) `Order.fiscal_by_terminal` (migração `orders/0017`) e `nota_no_terminal` no envio: a nuvem não emite a nota que o terminal emitiu. Testes: notas e pedidos do servidor (827, 10 pulados que pedem Postgres ou comunicador), migração conferida e lint limpo; a suíte inteira ainda não. O servidor de teste do desktop (18080) continua na versão antiga. Sem publicar, o desktop segue funcionando: usa o CSC guardado no comunicador e, com "Sempre pelo Comunicador", a nuvem também emitiria (deixe desligado até publicar). Posso rodar os testes, fazer commit, push e tag?
+
+**Resposta:** commit, push e tag (26/11/2026). Feito: suíte inteira com 2598 testes, nenhuma falha; tag **v3.2.3** enviada (release/v3.0.0). Falta atualizar o servidor de teste do desktop (18080) para essa versão.
+
+## 15. Comunicador: CSC na chamada
+A tela Emitente do `app-fiscal-acbr` agora pede só certificado e senha (branch local `feature/csc-na-chamada`, em `D:\projetos\fiscal_acbr-inutilizacao`, sem commit). Só vale depois de gerar e instalar o comunicador de novo.
+
+**Resposta:** commit, push e tag (26/11/2026). Feito: tag **v1.2.0** enviada (main), com a inutilização e o CSC na chamada. O GitHub gera o instalador pela tag; instale-o no PC no lugar do comunicador atual.
+
+---
+
+## Decisões já tomadas
+- Certificado e senha digitados no comunicador; o CSC e o resto vêm do StarChef (26/11/2026).
+- Código de barras é o `ean` do produto.
+- Testes manuais ficam com você.
+- Taxa de serviço: percentual do cadastro da loja sobre o subtotal, entra ao cobrar comanda e o caixa pode tirar.
+- Cobrar comanda, trocar de mesa e cancelar item exigem conexão, porque a comanda é compartilhada. Lançar e mandar à cozinha funcionam sem rede.
+- Zustand e Electron Updater, citados no plano, não são usados: o primeiro não fez falta; o segundo confia na assinatura de código, que não existe, então a atualização usa assinatura própria.

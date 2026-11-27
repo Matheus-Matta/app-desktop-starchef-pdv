@@ -1,0 +1,3 @@
+export const TYPE: Record<string, string> = { counter: "Balcão", command: "Comanda", table: "Mesa", delivery: "Entrega", takeaway: "Retirada", internal: "Interno" };
+export const PAY: Record<string, [string, string]> = { paid: ["Pago", "success"], pending: ["A receber", "warning"], partial: ["Parcial", "warning"], refunded: ["Estornado", "neutral"], cancelled: ["Cancelado", "danger"] };
+export const NOTE: Record<string, string> = { authorized: "NFC-e", contingency: "Contingência", pending: "NFC-e na fila", sending: "NFC-e enviando", uncertain: "NFC-e conferindo", rejected: "NFC-e recusada", blocked: "NFC-e bloqueada", cancelled: "NFC-e cancelada" };

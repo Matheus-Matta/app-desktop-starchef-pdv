@@ -1,0 +1,71 @@
+appId: br.com.starchef.desktop
+productName: StarChef Desktop
+directories:
+  buildResources: build
+  output: dist
+files:
+  - out/**/*
+  - package.json
+  # fontes e binários de outras plataformas dos módulos nativos não vão no pacote
+  - "!node_modules/better-sqlite3/{deps,src}/**"
+  - "!node_modules/better-sqlite3/prebuilds/{darwin,linuxmusl,win32-arm64,linux-arm64}*"
+  - "!**/*.{ts,map,md}"
+asar: true
+# .node precisa existir como arquivo para o sistema carregar
+asarUnpack:
+  - "**/*.node"
+extraResources:
+  - from: build/icon.ico
+    to: icon.ico
+  - from: build/icon.png
+    to: icon.png
+publish: null
+npmRebuild: false # módulos N-API: já vêm prontos
+# Travas gravadas no executável (as mesmas do STARRP)
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableCookieEncryption: true
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+
+# Windows: instalador (nsis) e zip com o .exe, sem instalar
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: zip
+      arch: [x64]
+  icon: build/icon.ico
+  # nome do zip portátil (o instalador tem o próprio)
+  artifactName: "StarChef-Desktop-${version}-${os}-${arch}-portatil.${ext}"
+  files:
+    - "!node_modules/better-sqlite3/prebuilds/linux*"
+nsis:
+  artifactName: "StarChef-Desktop-Setup-${version}.${ext}"
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  shortcutName: StarChef Desktop
+  # bancos, filas e notas ficam em %APPDATA%: nunca apagados ao desinstalar
+  deleteAppDataOnUninstall: false
+
+# Linux: instalador (.deb) e zip com o executável, sem instalar
+linux:
+  target:
+    - target: deb
+      arch: [x64]
+    - target: zip
+      arch: [x64]
+  icon: build/icon.png
+  # nome do zip portátil (o instalador tem o próprio)
+  artifactName: "StarChef-Desktop-${version}-${os}-${arch}-portatil.${ext}"
+  executableName: starchef-desktop
+  category: Office
+  maintainer: StarChef
+  synopsis: PDV offline do StarChef
+  files:
+    - "!node_modules/better-sqlite3/prebuilds/win32*"
+deb:
+  artifactName: "StarChef-Desktop-${version}-linux-amd64.${ext}"

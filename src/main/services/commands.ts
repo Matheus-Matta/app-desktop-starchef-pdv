@@ -1,0 +1,369 @@
+/**
+ * Comandas, mesas e clientes. No StarChef v3 a comanda é um bloco de anotações COMPARTILHADO entre garçons e caixas. Cobrar
+ * só online: uma cópia daqui cobraria o que outro caixa já cobrou. Sem servidor dá para LANÇAR e mandar à cozinha: cada
+ * lançamento tem UUID e vai para a fila; reenviar não duplica. A venda de balcão nunca depende disto.
+ */
+import { randomUUID } from "node:crypto";
+
+import type { Command, CommandItem, Customer, CustomerDetail, Table } from "../../shared/ipc.ts";
+import { lineTotal } from "../../shared/money.ts";
+import { configure, type ItemOptions, parseSale, type Sale, totals } from "../../shared/sale.ts";
+import { type ApiClient, ApiError, OfflineError, SessionExpired } from "../backend/api.ts";
+import { decimalToCents, getProduct } from "../backend/catalog.ts";
+import { loadReference } from "../backend/reference.ts";
+import type { Handle } from "../database/index.ts";
+import { saleBody } from "../sync/body.ts";
+import { audit, DomainError, enqueue, nowIso, type Q } from "./common.ts";
+
+export type Ctx = { h: Handle; api: ApiClient; operatorId: string; restaurantId: string };
+type Obj = Record<string, unknown>;
+
+const str = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
+const cents = (v: unknown) => decimalToCents(v) ?? 0;
+const id = (v: unknown) => {
+  const s = String(v ?? "");
+  if (!/^[0-9a-f-]{32,36}$/i.test(s)) throw new DomainError("Identificador inválido.");
+  return s;
+};
+
+export async function online<T>(what: Promise<T>): Promise<T> {
+  try {
+    return await what;
+  } catch (e) {
+    if (e instanceof OfflineError || e instanceof SessionExpired) throw new DomainError("Sem conexão com o StarChef: comandas, mesas e clientes precisam dele.");
+    if (e instanceof ApiError) throw new DomainError(e.message);
+    throw e;
+  }
+}
+const list = async (c: Ctx, path: string) => {
+  const d = (await online(c.api.request("GET", path))) as { results?: unknown };
+  return (Array.isArray(d.results) ? d.results : []) as Obj[];
+};
+
+const toCommand = (r: Obj): Command => ({ id: str(r.id), number: str(r.number), code: str(r.code), occupied: r.status === "occupied", customer: str(r.customer_name), table: str(r.current_table_number) || null,
+  tableId: str(r.current_table) || null, items: Number(r.pending_items) || 0, totalCents: cents(r.pending_total) });
+
+/** "0.450" → 450. null se não for um milésimo inteiro. */
+function milli(v: unknown): number | null {
+  const m = /^(\d{1,6})(?:\.(\d{1,3})0*)?$/.exec(str(v));
+  return m ? Number(m[1]) * 1000 + Number((m[2] ?? "").padEnd(3, "0")) : null;
+}
+
+/** Só é cobrável com um unitário que reproduza o total do servidor centavo a centavo. */
+export function toItem(r: Obj): CommandItem {
+  const qty = milli(r.quantity), total = cents(r.total_price);
+  const addons = (Array.isArray(r.addons) ? r.addons : []) as Obj[];
+  // unit_price e total_price do StarChef já incluem variação e adicionais.
+  const unit = qty ? [cents(r.unit_price), Math.round((total * 1000) / qty)].find((u) => lineTotal(u, qty) === total) ?? null : null;
+  return { id: str(r.id), productId: str(r.product), description: str(r.product_name) + (addons.length ? ` (${addons.map((a) => `+${str(a.addon_name)}`).join(", ")})` : ""), unit: r.pricing_unit === "kg" ? "KG" : "UN",
+    qtyMilli: qty ?? 0, unitCents: unit ?? 0, totalCents: total, note: str(r.customer_note), sent: str(r.status) !== "pending", chargeable: qty !== null && qty > 0 && unit !== null && str(r.product) !== "" };
+}
+
+export const isOffline = (e: unknown) => e instanceof OfflineError || e instanceof SessionExpired;
+type Queued = { id: string; productId: string; description: string; unit: "UN" | "KG"; qtyMilli: number; unitCents: number; note: string; options: ItemOptions | null };
+
+/** Lançamentos daqui que o servidor ainda não confirmou, na ordem. */
+function waiting(h: Handle, command: string): Queued[] {
+  return (h.raw.prepare("SELECT payload p FROM sync_outbox WHERE event_type='command.items' AND entity_id=? AND status <> 'sent' ORDER BY seq").all(command) as { p: string }[]).map((r) => (JSON.parse(r.p) as { item: Queued }).item);
+}
+/** Itens de comanda cobrados NESTE terminal em vendas que ainda não chegaram ao StarChef: lá ainda aparecem em aberto. */
+function chargedHere(h: Handle): Set<string> {
+  const out = new Set<string>();
+  for (const r of h.raw.prepare("SELECT payload p FROM sync_outbox WHERE event_type='sale.completed' AND status <> 'sent' AND payload LIKE '%\"command\"%'").all() as { p: string }[]) {
+    try { for (const i of (JSON.parse(r.p) as { items?: { cancelled?: boolean; command?: { itemId?: string } }[] }).items ?? []) if (!i.cancelled && i.command?.itemId) out.add(i.command.itemId); } catch { /* payload ilegível: o envio acusa */ }
+  }
+  return out;
+}
+const toWaiting = (q: Queued): CommandItem => ({ id: q.id, productId: q.productId, description: q.description, unit: q.unit, qtyMilli: q.qtyMilli, unitCents: q.unitCents, totalCents: lineTotal(q.unitCents, q.qtyMilli), note: q.note, sent: false, chargeable: false, waiting: true });
+
+/** `last`/`items`: como a comanda estava no último contato com o StarChef. Só para consultar; sem rede nada disto é cobrável. */
+type Cached = { id: string; number: string; code: string; last?: Command; items?: CommandItem[] };
+const cached = (h: Handle): Cached[] => {
+  const r = h.raw.prepare("SELECT value v FROM settings WHERE key='commands.cache'").get() as { v: string } | undefined;
+  return r ? (JSON.parse(r.v) as Cached[]) : [];
+};
+const store = (h: Handle, all: Cached[]) => {
+  if (h.raw.open) h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('commands.cache',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").run(JSON.stringify(all), nowIso());
+};
+/** Todos os cartões da loja. Lista incompleta não substitui a guardada. */
+async function fetchCommands(c: Ctx): Promise<Command[]> {
+  const all = new Map<string, Command>();
+  for (let page = 1; ; page++) {
+    const d = (await c.api.request("GET", `/commands/?${new URLSearchParams({ restaurant: c.restaurantId, is_active: "true", page_size: "100", ordering: "number", page: String(page) })}`)) as { results?: Obj[]; next?: unknown };
+    for (const r of Array.isArray(d.results) ? d.results : []) all.set(str(r.id), toCommand(r));
+    if (!d.next) break;
+    if (page === 20) return [...all.values()];
+  }
+  if (c.h.raw.open) {
+    const old = new Map(cached(c.h).map((x) => [x.id, x]));
+    store(c.h, [...all.values()].map((x) => {
+      const o = old.get(x.id);
+      const same = o?.items && o.last?.items === x.items && o.last.totalCents === x.totalCents; // mudou: os itens guardados não valem mais
+      return { id: x.id, number: x.number, code: x.code, last: x, ...(same ? { items: o.items } : {}) };
+    }));
+  }
+  return [...all.values()];
+}
+const saveItems = (h: Handle, id_: string, last: Command, items: CommandItem[]) => { if (h.raw.open) store(h, cached(h).map((x) => (x.id === id_ ? { ...x, last, items } : x))); };
+/** Guarda as comandas e o que há nas que estão em uso, para consultar e lançar sem rede. */
+export async function refreshCommands(c: Ctx): Promise<void> {
+  await fetchCommands(c);
+  for (const x of c.h.raw.open ? cached(c.h).filter((y) => y.last?.occupied && !y.items).slice(0, 100) : []) {
+    if (!c.h.raw.open) return;
+    await commandItems(c, x.id).catch(() => undefined);
+  }
+}
+const pendingOf = (h: Handle, x: Cached) => { const known = new Set((x.items ?? []).map((i) => i.id)); return waiting(h, x.id).filter((q) => !known.has(q.id)); };
+const offlineCommand = (h: Handle, x: Cached): Command => {
+  const q = pendingOf(h, x), l = x.last;
+  return { id: x.id, number: x.number, code: x.code, occupied: q.length > 0 || l?.occupied === true, customer: l?.customer ?? "", table: l?.table ?? null, tableId: l?.tableId ?? null,
+    items: (l?.items ?? 0) + q.length, totalCents: (l?.totalCents ?? 0) + q.reduce((a, i) => a + lineTotal(i.unitCents, i.qtyMilli), 0), offline: true };
+};
+
+export async function listCommands(c: Ctx, input: { text?: unknown; occupied?: unknown }): Promise<Command[]> {
+  const q = new URLSearchParams({ restaurant: c.restaurantId, is_active: "true", page_size: "100", ordering: "number" });
+  const text = str(input.text).trim().slice(0, 40);
+  if (text) q.set("search", text);
+  if (input.occupied === true) q.set("status", "occupied");
+  try {
+    if (!text) { const all = await fetchCommands(c); return input.occupied === true ? all.filter((x) => x.occupied) : all; }
+    const d = (await c.api.request("GET", `/commands/?${q}`)) as { results?: unknown };
+    return ((Array.isArray(d.results) ? d.results : []) as Obj[]).map(toCommand);
+  } catch (e) {
+    if (!isOffline(e)) return online(Promise.reject(e as Error));
+    const all = cached(c.h).map((x) => offlineCommand(c.h, x));
+    return text ? all.filter((x) => x.code === text || x.number === text) : input.occupied === true ? all.filter((x) => x.occupied) : all;
+  }
+}
+
+export async function findCommand(c: Ctx, raw: unknown): Promise<Command> {
+  const code = str(raw).trim().slice(0, 40);
+  if (!code) throw new DomainError("Leia ou digite a comanda.");
+  const found = (await listCommands(c, { text: code })).filter((x) => x.code === code || x.number === code);
+  if (found.length !== 1) throw new DomainError(found.length ? `Há mais de uma comanda ${code}. Escolha na lista.` : `Comanda ${code} não encontrada.`);
+  return found[0]!;
+}
+
+export async function commandItems(c: Ctx, command: unknown): Promise<{ command: Command; items: CommandItem[] }> {
+  const key = id(command);
+  try {
+    const d = (await c.api.request("GET", `/commands/${key}/items/`)) as { command?: Obj; items?: unknown };
+    const items = ((Array.isArray(d.items) ? d.items : []) as Obj[]).map(toItem), known = new Set(items.map((i) => i.id));
+    const now = toCommand(d.command ?? {});
+    saveItems(c.h, key, now, items);
+    const paid = chargedHere(c.h);
+    return { command: now, items: [...items, ...waiting(c.h, key).filter((q) => !known.has(q.id)).map(toWaiting)].filter((i) => !paid.has(i.id)) };
+  } catch (e) {
+    const x = cached(c.h).find((y) => y.id === key);
+    if (!isOffline(e) || !x) return online(Promise.reject(e as Error));
+    // Sem rede cobra pela última cópia (e pelo lançado aqui, que vai antes da venda). Se outro caixa cobrou nesse meio-tempo,
+    // o StarChef recusa a venda ao chegar e ela fica na fila (F9) com o motivo.
+    const paid = chargedHere(c.h);
+    return { command: offlineCommand(c.h, x), items: [...(x.items ?? []), ...pendingOf(c.h, x).map((q) => ({ ...toWaiting(q), chargeable: q.qtyMilli > 0 }))].filter((i) => !paid.has(i.id)) };
+  }
+}
+
+export async function launch(c: Ctx, command: unknown, input: { productId: unknown; qtyMilli: unknown; options: ItemOptions | null }): Promise<{ offline: boolean }> {
+  const p = getProduct(c.h, str(input.productId));
+  if (!p) throw new DomainError("Produto não está no catálogo.");
+  if (!Number.isSafeInteger(input.qtyMilli) || (input.qtyMilli as number) <= 0 || (p.unit === "UN" && (input.qtyMilli as number) % 1000 !== 0)) throw new DomainError("Quantidade inválida.");
+  const o = input.options;
+  if (p.requiresVariation && !o?.variationIds.length) throw new DomainError(`${p.description} exige variação.`);
+  const item = randomUUID(), key = id(command), qtyMilli = input.qtyMilli as number, chosen = o ? configure(p, o) : { description: p.description, unitCents: p.unitCents };
+  const q: Queued = { id: item, productId: p.id, description: chosen.description, unit: p.unit, qtyMilli, unitCents: chosen.unitCents, note: o?.note ?? "", options: o };
+  let offline = false;
+  try {
+    await c.api.request("POST", `/commands/${key}/items/`, launchBody(q));
+  } catch (e) {
+    if (!isOffline(e) || !cached(c.h).some((x) => x.id === key)) return online(Promise.reject(e as Error));
+    if (!c.h.raw.open) throw new DomainError("A sessão mudou. Confira a comanda antes de lançar de novo.");
+    // Pode ter chegado e só a resposta se perdido: vai de novo com o MESMO UUID.
+    offline = true;
+    c.h.db.transaction((tx) => enqueue(tx as unknown as Q, { eventType: "command.items", entityType: "command", entityId: key, operatorId: c.operatorId, payload: { item: q } }));
+  }
+  if (c.h.raw.open) audit(c.h.db as unknown as Q, offline ? "command.launch.offline" : "command.launch", "command_item", item, p.description.slice(0, 120), c.operatorId);
+  return { offline };
+}
+
+export const launchBody = (q: Queued) => ({ id: q.id, product: q.productId, quantity: (q.qtyMilli / 1000).toFixed(3), ...(q.options ? { variations: q.options.variationIds, addons: q.options.addonIds, customer_note: q.options.note } : {}) });
+
+export type OfflineTicket = (h: Handle, o: { label: string; serial: string; items: { productId: string; qtyMilli: number; unit: "UN" | "KG"; description: string; note: string }[] }) => boolean;
+
+/** Sem rede, imprime aqui (se este terminal alcançar as impressoras) e conta ao servidor depois. */
+export async function sendToKitchen(c: Ctx, command: unknown, print: OfflineTicket): Promise<{ offline: boolean; printed: boolean }> {
+  const key = id(command), serial = randomUUID();
+  // Há lançamento novo na fila: a rodada segue pela mesma fila, depois dele. Senão, é a rodada do que está no servidor.
+  const done = new Set((c.h.raw.prepare("SELECT payload p FROM sync_outbox WHERE event_type='command.kitchen' AND entity_id=?").all(key) as { p: string }[]).flatMap((r) => (JSON.parse(r.p) as { itemIds?: string[] }).itemIds ?? []));
+  const fresh = waiting(c.h, key).filter((q) => !done.has(q.id));
+  if (fresh.length === 0) {
+    await online(c.api.request("POST", `/commands/${key}/send-to-kitchen/`, { client_batch_serial: serial }));
+    return { offline: false, printed: false };
+  }
+  const label = cached(c.h).find((x) => x.id === key)?.number ?? "";
+  return c.h.db.transaction((tx) => {
+    const printed = print(c.h, { label, serial, items: fresh });
+    enqueue(tx as unknown as Q, { eventType: "command.kitchen", entityType: "command", entityId: key, operatorId: c.operatorId, payload: { serial, printed, itemIds: fresh.map((q) => q.id) } });
+    audit(tx as unknown as Q, "command.kitchen.offline", "command", key, printed ? "impresso aqui" : "aguarda servidor", c.operatorId);
+    return { offline: true, printed };
+  });
+}
+
+/** Cancelar item da comanda. Quem autoriza é a senha do restaurante (o StarChef só pede se o item já foi para a cozinha). */
+export async function voidItem(c: Ctx, command: unknown, item: unknown, input: { reason: unknown; cashPassword: unknown }): Promise<void> {
+  const reason = str(input.reason).trim().slice(0, 200);
+  if (reason.length < 3) throw new DomainError("Informe o motivo.");
+  const password = str(input.cashPassword).slice(0, 200);
+  await online(c.api.request("DELETE", `/commands/${id(command)}/items/${id(item)}/void/`, { reason, ...(password ? { cash_password: password } : {}) }));
+  audit(c.h.db as unknown as Q, "command.void", "command_item", id(item), reason, c.operatorId);
+}
+
+const saved = <T>(h: Handle, k: string): T | null => {
+  const r = h.raw.prepare("SELECT value v FROM settings WHERE key=?").get(k) as { v: string } | undefined;
+  return r ? (JSON.parse(r.v) as T) : null;
+};
+const save = (h: Handle, k: string, v: unknown) => {
+  if (h.raw.open) h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").run(k, JSON.stringify(v), nowIso());
+};
+
+/** Mesas da loja. Sem rede: as do último contato, com as comandas como estão aqui (lançado sem rede incluído). */
+export async function listTables(c: Ctx): Promise<Table[]> {
+  const q = new URLSearchParams({ restaurant: c.restaurantId, is_active: "true", page_size: "100" });
+  try {
+    const d = (await c.api.request("GET", `/tables/?${q}`)) as { results?: unknown };
+    const tables = ((Array.isArray(d.results) ? d.results : []) as Obj[]).map((r) => ({ id: str(r.id), number: str(r.number), sector: str(r.sector_name), status: str(r.status),
+      commands: ((Array.isArray(r.active_commands) ? r.active_commands : []) as Obj[]).map(toCommand) }));
+    save(c.h, "tables.cache", tables);
+    return tables;
+  } catch (e) {
+    const old = isOffline(e) ? saved<Table[]>(c.h, "tables.cache") : null;
+    if (!old) return online(Promise.reject(e as Error));
+    const cards = cached(c.h).map((x) => offlineCommand(c.h, x));
+    return old.map((t) => {
+      const here = cards.filter((x) => x.tableId === t.id && x.occupied);
+      return { ...t, status: here.length ? "occupied" : t.status, commands: here.length ? here : t.commands.map((x) => cards.find((y) => y.id === x.id) ?? { ...x, offline: true }) };
+    });
+  }
+}
+export async function linkTable(c: Ctx, command: unknown, table: unknown): Promise<void> {
+  if (table === null) await online(c.api.request("POST", `/commands/${id(command)}/unlink-table/`, {}));
+  else await online(c.api.request("POST", `/commands/${id(command)}/link-table/`, { table_id: id(table) }));
+}
+export async function transferTable(c: Ctx, from: unknown, to: unknown): Promise<void> {
+  await online(c.api.request("POST", `/tables/${id(from)}/transfer-commands/`, { to_table_id: id(to) }));
+}
+
+const toCustomer = (r: Obj): Customer => ({ id: str(r.id), name: str(r.name), phone: str(r.phone), addresses: ((Array.isArray(r.addresses) ? r.addresses : []) as Obj[]).map((a) => ({ id: str(a.id),
+  text: [[str(a.street), str(a.number)].filter(Boolean).join(", "), str(a.complement), str(a.district), [str(a.city), str(a.state)].filter(Boolean).join("/"), str(a.reference)].filter(Boolean).join(" - ").slice(0, 200) })) });
+
+/** Clientes guardados para vender sem rede (entrega e retirada precisam do cliente e do endereço). */
+type SavedCustomer = Customer & { email: string; document: string; notes: string; groups: string[]; raw: Obj[] };
+const CUSTOMERS = "customers.cache", MAX_SAVED = 5000;
+const toSaved = (r: Obj): SavedCustomer => ({ ...toCustomer(r), email: str(r.email), document: str(r.document), notes: str(r.internal_notes), groups: Array.isArray(r.group_names) ? r.group_names.map(str) : [],
+  raw: ((Array.isArray(r.addresses) ? r.addresses : []) as Obj[]).map((a) => ({ id: a.id, label: a.label, street: a.street, number: a.number, complement: a.complement, district: a.district, city: a.city, state: a.state, zip_code: a.zip_code, reference: a.reference, is_default: a.is_default })) });
+const savedCustomers = (h: Handle) => saved<SavedCustomer[]>(h, CUSTOMERS) ?? [];
+const plain = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+function findSaved(h: Handle, text: string): SavedCustomer[] {
+  const words = plain(text).split(/\s+/).filter(Boolean), digits = text.replace(/\D/g, "");
+  return savedCustomers(h).filter((x) => words.every((w) => plain(`${x.name} ${x.phone} ${x.email} ${x.document}`).includes(w)) || (digits.length >= 4 && x.phone.replace(/\D/g, "").includes(digits)));
+}
+const brief = ({ id: i, name, phone, addresses }: SavedCustomer): Customer => ({ id: i, name, phone, addresses });
+/** Atualiza a cópia dos clientes da loja (até 5 mil, por nome). Falhou no meio: fica a guardada. */
+export async function refreshCustomers(c: Ctx): Promise<void> {
+  const all: SavedCustomer[] = [];
+  for (let page = 1; all.length < MAX_SAVED; page++) {
+    const d = (await c.api.request("GET", `/customers/?${new URLSearchParams({ restaurant: c.restaurantId, is_active: "true", page_size: "100", ordering: "name", page: String(page) })}`)) as { results?: unknown; next?: unknown };
+    all.push(...((Array.isArray(d.results) ? d.results : []) as Obj[]).map(toSaved));
+    if (!d.next) break;
+  }
+  save(c.h, CUSTOMERS, all.slice(0, MAX_SAVED));
+}
+const remember = (h: Handle, x: SavedCustomer) => save(h, CUSTOMERS, [x, ...savedCustomers(h).filter((y) => y.id !== x.id)].slice(0, MAX_SAVED));
+
+export async function searchCustomers(c: Ctx, raw: unknown): Promise<Customer[]> {
+  const text = str(raw).trim().slice(0, 60);
+  if (text.length < 2) return [];
+  try {
+    const d = (await c.api.request("GET", `/customers/?${new URLSearchParams({ restaurant: c.restaurantId, is_active: "true", page_size: "20", search: text })}`)) as { results?: unknown };
+    return ((Array.isArray(d.results) ? d.results : []) as Obj[]).map(toCustomer);
+  } catch (e) {
+    if (!isOffline(e)) return online(Promise.reject(e as Error));
+    return findSaved(c.h, text).slice(0, 20).map(brief);
+  }
+}
+/** Todos os clientes da loja, por página de 100. Sem rede: os guardados neste terminal. */
+export async function listCustomers(c: Ctx, input: { text?: unknown; page?: unknown }): Promise<{ items: Customer[]; total: number; offline?: boolean }> {
+  const text = str(input.text).trim().slice(0, 60), page = Number.isSafeInteger(input.page) && (input.page as number) > 0 ? (input.page as number) : 1;
+  try {
+    const d = (await c.api.request("GET", `/customers/?${new URLSearchParams({ restaurant: c.restaurantId, is_active: "true", page_size: "100", ordering: "name", page: String(page), ...(text ? { search: text } : {}) })}`)) as { results?: unknown; count?: unknown };
+    return { items: ((Array.isArray(d.results) ? d.results : []) as Obj[]).map(toCustomer), total: Number(d.count) || 0 };
+  } catch (e) {
+    if (!isOffline(e) || saved(c.h, CUSTOMERS) === null) return online(Promise.reject(e as Error)); // nunca guardou: precisa do StarChef
+    const found = text ? findSaved(c.h, text) : savedCustomers(c.h);
+    return { items: found.slice((page - 1) * 100, page * 100).map(brief), total: found.length, offline: true };
+  }
+}
+export async function createCustomer(c: Ctx, raw: unknown): Promise<Customer> {
+  const v = (raw ?? {}) as Obj, f = (k: string, max: number) => str(v[k]).trim().slice(0, max);
+  if (!f("name", 180) || f("phone", 32).replace(/\D/g, "").length < 8) throw new DomainError("Informe nome e telefone.");
+  const address = f("street", 180) ? { label: "Principal", street: f("street", 180), number: f("number", 20), complement: f("complement", 120), district: f("district", 120), city: f("city", 120), state: f("state", 2).toUpperCase(), zip_code: f("zip", 16), reference: f("reference", 200), is_default: true } : null;
+  if (address && (!address.city || address.state.length !== 2)) throw new DomainError("Informe cidade e UF do endereço.");
+  const d = (await online(c.api.request("POST", "/customers/", { restaurant: c.restaurantId, name: f("name", 180), phone: f("phone", 32), ...(address ? { address } : {}) }))) as Obj;
+  remember(c.h, toSaved(d));
+  return toCustomer(d);
+}
+
+/** Cadastro completo do cliente, para a página de detalhes. */
+export async function getCustomer(c: Ctx, raw: unknown): Promise<CustomerDetail> {
+  const key = id(raw);
+  let r: Obj;
+  try {
+    r = (await c.api.request("GET", `/customers/${key}/`)) as Obj;
+    if (str(r.id)) remember(c.h, toSaved(r));
+  } catch (e) {
+    const x = isOffline(e) ? savedCustomers(c.h).find((y) => y.id === key) : undefined;
+    if (!x) return online(Promise.reject(e as Error));
+    r = { id: x.id, name: x.name, phone: x.phone, email: x.email, document: x.document, internal_notes: x.notes, group_names: x.groups, addresses: x.raw };
+  }
+  const base = toCustomer(r), list = (Array.isArray(r.addresses) ? r.addresses : []) as Obj[];
+  return { ...base, email: str(r.email), document: str(r.document), notes: str(r.internal_notes), groups: Array.isArray(r.group_names) ? r.group_names.map(str) : [],
+    addresses: list.map((a, n) => ({ id: str(a.id), text: base.addresses[n]?.text ?? "", label: str(a.label), street: str(a.street), number: str(a.number), complement: str(a.complement), district: str(a.district),
+      city: str(a.city), state: str(a.state), zip: str(a.zip_code), reference: str(a.reference), isDefault: a.is_default === true })) };
+}
+
+/** Edita nome, contato, CPF, observações e o endereço principal (o StarChef valida CPF e endereço). */
+export async function updateCustomer(c: Ctx, rawId: unknown, raw: unknown): Promise<CustomerDetail> {
+  const v = (raw ?? {}) as Obj, f = (k: string, max: number) => str(v[k]).trim().slice(0, max);
+  if (!f("name", 180)) throw new DomainError("Informe o nome.");
+  if (f("phone", 32).replace(/\D/g, "").length < 8) throw new DomainError("Informe o telefone.");
+  if (f("email", 254) && !/^\S+@\S+\.\S+$/.test(f("email", 254))) throw new DomainError("E-mail inválido.");
+  const address = f("street", 180) ? { street: f("street", 180), number: f("number", 20), complement: f("complement", 120), district: f("district", 120), city: f("city", 120), state: f("state", 2).toUpperCase(), zip_code: f("zip", 16), reference: f("reference", 255) } : null;
+  if (address && (!address.city || address.state.length !== 2)) throw new DomainError("Informe cidade e UF do endereço.");
+  const customer = id(rawId);
+  await online(c.api.request("PATCH", `/customers/${customer}/`, { name: f("name", 180), phone: f("phone", 32), email: f("email", 254), document: f("document", 20), internal_notes: f("notes", 2000), ...(address ? { address } : {}) }));
+  audit(c.h.db as unknown as Q, "customer.update", "customer", customer, "", c.operatorId);
+  return getCustomer(c, customer);
+}
+
+/** Antes de gravar uma venda com comandas: outro caixa pode ter cobrado a mesma comanda há um minuto. */
+export async function verifyCommands(c: Ctx, raw: unknown): Promise<void> {
+  const sale: Sale = parseSale(raw);
+  if (!sale.items.some((i) => i.command && !i.cancelled) || c.h.raw.prepare("SELECT 1 FROM sales WHERE id=?").get(sale.id)) return;
+  const t = totals(sale);
+  const paid = chargedHere(c.h);
+  const again = sale.items.find((i) => i.command && !i.cancelled && paid.has(i.command.itemId));
+  if (again) throw new DomainError(`${again.description} (comanda ${again.command!.label}) já foi cobrado neste terminal.`);
+  const queued = sale.items.find((i) => i.command && !i.cancelled && waiting(c.h, i.command.id).length > 0);
+  const body = saleBody({ id: sale.id, document: sale.document, totals: t, items: sale.items, payments: [], completedAt: "", service: sale.service ?? null, ...(sale.coupon ? { coupon: sale.coupon.code } : {}) }, c.restaurantId, "", loadReference(c.h));
+  let d: { order?: Obj };
+  try {
+    // Lançado sem rede e ainda não enviado: o StarChef não conhece o item, a conferência só vale depois do envio.
+    if (queued) await c.api.request("GET", `/commands/${queued.command!.id}/items/`);
+    else d = (await c.api.request("POST", "/orders/submit/", { ...body, simular: true })) as { order?: Obj };
+  } catch (e) {
+    if (isOffline(e)) return; // sem rede: cobra pela última cópia; o StarChef confere quando a venda chegar
+    return online(Promise.reject(e as Error));
+  }
+  if (queued) throw new DomainError(`A comanda ${queued.command!.label} tem lançamentos feitos sem rede que ainda não chegaram ao StarChef. Espere o envio (alguns segundos), ou descarte o recusado (F9), antes de cobrar.`);
+  const total = decimalToCents(d!.order?.total);
+  if (total !== t.total) throw new DomainError("A comanda mudou desde que foi incluída (item cobrado em outro caixa ou alterado). Retire os itens dela e inclua de novo.");
+}

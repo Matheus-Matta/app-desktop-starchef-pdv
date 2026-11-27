@@ -1,0 +1,34 @@
+# Backend StarChef de TESTE, com dados demo. Só para desenvolvimento local: escuta apenas em 127.0.0.1.
+#
+#   docker compose -f dev/backend-teste.compose.yml up -d --build
+#   docker compose -f dev/backend-teste.compose.yml exec backend python manage.py seed_demo --migrate
+#   docker compose -f dev/backend-teste.compose.yml down        (mantém os dados)
+#   docker compose -f dev/backend-teste.compose.yml down -v     (apaga os dados de teste)
+#
+# No app: Configurar servidor → http://127.0.0.1:18080/api/v1
+name: starchef-desktop-teste
+
+services:
+  backend:
+    build:
+      # Mesma tag do diagnóstico: o teste não muda de versão sozinho.
+      context: https://github.com/Matheus-Matta/starchef.git#v3.1.25:backend
+    image: starchef-desktop-teste-backend:v3.1.25
+    # Configuração de desenvolvimento do próprio projeto: SQLite e serviços em memória, sem Redis nem Celery.
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.development
+      DJANGO_DEBUG: "True"
+      SQLITE_DB_NAME: /dados/db.sqlite3
+    command: sh -c "python manage.py migrate --noinput && python manage.py runserver 0.0.0.0:8000 --noreload"
+    ports:
+      - "127.0.0.1:18080:8000"
+    volumes:
+      - dados:/dados
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/health/ || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+volumes:
+  dados:

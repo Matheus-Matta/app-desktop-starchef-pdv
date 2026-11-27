@@ -1,0 +1,291 @@
+/** Contrato da ponte `window.starchef` (preload ⇄ main). O renderer só enxerga o que está aqui. */
+import type { BarcodeSettings } from "./barcode.ts";
+import type { DisplayState } from "./display.ts";
+import type { PrinterSettings } from "./printer.ts";
+import type { Coupon, ItemOptions, Sale, Unit } from "./sale.ts";
+import type { ScaleLink, ScaleSettings, WeighEvent } from "./scale.ts";
+
+export type Theme = "light" | "dark";
+export type AppConfig = { theme: Theme; apiUrl: string; /** Servidor da loja que o StarChef informou. */ localServer?: string };
+export const DEFAULT_CONFIG: AppConfig = { theme: "light", apiUrl: "https://api.starchef.com.br/api/v1" };
+
+export type Product = { id: string; code: string; ean: string; description: string; unit: Unit; unitCents: number; category: string; requiresVariation: boolean;
+  variations: { id: string; name: string; deltaCents: number }[]; addons: { id: string; name: string; priceCents: number }[]; allowsNotes: boolean };
+/** `counter` falso: não se vende no balcão. */
+export type ProductPage = { items: (Product & { counter: boolean })[]; total: number; categories: string[] };
+export type Reference = {
+  /** Taxa de serviço da loja, em centésimos de %. */
+  feeBp?: number;
+  stations: { id: string; name: string }[];
+  methods: { id: string; name: string; type: string; reference: boolean }[];
+  printers: { id: string; name: string; connection: string; driver: string; endpoint: string; host: string; sectorId?: string | null; autoPrint?: boolean; port: number; baudRate: number; drawerPin: 2 | 5; drawerOnMs: number; drawerOffMs: number }[];
+  scales: { id: string; name: string; port: string; protocol: string; baudRate: number }[];
+  /** Dados da loja para o cabeçalho dos comprovantes (como no StarChef). */
+  establishment?: Establishment;
+};
+export type Establishment = { tradeName: string; legalName: string; cnpj: string; ie: string; phone: string; address: string; city: string; state: string; zip: string };
+export type SyncItem = {
+  id: string; type: string; status: "pending" | "sending" | "sent" | "failed" | "blocked"; attempts: number; reason: string | null; createdAt: string; lastAttemptAt: string | null;
+  operatorId: string | null; saleNumber: number | null; totalCents: number | null;
+};
+export type CatalogState = { products: number; at: string | null };
+export type SessionInfo = {
+  userId: string; name: string; accountName: string; restaurantId: string; restaurantName: string; canDiscount: boolean;
+  /** Administrador: vê o valor da gaveta. */ isAdmin: boolean;
+  /** A loja tem senha do restaurante: quem não é gerente a digita para cancelar item ou venda. */ cashPassword: boolean; /** Código curto deste terminal. */ terminal: string;
+  /** expired = o servidor recusou a sessão; a venda aberta continua, mas é preciso entrar de novo. */
+  mode: "online" | "offline" | "expired"; catalog: CatalogState;
+};
+export type LoginResult = { status: "ok"; session: SessionInfo } | { status: "choose"; restaurants: { id: string; name: string }[] };
+
+/** Erro de regra atravessa o IPC como dado (exceções do `ipcRenderer.invoke` chegam com texto poluído). */
+export type Result<T> = { ok: true; data: T } | { ok: false; error: string };
+
+export type CashSummary = {
+  id: string; openedAt: string; openingCents: number; cashSalesCents: number; suppliesCents: number; withdrawalsCents: number; expectedCents: number;
+  /** Nome do caixa no StarChef. */ station?: string;
+};
+/** Para quem não é administrador, esperado e diferença não vêm (fechamento às cegas). */
+export type CashClosing = { expectedCents: number | null; countedCents: number; differenceCents: number | null; divergent: boolean };
+export type CompletedSale = { id: string; number: number; totalCents: number; changeCents: number; duplicate: boolean };
+export type Drafts = { current: Sale | null; suspended: Sale[] };
+
+export type FiscalStatus = "pending" | "sending" | "authorized" | "contingency" | "uncertain" | "rejected" | "blocked" | "cancelled";
+export type FiscalDoc = {
+  id: string; saleNumber: number; totalCents: number; series: number; number: number | null; environment: "1" | "2"; status: FiscalStatus; emissionType: "1" | "9";
+  message: string; accessKey: string | null; createdAt: string; contingencyAt: string | null;
+};
+export type FiscalSetup = { password: string; cscToken: string; cscId: string; series: number; nextNumber: number; enabled: boolean };
+export type FiscalStatusInfo = {
+  ready: boolean; emitter: { ok: boolean; engine: string; message: string };
+  kit: { environment: "1" | "2"; cnpj: string; legalName: string; uf: string; cscId: string; missing: string[]; backendSeries: number[]; contingency: boolean; fetchedAt: string } | null;
+  certificate: { holder: string; until: string; expired: boolean } | null; csc: boolean;
+  /** Quem emite a nota da próxima venda, e o modo do cadastro fiscal do StarChef ("Usar o Comunicador neste terminal"). */
+  emission?: "terminal" | "cloud" | "none"; localMode?: "manual" | "cloud" | "contingency" | "always" | null;
+  /** Notas pedidas à nuvem (StarChef) no envio das vendas, as mais recentes. */
+  cloud?: { saleNumber: number; state: string; number: string; message: string; at: string }[];
+  enabled: boolean; series: number; nextNumber: number; cscId: string; documents: FiscalDoc[]; pending: number;
+  /** Serviço da SEFAZ, consultado de tempos em tempos. */
+  sefaz: { state: "unknown" | "online" | "offline"; message: string };
+  /** Prazo da contingência mais antiga ainda não transmitida. */
+  contingencyDue: string | null;
+  kitVersion: { version: number; at: string } | null;
+  /** Onde está o Comunicador Fiscal aberto neste PC; o token nunca vem para a tela, só se há um guardado. */
+  communicator?: { url: string; token: boolean };
+  /** Pasta onde os XMLs são gravados sozinhos (MMAAAA\dia); `pending` = ainda não gravados. */
+  xmlFolder?: XmlFolder;
+};
+export type XmlFolder = { path: string | null; pending: number; error: string | null };
+
+export type Command = { id: string; number: string; code: string; occupied: boolean; customer: string; table: string | null; tableId: string | null; items: number; totalCents: number; /** Sem servidor: só o que foi lançado aqui. */ offline?: boolean };
+export type CommandItem = { id: string; productId: string; description: string; unit: Unit; qtyMilli: number; unitCents: number; totalCents: number; note: string; sent: boolean; chargeable: boolean; /** Lançado aqui e ainda não enviado ao StarChef. */ waiting?: boolean };
+export type Table = { id: string; number: string; sector: string; status: string; commands: Command[] };
+/** Cupom vigente sugerido no pagamento. */
+export type CouponSuggestion = { code: string; name: string };
+export type Customer = { id: string; name: string; phone: string; addresses: { id: string; text: string }[] };
+export type CustomerDetail = Omit<Customer, "addresses"> & { email: string; document: string; notes: string; groups: string[];
+  addresses: { id: string; text: string; label: string; street: string; number: string; complement: string; district: string; city: string; state: string; zip: string; reference: string; isDefault: boolean }[] };
+export type KitchenSettings = { sales: boolean; agent: boolean };
+export type KitchenJob = { id: string; printer: string; title: string; status: "pending" | "printing" | "printed" | "done" | "failed"; message: string; at: string };
+export type Report = { sales: number; totalCents: number; discountCents: number; surchargeCents: number; averageCents: number; cancelled: number; cancelledCents: number;
+  methods: { method: string; count: number; totalCents: number }[]; products: { code: string; description: string; unit: Unit; qtyMilli: number; totalCents: number }[]; notes: { status: string; count: number }[] };
+export type OrderSummary = { id: string; number: string; type: string; status: string; payment: string; totalCents: number; customer: string; command: string; table: string; at: string; note: string };
+export type OrderDetail = OrderSummary & { subtotalCents: number; discountCents: number; feeCents: number; deliveryCents: number; paidCents: number; changeCents: number; operator: string; document: string; closedAt: string; cancelledAt: string; cancelReason: string; notes: string; fiscalNumber: string; fiscalMessage: string;
+  items: { description: string; quantity: string; unitCents: number; totalCents: number; cancelled: boolean; note: string }[]; payments: { method: string; amountCents: number; changeCents: number; reference: string; status: string }[] };
+/** savedAt: sem conexão, são os guardados neste terminal naquela hora. */
+export type OrderList = { items: OrderSummary[]; savedAt: string | null };
+export type VoidCandidate = { series: number; number: number; kind: "gap" | "note"; saleNumber: number | null; message: string };
+export type FiscalVoid = { series: number; first: number; last: number; status: "sending" | "done" | "rejected"; protocol: string; message: string; at: string };
+export type UpdateState = { status: "off" | "current" | "downloading" | "ready" | "error"; version: string | null; message: string };
+export type TefInfo = { provider: string | null; methods: string[]; pending: number };
+export type TefPayment = { tefId: string; reference: string };
+export type SaleSummary = { id: string; number: number; totalCents: number; at: string; cancelled: boolean; cashOpen: boolean; sent: boolean; note: FiscalStatus | null };
+/** Autorização só pela senha do restaurante (a "senha de ações do caixa" do StarChef). */
+export type CancelInput = { saleId: string; reason: string; cashPassword: string };
+export type CashDetail = { movements: { id: string; kind: "supply" | "withdrawal"; amountCents: number; reason: string; at: string; sent: boolean; approved: boolean }[]; sales: number; salesCents: number;
+  /** Abertura com diferença esperando autorização no StarChef. */ openingPending: boolean;
+  history: { id: string; openedAt: string; closedAt: string | null; openingCents: number; countedCents: number | null; differenceCents: number | null; status: string; /** abertura deste turno ainda espera autorização no StarChef */ openingPending?: boolean; /** fechamento com diferença esperando autorização */ closingPending?: boolean }[] };
+export type CashDoc = "opening" | "withdrawal" | "supply" | "closing";
+
+export type HardwareSettings = { scale: ScaleSettings | null; barcode: BarcodeSettings; printer: PrinterSettings | null; clipboardSupported: boolean; /** null = sem leitor serial. */ readerConnected: boolean | null };
+
+export interface StarchefBridge {
+  app: {
+    version(): Promise<string>;
+    toggleFullscreen(): Promise<void>;
+    quit(): Promise<void>;
+  };
+  config: {
+    get(): Promise<AppConfig>;
+    set(patch: Partial<AppConfig>): Promise<AppConfig>;
+  };
+  session: {
+    current(): Promise<Result<SessionInfo | null>>;
+    login(username: string, password: string): Promise<Result<LoginResult>>;
+    choose(restaurantId: string): Promise<Result<LoginResult>>;
+    logout(): Promise<Result<null>>;
+    onChange(fn: (s: SessionInfo | null) => void): () => void;
+  };
+  catalog: {
+    find(code: string): Promise<Result<Product | null>>;
+    get(id: string): Promise<Result<Product | null>>;
+    search(text: string): Promise<Result<Product[]>>;
+    list(q: { text: string; category: string | null; offset: number; limit: number }): Promise<Result<ProductPage>>;
+    sync(): Promise<Result<CatalogState>>;
+  };
+  sales: {
+    loadDrafts(): Promise<Result<Drafts>>;
+    saveDrafts(drafts: Drafts): Promise<Result<null>>;
+    complete(sale: Sale): Promise<Result<CompletedSale>>;
+    recent(): Promise<Result<SaleSummary[]>>;
+    /** Venda feita aqui, no formato do pedido: vale sem rede e antes do envio. */
+    detail(id: string): Promise<Result<OrderDetail>>;
+    cancel(input: CancelInput): Promise<Result<null>>;
+    /** Venda em andamento descartada: motivo (e liberação, se não for gerente) ficam na auditoria. */
+    discarded(saleId: string, reason: string, grant?: string): Promise<Result<null>>;
+    /** Usa a liberação de cancelar item (gerente não precisa). */
+    itemCancel(grant?: string): Promise<Result<null>>;
+  };
+  /** Senha do restaurante: confere sem rede e devolve uma liberação de uso único. */
+  approval: {
+    verify(password: string, purpose: "discount" | "cancel-item" | "cancel-sale" | "cancel-order" | "cash", detail?: string): Promise<Result<string>>;
+  };
+  cash: {
+    current(): Promise<Result<CashSummary | null>>;
+    /** Movimentos e vendas do turno aberto e os últimos turnos deste terminal. */
+    detail(): Promise<Result<CashDetail>>;
+    stations(): Promise<Result<Reference["stations"]>>;
+    open(openingCents: number, stationId: string): Promise<Result<CashSummary>>;
+    movement(kind: "withdrawal" | "supply", amountCents: number, reason: string): Promise<Result<CashSummary>>;
+    close(countedCents: number): Promise<Result<CashClosing & { sessionId: string }>>;
+    /** Sangria/suprimento: grant da senha do restaurante e a justificativa (quando a loja tem senha). */
+    movementApproved(kind: "withdrawal" | "supply", amountCents: number, reason: string, approval: { grant?: string; justification: string }): Promise<Result<CashSummary>>;
+    /** Divergência de abertura ou fechamento autorizada com a senha do restaurante (sai o comprovante). */
+    approve(kind: "opening" | "closing", sessionId: string, grant: string, justification: string): Promise<Result<null>>;
+    /** Comprovante do caixa. Sem id: o último deste terminal. */
+    print(doc: CashDoc, id?: string): Promise<Result<null>>;
+  };
+  /** Comandas e mesas: compartilhadas, só online. */
+  commands: {
+    list(input: { text?: string; occupied?: boolean }): Promise<Result<Command[]>>;
+    find(code: string): Promise<Result<Command>>;
+    items(id: string): Promise<Result<{ command: Command; items: CommandItem[] }>>;
+    /** offline = guardado aqui para enviar depois. */
+    launch(id: string, input: { productId: string; qtyMilli: number; options: ItemOptions | null }): Promise<Result<{ offline: boolean }>>;
+    kitchen(id: string): Promise<Result<{ offline: boolean; printed: boolean }>>;
+    /** cashPassword: senha do restaurante, quando o StarChef exigir. */
+    voidItem(id: string, itemId: string, input: { reason: string; cashPassword: string }): Promise<Result<null>>;
+    tables(): Promise<Result<Table[]>>;
+    /** null desvincula. */
+    linkTable(id: string, tableId: string | null): Promise<Result<null>>;
+    transferTable(from: string, to: string): Promise<Result<null>>;
+  };
+  customers: {
+    list(input: { text: string; page: number }): Promise<Result<{ items: Customer[]; total: number; /** Sem rede: os clientes guardados neste terminal. */ offline?: boolean }>>;
+    create(input: Record<string, string>): Promise<Result<Customer>>;
+    get(id: string): Promise<Result<CustomerDetail>>;
+    /** Dados e endereço principal. */
+    update(id: string, input: Record<string, string>): Promise<Result<CustomerDetail>>;
+  };
+  /** Cupom de desconto: só online, conferido no StarChef. */
+  coupons: {
+    suggest(text: string): Promise<Result<CouponSuggestion[]>>;
+    /** O cupom conferido contra a venda de agora (aplique com setCoupon). */
+    check(code: string, sale: Sale): Promise<Result<Coupon>>;
+  };
+  kitchen: {
+    info(): Promise<Result<{ settings: KitchenSettings; jobs: KitchenJob[]; printers: { name: string; reachable: boolean }[] }>>;
+    save(s: KitchenSettings): Promise<Result<null>>;
+    reprint(id: string): Promise<Result<null>>;
+  };
+  /** Pedidos da loja: só leitura, só online. */
+  orders: {
+    /** saved: só a cópia deste terminal, sem esperar o servidor. */
+    list(input: { text?: string; day?: string; pending?: boolean; saved?: boolean }): Promise<Result<OrderList>>;
+    get(id: string): Promise<Result<OrderDetail>>;
+  };
+  /** Visor do cliente (segundo monitor). */
+  display: {
+    info(): Promise<Result<{ enabled: boolean; monitors: number }>>;
+    save(enabled: boolean): Promise<Result<null>>;
+    show(s: DisplayState): Promise<Result<null>>;
+  };
+  update: {
+    state(): Promise<UpdateState>;
+    /** Só com nada em andamento. O app fecha e volta na versão nova. */
+    install(): Promise<Result<null>>;
+    onChange(fn: () => void): () => void;
+  };
+  reports: { get(input: { from: string; to: string }): Promise<Result<Report>> };
+  /** Pagamento integrado. Sem fornecedor instalado, `info().provider` é null e o lançamento é manual. */
+  tef: {
+    info(): Promise<Result<TefInfo>>;
+    charge(input: { sale: Sale; method: string; amountCents: number }): Promise<Result<TefPayment>>;
+    abort(): Promise<Result<null>>;
+    undo(id: string): Promise<Result<null>>;
+    onMessage(fn: (text: string) => void): () => void;
+  };
+  fiscal: {
+    info(): Promise<Result<FiscalStatusInfo>>;
+    /** Abre o seletor de arquivo no processo principal; só o NOME volta para a tela. */
+    pickCertificate(): Promise<Result<string | null>>;
+    save(setup: FiscalSetup): Promise<Result<null>>;
+    /** Guarda o endereço e o token do Comunicador Fiscal (token vazio = mantém) e testa a conexão. */
+    connect(input: { url: string; token: string }): Promise<Result<FiscalStatusInfo["emitter"]>>;
+    /** Escolhe a pasta dos XMLs (abre o seletor) ou, com `clear`, para de gravar. */
+    xmlFolder(input?: { clear?: boolean }): Promise<Result<XmlFolder>>;
+    retry(documentId: string): Promise<Result<null>>;
+    /** Números sem nota desta loja e os pedidos já feitos. */
+    voids(): Promise<Result<{ candidates: VoidCandidate[]; voids: FiscalVoid[] }>>;
+    voidNumbers(input: { series: number; first: number; last: number; reason: string }): Promise<Result<null>>;
+    /** XMLs do mês (AAAA-MM) numa pasta escolhida. null = desistiu. */
+    exportXml(month: string): Promise<Result<{ files: number; cancelled: number; missing: number } | null>>;
+    onChange(fn: () => void): () => void;
+  };
+  hardware: {
+    settings(): Promise<Result<HardwareSettings>>;
+    save(s: { scale: ScaleSettings | null; barcode: BarcodeSettings; printer: PrinterSettings | null }): Promise<Result<HardwareSettings>>;
+    ports(): Promise<Result<{ path: string; label: string }[]>>;
+    /** Cadastro da loja no StarChef (impressoras e balanças), para copiar. */
+    reference(): Promise<Result<Reference>>;
+  };
+  printer: {
+    queues(): Promise<Result<string[]>>;
+    test(p: PrinterSettings): Promise<Result<null>>;
+    drawer(p: PrinterSettings): Promise<Result<null>>;
+    reprint(saleId?: string): Promise<Result<null>>;
+    /** Cupom não fiscal da venda, mesmo com nota. */
+    receipt(saleId: string): Promise<Result<null>>;
+    /** DANFE NFC-e da venda (só com nota autorizada ou em contingência). */
+    note(saleId: string): Promise<Result<null>>;
+    onError(fn: (message: string) => void): () => void;
+  };
+  scale: {
+    status(): Promise<Result<{ link: ScaleLink; lastFrame: { raw: string; at: number } | null }>>;
+    start(owner: "pdv" | "quick-scale" | "test"): Promise<Result<string>>;
+    request(sessionId: string): Promise<Result<boolean>>;
+    confirm(sessionId: string): Promise<Result<number>>;
+    cancel(sessionId: string): Promise<Result<null>>;
+    onWeigh(fn: (e: WeighEvent) => void): () => void;
+    onLink(fn: (l: ScaleLink) => void): () => void;
+  };
+  barcode: {
+    /** Diz se a tela de venda pode receber leitura agora (fora de diálogo). */
+    setContext(active: boolean): Promise<void>;
+    /** Texto copiado, só quando o operador pede. Vazio se não parece um código. */
+    readClipboard(): Promise<Result<string>>;
+    onClipboard(fn: (code: string) => void): () => void;
+    onSerial(fn: (code: string) => void): () => void;
+    /** Leitura serial descartada: havia operação aberta. */
+    onBlocked(fn: (code: string) => void): () => void;
+  };
+  sync: {
+    counts(): Promise<Result<{ pending: number; blocked: number }>>;
+    list(): Promise<Result<SyncItem[]>>;
+    retry(id: string): Promise<Result<null>>;
+    /** Só lançamento de comanda recusado pelo StarChef. */
+    discard(id: string): Promise<Result<null>>;
+    now(): Promise<Result<null>>;
+    onChange(fn: () => void): () => void;
+  };
+}

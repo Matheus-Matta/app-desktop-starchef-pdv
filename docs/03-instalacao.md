@@ -1,0 +1,17 @@
+# Instalação e primeiro uso
+
+1. Baixe da release da versão no GitHub (gerada pelo workflow **Build** a cada tag `v*`):
+   - **Windows:** `StarChef-Desktop-Setup-x.y.z.exe` (instalador) ou `StarChef-Desktop-x.y.z-win-x64-portatil.zip` (descompacte e abra `StarChef Desktop.exe`). Sem assinatura digital, o Windows avisa "editor desconhecido": confira a origem do arquivo.
+   - **Linux:** `StarChef-Desktop-x.y.z-linux-amd64.deb` (`sudo apt install ./arquivo.deb`) ou `StarChef-Desktop-x.y.z-linux-x64-portatil.zip` (descompacte e abra `starchef-desktop`). No Linux não há a fila de impressão do Windows: use impressora de rede ou serial.
+2. Na tela de entrada, confira o servidor em **Configurar servidor**. O primeiro acesso precisa de internet; depois vale offline por 7 dias.
+3. O operador precisa estar vinculado a um caixa no StarChef. Abra o caixa com **F6**.
+4. **F8 › Equipamentos**: balança, impressora, gaveta e leitor (ver `04-equipamentos.md`).
+5. **F8 › Nota fiscal**: deixe o Comunicador Fiscal instalado e aberto neste PC; nele vão só o certificado A1 e a senha. O CSC e o resto vêm do StarChef. Sem o comunicador, a nota é pedida à nuvem do StarChef.
+6. **F8 › Cozinha**: cozinha, se este terminal imprimir pedidos.
+
+Os dados ficam em `%APPDATA%` e não são apagados ao desinstalar. Antes de cada mudança de banco e uma vez por dia é feita uma cópia em `backups`, na pasta da loja.
+
+**Recuperar uma cópia:** feche o app; na pasta da loja, guarde à parte `starchef.sqlite`, `-wal` e `-shm`; copie o `diario-AAAA-MM-DD.sqlite` como `starchef.sqlite` e abra. Vendas e **números de nota** posteriores à cópia somem daqui: antes de vender, confira em F8 › Nota fiscal se o próximo número é maior que o último emitido.
+
+## Requer no servidor
+- StarChef v3.2.1 ou mais novo para guardar e cancelar as notas do desktop. Em versão mais antiga a nota espera e o cancelamento é recusado.

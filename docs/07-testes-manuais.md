@@ -1,0 +1,163 @@
+# Testes manuais
+
+O que os testes automáticos **não** conseguem provar: equipamento real, SEFAZ real, dois monitores, instalação e troca de versão. Marque `[x]` ao passar. Se falhar, anote a versão, o passo e a mensagem da tela.
+
+**Antes de começar**
+- Use **homologação** (o app mostra "Homologação" em F8 › Nota fiscal). Não teste em produção.
+- Servidor: StarChef **v3.2.2** ou mais novo. No cadastro fiscal da loja, provedor **Manual**; senão saem duas notas por venda.
+- Servidor de teste neste computador: `http://127.0.0.1:18080/api/v1`, usuários `admin` e `caixa.maria`, senha `admin12345` (só dados de demonstração). Ele é o v3.1.25: serve para venda e comanda, **não** para guardar ou cancelar nota.
+
+| Bloco | Precisa de | Obrigatório antes de produção |
+|---|---|---|
+| 1. Fiscal | Certificado A1, CSC, internet | Sim |
+| 2. Quedas e contingência | Poder desligar a internet | Sim |
+| 3. Balança | Balança real | Se vender por peso |
+| 4. Impressora e gaveta | Impressora térmica | Sim |
+| 5. Leitor | Leitor real | Sim |
+| 6. Cozinha | Impressora de cozinha | Se usar |
+| 7. Comandas e pedidos | Dois computadores | Se usar |
+| 8. Caixa e permissões | Usuários de perfis diferentes | Sim |
+| 9. Visor do cliente | Segundo monitor | Se usar |
+| 10. Instalação e atualização | Máquina limpa | Sim |
+| 11. Tela e uso | Tela de toque, resoluções | Sim |
+
+---
+
+## 1. Fiscal (SEFAZ de homologação)
+Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
+
+- [ ] 1.0 Instalar e abrir o **Comunicador Fiscal** (app-fiscal-acbr) neste PC e deixá-lo aberto. Em F8 › Nota fiscal › Comunicador Fiscal: endereço da tela Acesso dele (normalmente `http://127.0.0.1:8030`), colar o token, **Salvar e testar**. Esperado: "Conectado". Fechar o comunicador: em até 10 s aparece "Comunicador desconectado"; venda feita assim fica na fila e sai sozinha ao abrir de novo. Token errado: "recusou o token".
+- [ ] 1.0b Com "SEFAZ simulada" ligada no comunicador: aparece a etiqueta vermelha "SEFAZ SIMULADA" e a nota **não** vai ao StarChef. Desligue antes de testar com a SEFAZ.
+- [ ] 1.1 F8 › Nota fiscal: escolher o A1, senha, CSC, série própria e ligar. Esperado: "A1 até …", "CSC guardado", "Fiscal: ok".
+- [ ] 1.2 Senha errada e certificado de outro CNPJ. Esperado: recusa com o motivo, nada salvo.
+- [ ] 1.3 Cabeçalho mostra "SEFAZ: ok" em até 5 minutos.
+- [ ] 1.4 Venda em dinheiro com troco. Esperado: autorizada, DANFE com QR Code que abre no celular.
+- [ ] 1.5 Venda com CPF (Ctrl+U).
+- [ ] 1.6 Venda em PIX, crédito, débito e voucher, uma de cada. Esperado: nenhuma rejeição **391**.
+- [ ] 1.7 Dois pagamentos na mesma venda.
+- [ ] 1.8 Produto por peso, com desconto e com acréscimo.
+- [ ] 1.9 Produto de cada perfil tributário que a loja usa (ICMS normal e ST). Os não suportados devem **bloquear com motivo**, nunca emitir errado.
+- [ ] 1.9b Loja com **IBS/CBS ligado**: venda com os perfis usados; o grupo aparece em cada item e no total do XML.
+- [ ] 1.10 Produto com NCM inválido. Esperado: "Recusada" com o motivo; corrigir no StarChef, esperar 5 min, **Refazer**. Esperado: autorizada no mesmo número.
+- [ ] 1.11 No StarChef, a nota aparece com chave, série, total, CPF e XML, e **não há segunda nota**.
+- [ ] 1.12 Cancelar (F2) em até 30 min com a senha do restaurante. Esperado: nota cancelada na SEFAZ, pedido estornado no StarChef, dinheiro fora do esperado do caixa.
+- [ ] 1.13 Cancelar depois do prazo. Esperado: recusa da SEFAZ e a venda continua de pé.
+- [ ] 1.14 Cancelar com senha de caixa comum. Esperado: recusado antes de ir à SEFAZ.
+- [ ] 1.15 Exportar XMLs do mês (F8 › Nota fiscal): nota, **evento de cancelamento** (`-canc.xml`) e inutilização. Abrir no validador da SEFAZ ou com o contador.
+- [ ] 1.15b **Inutilização:** pular um número de propósito (próximo número +1), emitir uma nota e inutilizar o pulado em F8 › Nota fiscal. Esperado: protocolo. Tentar inutilizar número usado: não é oferecido.
+- [ ] 1.15c Inutilizar o número de uma nota recusada e depois **Refazer**: sai com outro número.
+- [ ] 1.15d Nota de comanda com taxa de 10%: total da nota igual ao cobrado.
+- [ ] 1.16 Venda de **entrega**: conferir com o contador se "operação presencial" está correto.
+- [ ] 1.17 Fechar e abrir o app: continua emitindo sem digitar senha, e o número segue a sequência.
+
+- [ ] 1.12 F8 › Nota fiscal › Pasta dos XMLs: escolher a pasta. Esperado: as notas já emitidas aparecem em `pasta\MMAAAA\dia`; a próxima nota entra sozinha; o cancelamento aparece ao lado (`-canc.xml`).
+
+## 2. Quedas e contingência
+- [ ] 2.1 Desligar a internet e vender. Esperado: nota em contingência, **duas vias**, "Contingência: 23 h" no cabeçalho.
+- [ ] 2.2 Religar. Esperado: transmite sozinha e vira "Autorizada"; o StarChef recebe venda e nota.
+- [ ] 2.3 Deixar uma contingência perto do prazo. Esperado: aviso vermelho com menos de 6 h.
+- [ ] 2.4 Servidor StarChef fora, internet ok. Esperado: nota **normal** autorizada; venda fica "A enviar".
+- [ ] 2.5 Puxar o cabo de rede **no meio** da emissão. Esperado: "Conferindo"; consulta antes de reenviar; nunca duas notas.
+- [ ] 2.6 Desligar o computador da tomada com itens na venda. Esperado: a venda volta.
+- [ ] 2.7 Desligar da tomada logo após "Finalizar". Esperado: uma venda e uma nota, sem duplicar.
+- [ ] 2.8 Entrar sem internet com usuário que já entrou: entra. Com outro: recusa.
+- [ ] 2.9 Puxar o cabo durante um cancelamento e repetir. Esperado: continua de onde parou.
+
+## 3. Balança
+- [ ] 3.1 F8 › Equipamentos → Balança: porta, protocolo, velocidade; "Salvar e testar peso" bate com o visor.
+- [ ] 3.2 Bipar produto por kg. Esperado: pesagem abre sozinha e mostra **qual balança** está em uso.
+- [ ] 3.3 Mexer no prato: instável não confirma. Parado: confirma e calcula certo.
+- [ ] 3.4 Prato vazio e peso negativo (tirar a tara): não confirma.
+- [ ] 3.5 Soltar o cabo durante a pesagem e religar. Esperado: avisa, reconecta, não usa peso antigo.
+- [ ] 3.6 Confirmação automática ligada: adiciona **uma** vez.
+- [ ] 3.7 Modo ativo e passivo, conforme a balança.
+- [ ] 3.8 Bipar outro produto durante a pesagem: avisa e não lança.
+- [ ] 3.9 Protocolo genérico: conferir se número sem vírgula vem em kg ou g (herdado do Flutter).
+- [ ] 3.10 Etiqueta impressa por balança: cadastrar o formato e conferir peso e preço.
+
+- [ ] 3.10 Origem da balança "do StarChef": porta e protocolo travados com os do cadastro; mude o cadastro no StarChef e, depois de Ctrl+R, o PDV usa o novo. Personalizada: editável.
+- [ ] 3.11 "Confirmar sozinho quando o peso ficar estável" ligado: o peso entra sozinho depois do tempo parado (também em Toledo).
+
+## 4. Impressora e gaveta
+- [ ] 4.1 Teste de impressão em cada conexão usada: USB/Windows, rede, serial.
+- [ ] 4.2 Papel 80 e 58 mm: nada cortado na lateral; acentos legíveis (saem sem acento).
+- [ ] 4.3 Corte e gaveta (só abre com dinheiro).
+- [ ] 4.4 Sem papel: a venda conclui, avisa, e Ctrl+P reimprime.
+- [ ] 4.5 QR Code do DANFE lido pelo celular.
+
+- [ ] 4.10 Origem da impressora "do StarChef" ou Personalizada, como na balança.
+- [ ] 4.11 Cupom de venda igual ao recibo do StarChef: cabeçalho com CNPJ e endereço, "Pedido nº", Serviço/Desconto/Entrega e as formas com o nome do cadastro.
+
+## 5. Leitor de código
+- [ ] 5.1 USB: bipar vários seguidos, rápido, inclusive o mesmo produto. Conta todas.
+- [ ] 5.2 Bipar com o foco fora do campo: entra.
+- [ ] 5.3 Bipar com desconto ou CPF aberto: barrado, e o que foi digitado fica.
+- [ ] 5.4 F8 › Equipamentos → Leitor → **Testar leitura**: mostra o produto e não lança nada.
+- [ ] 5.5 Leitor por área de transferência: ligar em F8 › Equipamentos e ler. Copiar um texto comum: ignorado. *(nunca testado com a área de transferência real)*
+- [ ] 5.6 Leitor serial: conectar, ler, soltar o cabo, religar.
+- [ ] 5.7 Dentro da tela de comandas (F4): lê cartão e produto.
+
+## 6. Cozinha (F8 › Cozinha)
+- [ ] 6.1 Venda imprime no setor certo, com observação.
+- [ ] 6.2 Sem internet: imprime igual.
+- [ ] 6.3 Dois terminais com "Fila do StarChef" ligada: cada cupom sai **uma** vez.
+- [ ] 6.4 Impressora desligada e religada: o cupom sai depois, sem repetir.
+
+## 7. Comandas, pedidos e entrega
+- [ ] 7.1 Lançar no celular do garçom e cobrar no desktop.
+- [ ] 7.2 Dois caixas com a mesma comanda: o segundo é recusado **antes** de receber.
+- [ ] 7.3 Cobrar parte e depois o resto. Dividir por pessoa (Pagamento → Dividir por): soma fecha no centavo.
+- [ ] 7.4 Trocar de mesa e transferir mesa.
+- [ ] 7.4b **Sem internet:** abrir a comanda pelo número, lançar e mandar à cozinha (sai aqui). Religar: aparece no StarChef uma vez, e só então dá para cobrar.
+- [ ] 7.5 Produto por kg na comanda usa a balança.
+- [ ] 7.6 F2: acha pedido por número, cliente, mesa e comanda; "Só a receber".
+- [ ] 7.7 Cliente no balcão (F5, diálogo): buscar, ↑ ↓ e Enter; cadastrar ali mesmo. O pedido sai com o cliente no StarChef.
+- [ ] 7.7b F3 Mesas e F4 Comandas: cartões ocupados em laranja, livres em cinza; mesa com comanda abre a comanda; tema escuro legível.
+- [ ] 7.7c F2 › pedido: "Recibo não fiscal" e "Nota fiscal (NFC-e)" saem na impressora; "Editar" abre o pedido na tela de venda só para ver, imprimir e cancelar; Esc volta à venda que estava em andamento.
+- [ ] 7.8 Entrega com cliente novo e endereço.
+- [ ] 7.9 **Taxa de 10%:** entra ao cobrar a comanda, dá para tirar no pagamento, e o total confere no StarChef. A de entrega continua pelo acréscimo.
+
+## 8. Caixa e permissões
+- [ ] 8.1 F6 (página do caixa): abrir, sangria (Alt + 2), suprimento (Alt + 1) e fechar (Alt + 3), cada um com comprovante na impressora. Com senha do restaurante na loja: sangria e suprimento pedem justificativa e a senha e chegam **aprovados** no StarChef; fechamento com diferença pede a autorização (ou "Deixar para o gerente"). Só o administrador vê o valor da gaveta e a diferença.
+- [ ] 8.1b Sem internet: sangria autorizada aqui; ao voltar, aparece aprovada no StarChef.
+- [ ] 8.1c Reimprimir: última abertura, sangria, suprimento e fechamento; e abertura/fechamento de um turno antigo na lista. Sai "2a VIA".
+- [ ] 8.1d Abertura com valor diferente do último fechamento: aviso na página do caixa e autorização com a senha do restaurante.
+- [ ] 8.1e F5 Clientes: lista; clicar abre os detalhes; Editar salva no StarChef (nome, telefone, e-mail, CPF, observação, endereço principal). "Usar na venda" põe o cliente na venda.
+- [ ] 8.2 Usuário sem permissão de sangria, suprimento, abrir ou fechar: recusado no app.
+- [ ] 8.3 Gerente: desconto direto. Caixa comum: pede a **senha do restaurante** (cadastro da loja no StarChef); com ela, o pedido chega ao StarChef com o desconto. Sem senha cadastrada, o desconto é recusado.
+- [ ] 8.3a Caixa fechado: o PDV fica bloqueado com "Abra o caixa para iniciar"; leitura e atalhos de venda não passam; Enter abre o caixa; F8 (equipamentos, nota) continua.
+- [ ] 8.3a2 Mesmo produto lido duas vezes: uma linha com 2 unidades. Por peso e item de comanda continuam em linhas separadas.
+- [ ] 8.3b Cancelar item (Delete) e cancelar venda (Ctrl + N): motivo obrigatório; caixa comum digita a senha do restaurante se a loja tiver uma. Funciona sem internet.
+- [ ] 8.3c Cancelar venda concluída (F2) e item de comanda já na cozinha: só com a senha do restaurante (não há mais usuário e senha). Senha errada não toca a SEFAZ.
+- [ ] 8.3d Trocar a senha do restaurante no StarChef: depois de Ctrl + R (ou 5 min), a antiga não vale mais aqui.
+- [ ] 8.4 Desativar um usuário no StarChef: depois de reconectar, ele não entra mais offline.
+- [ ] 8.5 Conferir os perfis personalizados da loja: se algum caixa ficar **bloqueado indevidamente**, o código da permissão falta no perfil dele.
+- [ ] 8.6 Trocar de loja: nada da anterior aparece.
+
+## 9. Visor do cliente
+- [ ] 9.1 F8 › Equipamentos → Visor: ligar com dois monitores. Aparece no **outro** monitor e não tira o foco do caixa.
+- [ ] 9.2 Item, total, "a pagar" e troco corretos; "Seja bem-vindo" ao começar.
+- [ ] 9.3 Desligar o segundo monitor e religar: some e volta.
+- [ ] 9.4 Fechar o app: o visor fecha junto.
+
+## 10. Instalação e atualização
+- [ ] 10.1 Instalar em Windows limpo (10 e 11), sem nada de desenvolvimento. Abre e conecta ao Comunicador Fiscal instalado à parte.
+- [ ] 10.2 Antivírus da loja não bloqueia (sem assinatura digital, pode acusar).
+- [ ] 10.3 Desinstalar e reinstalar: vendas e configurações continuam.
+- [ ] 10.4 Ligar a atualização (`05-atualizacao.md`) e ir de uma versão para outra: pede para terminar a venda; abre na nova com os dados.
+- [ ] 10.5 **Volta de versão:** em máquina de teste, com uma 3ª versão que fecha ao abrir. Na 4ª abertura deve reinstalar a anterior, e não tentar a ruim de novo. Só volta se a anterior também veio por atualização automática e se a nova **não** mudou o banco.
+- [ ] 10.6 Cópia diária aparece em `backups` e abre como em `03-instalacao.md`.
+
+## 11. Tela e uso
+- [ ] 11.1 Arrastar pela barra, minimizar, maximizar, encaixar nos lados, F11.
+- [ ] 11.2 1024×600, 1366×768 e 1920×1080; escala do Windows em 125% e 150%; com "SEFAZ" e "Contingência" aparecendo juntos.
+- [ ] 11.3 Toque: menu lateral e botões.
+- [ ] 11.4 Uma venda completa só com teclado e leitor.
+- [ ] 11.4b Entrar e sair 20 vezes e navegar por todas as telas: anotar se alguma vez a tela **congela** ou fica branca (há uma falha intermitente não explicada nos testes automáticos).
+- [ ] 11.5 Um turno inteiro no computador mais lento da loja.
+- [ ] 11.6 Tema claro e escuro.
+
+---
+
+## Não testar ainda (não existe nesta versão)
+Balança Rápida, TEF/PIX integrado, consumo interno. Ver `08-pendencias.md`.

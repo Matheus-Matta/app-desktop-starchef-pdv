@@ -1,0 +1,48 @@
+{
+  "name": "starchef-desktop",
+  "productName": "StarChef Desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "StarChef Desktop: PDV offline-first com o Comunicador Fiscal local (Electron + React + TypeScript).",
+  "main": "./out/main/boot.js",
+  "scripts": {
+    "postinstall": "install-electron",
+    "dev": "node scripts/electron-vite.mjs dev",
+    "build": "npm run typecheck && npm run test && electron-vite build",
+    "preview": "node scripts/electron-vite.mjs preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "test": "node --test \"tests/*.test.ts\"",
+    "test:e2e": "electron-vite build && node tests/e2e/pdv.e2e.mjs",
+    "test:e2e:real": "electron-vite build && node tests/e2e/real.e2e.mjs",
+    "test:e2e:empacotado": "node tests/e2e/empacotado.e2e.mjs",
+    "test:envio:real": "node --no-warnings tests/e2e/envio-real.e2e.mjs",
+    "test:comanda:real": "node --no-warnings tests/e2e/comanda-real.e2e.mjs",
+    "test:e2e:acbr": "node --no-warnings tests/e2e/fiscal-acbr.e2e.mjs",
+    "dist": "npm run build && node scripts/instalador.mjs"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.2.0",
+    "drizzle-orm": "^0.45.4",
+    "koffi": "^3.3.8",
+    "primeicons": "^8.0.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "serialport": "^13.0.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "drizzle-kit": "^0.31.11",
+    "electron": "^45.3.1",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8"
+  },
+  "author": "StarChef"
+}

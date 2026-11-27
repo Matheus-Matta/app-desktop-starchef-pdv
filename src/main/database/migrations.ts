@@ -1,0 +1,399 @@
+/**
+ * Migrations versionadas (SQL embutido no bundle: não dependem de arquivos em disco).
+ * Regra: NUNCA editar uma migration já publicada; criar a próxima versão.
+ * Dinheiro em centavos (INTEGER), quantidade/peso em milésimos (INTEGER). Sem REAL.
+ */
+export type Migration = { version: number; name: string; sql: string };
+
+export const MIGRATIONS: Migration[] = [
+  {
+    version: 1,
+    name: "base-operacional",
+    sql: `
+CREATE TABLE settings (
+  key TEXT PRIMARY KEY NOT NULL,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE cash_sessions (
+  id TEXT PRIMARY KEY NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('open','closed')),
+  opening_cents INTEGER NOT NULL CHECK (opening_cents >= 0),
+  opened_at TEXT NOT NULL,
+  closed_at TEXT,
+  counted_cents INTEGER CHECK (counted_cents IS NULL OR counted_cents >= 0),
+  expected_cents INTEGER,
+  difference_cents INTEGER,
+  operator_id TEXT,
+  terminal_id TEXT NOT NULL
+) STRICT;
+-- no máximo UM caixa aberto por terminal
+CREATE UNIQUE INDEX ux_cash_one_open ON cash_sessions(terminal_id) WHERE status = 'open';
+
+CREATE TABLE cash_movements (
+  id TEXT PRIMARY KEY NOT NULL,
+  cash_session_id TEXT NOT NULL REFERENCES cash_sessions(id),
+  kind TEXT NOT NULL CHECK (kind IN ('withdrawal','supply')),
+  amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+  reason TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  operator_id TEXT
+) STRICT;
+CREATE INDEX ix_cash_movements_session ON cash_movements(cash_session_id);
+
+CREATE TABLE sales (
+  id TEXT PRIMARY KEY NOT NULL,
+  number INTEGER NOT NULL,
+  terminal_id TEXT NOT NULL,
+  cash_session_id TEXT NOT NULL REFERENCES cash_sessions(id),
+  status TEXT NOT NULL CHECK (status IN ('completed','cancelled')),
+  document TEXT,
+  subtotal_cents INTEGER NOT NULL,
+  discount_cents INTEGER NOT NULL,
+  surcharge_cents INTEGER NOT NULL,
+  total_cents INTEGER NOT NULL CHECK (total_cents >= 0),
+  paid_cents INTEGER NOT NULL,
+  change_cents INTEGER NOT NULL,
+  operator_id TEXT,
+  created_at TEXT NOT NULL,
+  completed_at TEXT NOT NULL,
+  UNIQUE (terminal_id, number)
+) STRICT;
+CREATE INDEX ix_sales_session ON sales(cash_session_id);
+CREATE INDEX ix_sales_completed_at ON sales(completed_at);
+
+CREATE TABLE sale_items (
+  id TEXT PRIMARY KEY NOT NULL,
+  sale_id TEXT NOT NULL REFERENCES sales(id),
+  seq INTEGER NOT NULL,
+  code TEXT NOT NULL,
+  description TEXT NOT NULL,
+  unit TEXT NOT NULL CHECK (unit IN ('UN','KG')),
+  qty_milli INTEGER NOT NULL CHECK (qty_milli > 0),
+  unit_cents INTEGER NOT NULL CHECK (unit_cents >= 0),
+  discount_cents INTEGER NOT NULL CHECK (discount_cents >= 0),
+  surcharge_cents INTEGER NOT NULL CHECK (surcharge_cents >= 0),
+  total_cents INTEGER NOT NULL CHECK (total_cents >= 0),
+  cancelled INTEGER NOT NULL CHECK (cancelled IN (0,1)),
+  UNIQUE (sale_id, seq)
+) STRICT;
+CREATE INDEX ix_sale_items_sale ON sale_items(sale_id);
+
+CREATE TABLE payments (
+  id TEXT PRIMARY KEY NOT NULL,
+  sale_id TEXT NOT NULL REFERENCES sales(id),
+  method TEXT NOT NULL CHECK (method IN ('cash','pix','credit','debit')),
+  amount_cents INTEGER NOT NULL CHECK (amount_cents > 0)
+) STRICT;
+CREATE INDEX ix_payments_sale ON payments(sale_id);
+
+-- rascunhos: venda em andamento ('current') e suspensas ('suspended'); sobrevivem a queda/reinício
+CREATE TABLE sale_drafts (
+  id TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('current','suspended')),
+  payload TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+) STRICT;
+CREATE UNIQUE INDEX ux_one_current_draft ON sale_drafts(kind) WHERE kind = 'current';
+
+-- Transactional Outbox (gravada na MESMA transação da operação comercial)
+CREATE TABLE sync_outbox (
+  id TEXT PRIMARY KEY NOT NULL,
+  seq INTEGER NOT NULL UNIQUE,
+  event_type TEXT NOT NULL,
+  event_version INTEGER NOT NULL DEFAULT 1,
+  entity_type TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  store_id TEXT,
+  terminal_id TEXT NOT NULL,
+  operator_id TEXT,
+  payload TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending','sending','sent','failed','blocked')) DEFAULT 'pending',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_attempt_at TEXT,
+  next_attempt_at TEXT,
+  failure_reason TEXT,
+  created_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX ix_outbox_pending ON sync_outbox(status, next_attempt_at);
+
+CREATE TABLE audit_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL,
+  action TEXT NOT NULL,
+  entity_type TEXT,
+  entity_id TEXT,
+  operator_id TEXT,
+  detail TEXT NOT NULL DEFAULT ''
+) STRICT;
+`,
+  },
+  {
+    version: 2,
+    name: "catalogo",
+    sql: `
+CREATE TABLE products (
+  id TEXT PRIMARY KEY NOT NULL,
+  code TEXT NOT NULL,
+  ean TEXT NOT NULL,
+  name TEXT NOT NULL,
+  search TEXT NOT NULL,
+  unit TEXT NOT NULL CHECK (unit IN ('UN','KG')),
+  unit_cents INTEGER NOT NULL CHECK (unit_cents >= 0),
+  category TEXT NOT NULL,
+  requires_variation INTEGER NOT NULL CHECK (requires_variation IN (0,1)),
+  counter INTEGER NOT NULL CHECK (counter IN (0,1)),
+  synced_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX ix_products_ean ON products(ean) WHERE ean <> '';
+CREATE INDEX ix_products_code ON products(code) WHERE code <> '';
+ALTER TABLE sale_items ADD COLUMN product_id TEXT;
+`,
+  },
+  {
+    version: 3,
+    name: "fiscal",
+    sql: `
+ALTER TABLE products ADD COLUMN fiscal_profile_id TEXT;
+CREATE TABLE fiscal_sequences (
+  environment TEXT NOT NULL CHECK (environment IN ('1','2')),
+  series INTEGER NOT NULL CHECK (series BETWEEN 1 AND 889),
+  next_number INTEGER NOT NULL CHECK (next_number >= 1),
+  PRIMARY KEY (environment, series)
+) STRICT;
+CREATE TABLE fiscal_documents (
+  id TEXT PRIMARY KEY NOT NULL,
+  sale_id TEXT NOT NULL UNIQUE REFERENCES sales(id),
+  model TEXT NOT NULL CHECK (model = '65'),
+  environment TEXT NOT NULL CHECK (environment IN ('1','2')),
+  series INTEGER NOT NULL,
+  number INTEGER,
+  cnf TEXT NOT NULL,
+  snapshot TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending','sending','authorized','contingency','uncertain','rejected','blocked')),
+  tp_emis TEXT NOT NULL CHECK (tp_emis IN ('1','9')),
+  access_key TEXT,
+  previous_key TEXT,
+  protocol TEXT,
+  xml TEXT,
+  qrcode TEXT,
+  message TEXT NOT NULL,
+  issued_at TEXT,
+  contingency_at TEXT,
+  attempts INTEGER NOT NULL,
+  next_attempt_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (environment, series, number)
+) STRICT;
+CREATE INDEX ix_fiscal_due ON fiscal_documents(status, next_attempt_at);
+`,
+  },
+  {
+    version: 4,
+    name: "envio-e-impressao",
+    sql: `
+ALTER TABLE cash_sessions ADD COLUMN station_id TEXT;
+ALTER TABLE cash_sessions ADD COLUMN remote_id TEXT;
+ALTER TABLE cash_sessions ADD COLUMN remote_note TEXT;
+ALTER TABLE sales ADD COLUMN remote_number TEXT;
+ALTER TABLE fiscal_documents ADD COLUMN printed_at TEXT;
+CREATE INDEX ix_outbox_type ON sync_outbox(event_type, status);
+`,
+  },
+  {
+    version: 5,
+    name: "nota-com-operador",
+    sql: `
+-- a nota sobe em nome de quem fez a venda; antes o evento nascia sem operador e nunca seria enviado
+UPDATE sync_outbox SET operator_id = (SELECT s.operator_id FROM fiscal_documents d JOIN sales s ON s.id = d.sale_id WHERE d.id = sync_outbox.entity_id)
+WHERE event_type = 'fiscal_document.updated' AND operator_id IS NULL;
+`,
+  },
+  {
+    version: 6,
+    name: "variacoes-e-adicionais",
+    sql: `
+ALTER TABLE products ADD COLUMN options TEXT NOT NULL DEFAULT '{"variations":[],"addons":[],"notes":false}';
+ALTER TABLE sale_items ADD COLUMN options TEXT;
+`,
+  },
+  {
+    version: 7,
+    name: "cancelamento",
+    sql: `
+ALTER TABLE sales ADD COLUMN cancelled_at TEXT;
+ALTER TABLE sales ADD COLUMN cancel_reason TEXT;
+CREATE TABLE fiscal_documents_v7 (
+  id TEXT PRIMARY KEY NOT NULL,
+  sale_id TEXT NOT NULL UNIQUE REFERENCES sales(id),
+  model TEXT NOT NULL CHECK (model = '65'),
+  environment TEXT NOT NULL CHECK (environment IN ('1','2')),
+  series INTEGER NOT NULL,
+  number INTEGER,
+  cnf TEXT NOT NULL,
+  snapshot TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending','sending','authorized','contingency','uncertain','rejected','blocked','cancelled')),
+  tp_emis TEXT NOT NULL CHECK (tp_emis IN ('1','9')),
+  access_key TEXT, previous_key TEXT, protocol TEXT, xml TEXT, qrcode TEXT,
+  message TEXT NOT NULL,
+  issued_at TEXT, contingency_at TEXT,
+  attempts INTEGER NOT NULL,
+  next_attempt_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  printed_at TEXT,
+  cancel_protocol TEXT, cancel_reason TEXT, cancel_state TEXT,
+  UNIQUE (environment, series, number)
+) STRICT;
+INSERT INTO fiscal_documents_v7 (id,sale_id,model,environment,series,number,cnf,snapshot,status,tp_emis,access_key,previous_key,protocol,xml,qrcode,message,issued_at,contingency_at,attempts,next_attempt_at,created_at,updated_at,printed_at) SELECT id,sale_id,model,environment,series,number,cnf,snapshot,status,tp_emis,access_key,previous_key,protocol,xml,qrcode,message,issued_at,contingency_at,attempts,next_attempt_at,created_at,updated_at,printed_at FROM fiscal_documents;
+DROP TABLE fiscal_documents;
+ALTER TABLE fiscal_documents_v7 RENAME TO fiscal_documents;
+CREATE INDEX ix_fiscal_due ON fiscal_documents(status, next_attempt_at);
+`,
+  },
+  {
+    version: 8,
+    name: "voucher_e_referencia",
+    sql: `
+CREATE TABLE payments_v8 (
+  id TEXT PRIMARY KEY NOT NULL,
+  sale_id TEXT NOT NULL REFERENCES sales(id),
+  method TEXT NOT NULL CHECK (method IN ('cash','pix','credit','debit','voucher')),
+  amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+  reference TEXT
+) STRICT;
+INSERT INTO payments_v8 (id,sale_id,method,amount_cents) SELECT id,sale_id,method,amount_cents FROM payments;
+DROP TABLE payments;
+ALTER TABLE payments_v8 RENAME TO payments;
+CREATE INDEX ix_payments_sale ON payments(sale_id);
+`,
+  },
+  {
+    version: 9,
+    name: "tef",
+    sql: `
+CREATE TABLE tef_transactions (
+  id TEXT PRIMARY KEY NOT NULL,
+  sale_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  method TEXT NOT NULL CHECK (method IN ('pix','credit','debit','voucher')),
+  amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+  status TEXT NOT NULL CHECK (status IN ('started','approved','declined','confirming','confirmed','undoing','undone')),
+  nsu TEXT NOT NULL, approval TEXT, message TEXT NOT NULL,
+  operator_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX ix_tef_sale ON tef_transactions(sale_id, status);
+ALTER TABLE payments ADD COLUMN tef_id TEXT;
+`,
+  },
+  {
+    version: 10,
+    name: "cozinha",
+    sql: `
+ALTER TABLE products ADD COLUMN sector_id TEXT;
+ALTER TABLE products ADD COLUMN sector_name TEXT NOT NULL DEFAULT '';
+CREATE TABLE kitchen_batches (
+  sale_id TEXT PRIMARY KEY NOT NULL REFERENCES sales(id),
+  batch_id TEXT NOT NULL,
+  printed_here INTEGER NOT NULL CHECK (printed_here IN (0,1))
+) STRICT;
+CREATE TABLE kitchen_jobs (
+  id TEXT PRIMARY KEY NOT NULL,
+  remote INTEGER NOT NULL CHECK (remote IN (0,1)),
+  printer TEXT NOT NULL, printer_name TEXT NOT NULL, content TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending','printing','printed','done','failed')),
+  attempts INTEGER NOT NULL, message TEXT NOT NULL,
+  next_attempt_at TEXT, claimed_at TEXT, created_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX ix_kitchen_jobs ON kitchen_jobs(status, created_at);
+`,
+  },
+  {
+    version: 11,
+    name: "versao_do_cadastro_fiscal",
+    sql: `
+CREATE TABLE fiscal_kit_versions (
+  version INTEGER PRIMARY KEY NOT NULL,
+  hash TEXT NOT NULL, content TEXT NOT NULL, changed TEXT NOT NULL, created_at TEXT NOT NULL
+) STRICT;
+ALTER TABLE fiscal_documents ADD COLUMN kit_version INTEGER;
+`,
+  },
+  {
+    version: 12,
+    name: "taxa_de_servico_e_inutilizacao",
+    sql: `
+ALTER TABLE sales ADD COLUMN fee_bp INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE fiscal_documents ADD COLUMN cancel_xml TEXT;
+CREATE TABLE fiscal_voids (
+  id TEXT PRIMARY KEY NOT NULL,
+  environment TEXT NOT NULL CHECK (environment IN ('1','2')),
+  series INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL CHECK (last >= first), year INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('sending','done','rejected')),
+  protocol TEXT, xml TEXT, message TEXT NOT NULL,
+  operator_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX ix_fiscal_voids ON fiscal_voids(environment, series, first, last);
+`,
+  },
+  {
+    version: 13,
+    name: "indices",
+    sql: `
+CREATE INDEX ix_outbox_entity ON sync_outbox(entity_id, event_type);
+CREATE INDEX ix_outbox_seq_status ON sync_outbox(status, seq);
+CREATE INDEX ix_fiscal_created ON fiscal_documents(created_at);
+CREATE INDEX ix_sales_terminal_number ON sales(terminal_id, number);
+`,
+  },
+  {
+    version: 14,
+    name: "caixa-autorizado",
+    sql: `
+-- justificativa de quem autorizou com a senha do restaurante (vai no comprovante e na reimpressão)
+ALTER TABLE cash_movements ADD COLUMN approval TEXT;
+ALTER TABLE cash_movements ADD COLUMN remote_id TEXT;
+ALTER TABLE cash_sessions ADD COLUMN open_approval TEXT;
+ALTER TABLE cash_sessions ADD COLUMN close_approval TEXT;
+ALTER TABLE cash_sessions ADD COLUMN operator_name TEXT;
+`,
+  },
+  {
+    version: 15,
+    name: "pasta-xml",
+    sql: `
+-- o que já está gravado na pasta de XMLs escolhida (situação:cancelamento); muda = grava de novo
+ALTER TABLE fiscal_documents ADD COLUMN xml_saved TEXT;
+ALTER TABLE fiscal_voids ADD COLUMN xml_saved INTEGER;
+`,
+  },
+  {
+    version: 16,
+    name: "caixa-ocupado-espera",
+    sql: `
+-- recusa "o caixa já está aberto" vinha do turno anterior deste terminal ainda no StarChef: agora espera; o que travou volta à fila
+UPDATE sync_outbox SET status='pending', failure_reason=NULL, next_attempt_at=NULL
+WHERE status='blocked' AND event_type IN ('sale.completed','cash.closed','cash.withdrawal','cash.supply','cash.opened') AND failure_reason LIKE '%já está aberto por%';
+`,
+  },
+  {
+    version: 17,
+    name: "cupom",
+    sql: `
+-- cupom conferido no StarChef: o desconto dele já está em discount_cents; aqui o código e a parte dele (nota, reimpressão)
+ALTER TABLE sales ADD COLUMN coupon_code TEXT;
+ALTER TABLE sales ADD COLUMN coupon_cents INTEGER NOT NULL DEFAULT 0;
+`,
+  },
+  {
+    version: 18,
+    name: "nota-da-nuvem",
+    sql: `
+-- nota emitida pela nuvem (StarChef), pedida pelo envio da venda: {"state","number","message","at"}
+ALTER TABLE sales ADD COLUMN cloud_fiscal TEXT;
+`,
+  },
+];
