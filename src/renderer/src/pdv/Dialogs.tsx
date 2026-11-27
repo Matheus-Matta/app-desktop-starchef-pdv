@@ -1,6 +1,6 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 
-import type { Product } from "../../../shared/ipc.ts";
+import type { DanfeQuestion, Product } from "../../../shared/ipc.ts";
 import { brl } from "../../../shared/money.ts";
 import { type PayMethod, type Sale, totals } from "../../../shared/sale.ts";
 import { Button, cx, Dialog, Input, Kbd, Table } from "../ui";
@@ -119,6 +119,31 @@ export function ConfirmDialog({ open, title, message, confirmLabel, onConfirm, o
       footer={<><Button variant="secondary" onClick={onClose}>Voltar <Kbd>Esc</Kbd></Button>
         <Button variant="danger" onClick={() => { onConfirm(); onClose(); }}>{confirmLabel}</Button></>}>
       <p className="text-[13.5px] text-body">{message}</p>
+    </Dialog>
+  );
+}
+
+/**
+ * "Imprimir a NFC-e?" da loja com "Perguntar antes de imprimir a NFC-e" (StarChef). A nota já foi emitida;
+ * só o papel depende da resposta: Enter imprime, Esc não. Espera os outros diálogos fecharem (`blocked`).
+ */
+export function DanfeQuestionDialog({ blocked, say }: { blocked: boolean; say: (tone: "success" | "danger", message: string) => void }) {
+  const [queue, setQueue] = useState<DanfeQuestion[]>([]);
+  useEffect(() => window.starchef.printer.onAskNote((q) => setQueue((l) => (l.some((x) => x.docId === q.docId) ? l : [...l, q]))), []);
+  const skip = useCallback(() => setQueue((l) => l.slice(1)), []);
+  const q = queue[0];
+  const print = () => {
+    if (!q) return;
+    skip();
+    void window.starchef.printer.askedNote(q.docId).then((r) => say(r.ok ? "success" : "danger", r.ok ? "NFC-e enviada à impressora." : r.error));
+  };
+  return (
+    <Dialog open={!!q && !blocked} title="Imprimir a NFC-e?" onClose={skip} width={380}
+      footer={<><Button variant="secondary" onClick={skip}>Não imprimir <Kbd>Esc</Kbd></Button>
+        <Button variant="primary" onClick={print}>Imprimir <Kbd>Enter</Kbd></Button></>}>
+      <p className="text-[13.5px] text-body">
+        NFC-e nº {q?.number} {q?.contingency ? "emitida em contingência (saem duas vias)" : "autorizada"}. A nota já foi emitida; se não imprimir agora, Ctrl + P reimprime.
+      </p>
     </Dialog>
   );
 }

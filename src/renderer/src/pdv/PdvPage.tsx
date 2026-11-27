@@ -22,7 +22,7 @@ import { CustomersPage } from "./CustomersPage.tsx";
 import { CancelOrderDialog } from "./CancelOrder.tsx";
 import { OrderEditor } from "./OrderEditor.tsx";
 import { HelpDialog } from "./HelpDialog.tsx";
-import { ApprovalDialog, ConfirmDialog, PromptDialog, RecoverDialog, SearchDialog } from "./Dialogs.tsx";
+import { ApprovalDialog, ConfirmDialog, DanfeQuestionDialog, PromptDialog, RecoverDialog, SearchDialog } from "./Dialogs.tsx";
 import { FiscalDialog } from "./FiscalDialog.tsx";
 import { OrdersDialog } from "./OrdersDialog.tsx";
 import { OptionsDialog } from "./OptionsDialog.tsx";
@@ -31,16 +31,17 @@ import { KitchenDialog, ReportDialog } from "./KitchenReports.tsx";
 import { ServiceDialog } from "./ServiceDialog.tsx";
 import { SyncDialog } from "./SyncDialog.tsx";
 import { HardwareDialog } from "./HardwareDialog.tsx";
+import { UpdateDialog } from "./UpdateDialog.tsx";
 import { usePdv } from "./usePdv.ts";
 import { WeighDialog } from "./WeighDialog.tsx";
 
-type Dlg = null | "customers" | "help" | "search" | "document" | "qty" | "discount" | "approveDiscount" | "openCash" | "surcharge" | "pay" | "recover" | "cancelSale" | "cash" | "hardware" | "fiscal" | "sync" | "commands" | "tables" | "cancelItem" | "orders" | "service" | "kitchen" | "report" | "more" | "exit" | { weight: Product; options?: S.ItemOptions } | { manual: Product; options?: S.ItemOptions } | { options: Product; qtyMilli?: number; itemId?: string; current?: S.ItemOptions | null };
+type Dlg = null | "customers" | "help" | "search" | "document" | "qty" | "discount" | "approveDiscount" | "openCash" | "surcharge" | "pay" | "recover" | "cancelSale" | "cash" | "hardware" | "fiscal" | "sync" | "commands" | "tables" | "cancelItem" | "orders" | "service" | "kitchen" | "report" | "more" | "update" | "exit" | { weight: Product; options?: S.ItemOptions } | { manual: Product; options?: S.ItemOptions } | { options: Product; qtyMilli?: number; itemId?: string; current?: S.ItemOptions | null };
 
 /** Telas que ocupam o centro; as demais são diálogos (o cliente, F5, é diálogo). */
-const PAGES = new Set<unknown>(["pay", "customers", "orders", "commands", "tables", "cash", "kitchen", "fiscal", "sync", "report", "hardware", "more"]);
+const PAGES = new Set<unknown>(["pay", "customers", "orders", "commands", "tables", "cash", "kitchen", "fiscal", "sync", "report", "hardware", "more", "update"]);
 const HAS_LETTER = /[a-zà-ú]/i;
 /** Com o caixa fechado só estas telas abrem (configurar o terminal e abrir o caixa); o resto fica bloqueado, como no pdv_desktop. */
-const WITHOUT_CASH = new Set<unknown>(["customers", "cash", "openCash", "more", "hardware", "fiscal", "kitchen", "sync", "report", "help", "exit"]);
+const WITHOUT_CASH = new Set<unknown>(["customers", "cash", "openCash", "more", "hardware", "fiscal", "kitchen", "sync", "report", "help", "exit", "update"]);
 
 /** Caixa fechado: cobre a área de trabalho e pede para abrir o caixa. Enter ou F6 abre; F8 vai às configurações. */
 function CashLock({ onOpen, onMore }: { onOpen: () => void; onMore: () => void }) {
@@ -139,7 +140,7 @@ function OpeningLock({ opening, hasPassword, onDone, onMore, onSync }: { opening
     </div>
   );
 }
-const IN_MORE = new Set<unknown>(["hardware", "kitchen", "fiscal", "sync", "report", "more"]);
+const IN_MORE = new Set<unknown>(["hardware", "kitchen", "fiscal", "sync", "report", "more", "update"]);
 
 const FEEDBACK_TONE = { info: "text-muted", success: "text-success-text", warning: "text-warning-text", danger: "text-danger-text" } as const;
 
@@ -151,7 +152,7 @@ function Clock() {
 
 const MORE = [
   ["hardware", "Equipamentos", "pi pi-desktop", "Balança, impressora, gaveta, leitor e visor", ""], ["fiscal", "Nota fiscal", "pi pi-receipt", "Certificado, CSC, série e notas", ""], ["kitchen", "Cozinha", "pi pi-print", "Cupons de cozinha e impressoras", ""],
-  ["sync", "Envio ao StarChef", "pi pi-cloud-upload", "O que falta enviar e recusas", keyOf("notifications")], ["report", "Relatório", "pi pi-chart-bar", "Vendas deste terminal", ""], ["help", "Ajuda", "pi pi-question-circle", "Todos os atalhos", keyOf("help")],
+  ["sync", "Envio ao StarChef", "pi pi-cloud-upload", "O que falta enviar e recusas", keyOf("notifications")], ["report", "Relatório", "pi pi-chart-bar", "Vendas deste terminal", ""], ["update", "Atualização", "pi pi-sync", "Versão do app e buscar atualização", ""], ["help", "Ajuda", "pi pi-question-circle", "Todos os atalhos", keyOf("help")],
 ] as const;
 
 function MoreDialog({ open, onClose, onPick }: { open: boolean; onClose: () => void; onPick: (id: (typeof MORE)[number][0]) => void }) {
@@ -606,6 +607,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
             if (/senha do restaurante/.test(error)) pdv.apply((s) => { const { approval: _, ...rest } = s; return rest; });
           }); } }} />}
         <MoreDialog open={dlg === "more"} onClose={close} onPick={setDlg} />
+        <UpdateDialog open={dlg === "update"} onClose={close} />
         {!isPage && !behindPay && !editing && view === "sale" && <SummaryPanel sale={sale} totals={t} parked={pdv.parked.length}
           onCustomer={() => setDlg("service")} onDocument={() => setDlg("document")} onCancel={cancelSale}
           onDiscount={discount} onQty={() => needItem("qty")} onSurcharge={() => needItem("surcharge")} onRecover={() => setDlg("recover")} onPark={() => pdv.park()} onPay={pay} />}
@@ -648,6 +650,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
         message="Desconto precisa da senha do restaurante. Ela vale para os descontos desta venda."
         onClose={() => setDlg((d) => (d === "approveDiscount" ? ret.current : d))}
         onApproved={(grant) => { pdv.apply((s) => ({ ...s, approval: grant })); setDlg("discount"); return null; }} />
+      <DanfeQuestionDialog blocked={dlg !== null} say={pdv.say} />
       <ConfirmDialog open={dlg === "exit"} title="Sair" message="Encerrar a sessão? A venda em andamento fica salva neste computador." confirmLabel="Sair" onConfirm={() => void window.starchef.session.logout()} onClose={close} />
       <PromptDialog open={dlg === "qty"} title={`Quantidade — item ${target?.seq ?? ""}`} label={target?.unit === "KG" ? "Peso (kg)" : "Quantidade"}
         initial={target ? String(target.qtyMilli / 1000).replace(".", ",") : ""} inputMode="decimal" onClose={close}

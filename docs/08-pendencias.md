@@ -11,7 +11,7 @@ O que falta para dar o planejamento por encerrado e **depende do dono do projeto
 | 5 | Regras fiscais a confirmar com o contador | Nota certa na produção | Alta |
 | 6 | Taxa de entrega | Valor cobrado | Média |
 | 7 | Equipamentos reais | Uso em loja | Alta |
-| 8 | Atualização automática | Levar correções às lojas | Média |
+| 8 | ~~Atualização automática~~ | — | Ligada em 27/11/2026 (pelo GitHub) |
 | 9 | Assinatura digital do instalador | Aviso do Windows | Média |
 | 10 | TEF e PIX integrado | Cartão sem digitar | Baixa |
 | 11 | Balança Rápida | Item do plano fora desta versão | Baixa |
@@ -69,7 +69,7 @@ Nenhuma balança, impressora, leitor serial ou segundo monitor foi usado. Inform
 ## 8. Atualização automática
 Pronta e desligada. Onde publicar os arquivos (endereço https)? A chave de assinatura deve ser criada e guardada por você (`05-atualizacao.md`). Falta testar uma troca real de versão.
 
-**Resposta:**
+**Resposta:** como no StarChef (27/11/2026). Ligada pelas releases do GitHub: busca ao abrir, tela com porcentagem e opção de pular, e botão em F8 › Atualização. Assinatura opcional. Falta você testar uma troca real: instale a v0.1.0, publique a v0.2.0 e abra o app.
 
 ## 9. Assinatura digital
 Exige comprar um certificado de código. Sem ele o Windows mostra "editor desconhecido" e o antivírus pode acusar.

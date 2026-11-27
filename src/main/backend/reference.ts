@@ -26,6 +26,8 @@ export async function fetchReference(api: ApiClient, restaurantId: string, userI
     establishment: { tradeName: text(store.trade_name), legalName: text(store.legal_name), cnpj: text(store.cnpj), ie: text(store.state_registration), phone: text(store.phone),
       address: text(store.address), city: text(store.city), state: text(store.state), zip: text(store.zip_code) },
     feeBp: Math.min(10_000, decimalToCents(store.default_service_fee_percent) ?? 0),
+    // Mesmos padrões do StarChef: recibo automático ligado, pergunta do DANFE desligada.
+    printing: { autoReceipt: store.auto_print_receipt !== false, askDanfe: store.ask_print_danfe === true },
     // O backend só abre caixa em que o operador está vinculado.
     stations: stations!.filter((s) => here(s) && Array.isArray(s.operators) && s.operators.map(String).includes(userId)).map((s) => ({ id: text(s.id), name: text(s.name) })),
     methods: methods!.filter(here).map((m) => ({ id: text(m.id), name: text(m.name), type: text(m.method_type), reference: m.requires_reference === true })),

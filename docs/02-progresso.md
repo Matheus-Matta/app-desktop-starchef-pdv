@@ -143,6 +143,8 @@ Publicadas no commit 4c34417 (tag v1.1.1): PATH da DLL no Windows e classificaç
 - ✅ **Quem emite a nota** segue o cadastro fiscal do StarChef ("Usar o Comunicador neste terminal"): desligado (o padrão) = a **nuvem** emite, e o desktop pede a emissão (`POST /invoices/emit/`) no envio da venda e mostra o resultado no F8; "Sempre pelo Comunicador" = o terminal emite e a venda vai com `nota_no_terminal` (a nuvem não emite outra); "Somente em contingência" = a nuvem, e o terminal só quando o StarChef não responde. Provedor Manual: só o terminal, como antes. Migração 18 (`sales.cloud_fiscal`).
 - ✅ **CSC do StarChef**: o comunicador guarda só o certificado e a senha; o CSC vem do cadastro fiscal do StarChef (`GET /fiscal/config/{id}/desktop-csc/`, rota nova, local), fica cifrado neste PC e vai em cada pedido ao comunicador. F8 não pede mais CSC. StarChef sem a rota: vale o CSC guardado no comunicador.
 - ✅ **Regime Normal (Lucro Presumido e Lucro Real)** como no StarChef: vale o CST do perfil; ICMS destacado em 00, 10, 20, 51, 70 e 90 (antes 10, 20, 51 e 70 eram bloqueados). Redução de base e ST ficam de fora como lá.
+- ✅ **Impressão pelo cadastro da loja (StarChef):** "Imprimir recibo automaticamente ao concluir a venda" desligado faz o recibo não sair sozinho (o botão continua); "Perguntar antes de imprimir a NFC-e" ligado mostra "Imprimir a NFC-e?" quando a nota fica pronta (Enter imprime, Esc não; contingência em duas vias). Vale junto com as opções da impressora deste terminal e sem rede (cadastro guardado).
+- ✅ **Atualização automática pelo GitHub** (como no PDV do StarChef): ao abrir, busca e baixa com a tela de atualização (porcentagem, fundo do tema, botão Pular); baixou, instala e reabre. F8 › Atualização tem o botão Buscar atualização. Troca o instalador do Windows, os zips portáteis (Windows e Linux) e o .deb. O workflow gera o `latest.json` e confere tag e versão.
 
 ## Auditoria de 25/11/2026
 - Corrigido: CNPJ alfanumérico do consumidor, cabeçalho e tabela em 1024 px, rodapé da pesagem, código na busca, textos desatualizados
@@ -158,7 +160,7 @@ Publicadas no commit 4c34417 (tag v1.1.1): PATH da DLL no Windows e classificaç
 - Herdado do Flutter: no genérico, número sem separador até 100 é lido como kg. Conferir na homologação.
 
 ## Testes
-- `npm test`: 247 unitários e de integração.
+- `npm test`: 256 unitários e de integração.
 - `npm run test:e2e`: 33 passos no Electron real, com perfil temporário.
 - `npm run test:e2e:real`: 15 passos com app, backend v3 e comunicador reais (SEFAZ simulada).
 - `npm run test:envio:real`: 9 passos da fila comercial no backend v3 real.

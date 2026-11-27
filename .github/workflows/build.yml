@@ -1,7 +1,8 @@
 # Gera o StarChef Desktop para Windows e Linux.
 #   - Windows: instalador (.exe) e zip portátil (descompacte e abra "StarChef Desktop.exe")
 #   - Linux:   instalador (.deb) e zip portátil (descompacte e abra "starchef-desktop")
-# Roda ao enviar uma tag v* (cria a release com os arquivos) ou pela aba Actions (só deixa os arquivos no run).
+# Roda ao enviar uma tag v* (cria a release com os arquivos e o latest.json da atualização automática)
+# ou pela aba Actions (só deixa os arquivos no run). A tag precisa ser v + a versão do package.json.
 name: Build
 
 on:
@@ -38,6 +39,13 @@ jobs:
           node-version: 24
           cache: npm
 
+      - name: Conferir a versão da tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          v="v$(node -p "require('./package.json').version")"
+          [ "$v" = "${{ github.ref_name }}" ] || { echo "A tag ${{ github.ref_name }} não bate com o package.json ($v)."; exit 1; }
+
       - name: Instalar dependências
         run: npm ci
 
@@ -60,9 +68,9 @@ jobs:
         with:
           name: starchef-desktop-${{ matrix.platform }}
           path: |
-            dist/*.exe
-            dist/*.zip
-            dist/*.deb
+            dist/StarChef-Desktop-*.exe
+            dist/StarChef-Desktop-*.zip
+            dist/StarChef-Desktop-*.deb
           if-no-files-found: error
 
   release:
@@ -71,14 +79,24 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+
+      # latest.json: o que a atualização automática dos terminais lê (versão, arquivo, SHA-256 e tamanho)
+      - name: Gerar o manifesto da atualização
+        run: node scripts/manifesto.mjs dist "${{ github.ref_name }}" "${{ github.repository }}"
+        env:
+          # opcional: com o segredo, o manifesto sai assinado (ver docs/05-atualizacao.md)
+          UPDATE_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
 
       - name: Publicar na release da tag
         uses: softprops/action-gh-release@v2
         with:
           name: StarChef Desktop ${{ github.ref_name }}
           files: dist/*
+          make_latest: true
           fail_on_unmatched_files: true

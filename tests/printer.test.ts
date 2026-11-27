@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { createServer } from "node:net";
 import { test } from "node:test";
 
+import { type ApiClient, ApiError } from "../src/main/backend/api.ts";
+import { fetchReference, saveReference } from "../src/main/backend/reference.ts";
 import { open } from "../src/main/database/index.ts";
 import { ascii, drawerPulse, qrCode, ticket } from "../src/main/hardware/printers/escpos.ts";
 import { danfe, saleReceipt, wrap } from "../src/main/hardware/printers/receipts.ts";
@@ -11,6 +13,7 @@ import type { Snapshot } from "../src/main/fiscal/ini.ts";
 import { openCash } from "../src/main/services/cash.ts";
 import { completeSale } from "../src/main/services/sales.ts";
 import { parsePrinterSettings, PRINTER_DEFAULTS, type PrinterSettings } from "../src/shared/printer.ts";
+import type { DanfeQuestion } from "../src/shared/ipc.ts";
 import { addItem, addPayment, newSale } from "../src/shared/sale.ts";
 
 const P: PrinterSettings = { ...PRINTER_DEFAULTS, connection: "network", target: "127.0.0.1", drawer: true };
@@ -82,13 +85,14 @@ test("fila do Windows inexistente é recusada sem travar", { skip: process.platf
 });
 
 function rig(over: Partial<PrinterSettings> = {}) {
-  const h = open(":memory:"), jobs: Buffer[] = [], errors: string[] = [], state = { fail: false };
+  const h = open(":memory:"), jobs: Buffer[] = [], errors: string[] = [], asks: DanfeQuestion[] = [], state = { fail: false };
   openCash(h, { openingCents: 0 });
-  const svc = new PrintService({ store: () => ({ name: "Loja", operator: "Ana" }), onError: (m) => errors.push(m), send: async (_p, b) => { if (state.fail) throw new PrinterError("sem papel"); jobs.push(Buffer.from(b)); } });
+  const svc = new PrintService({ store: () => ({ name: "Loja", operator: "Ana" }), onError: (m) => errors.push(m), ask: (q) => asks.push(q), send: async (_p, b) => { if (state.fail) throw new PrinterError("sem papel"); jobs.push(Buffer.from(b)); } });
   svc.configure({ ...P, ...over });
   const doc = (saleId: string, status: string, created = new Date().toISOString()) => h.raw.prepare(`INSERT INTO fiscal_documents (id,sale_id,model,environment,series,number,cnf,snapshot,status,tp_emis,access_key,qrcode,message,issued_at,attempts,created_at,updated_at)
     VALUES (?,?,'65','2',50,?,'1',?,?,'1',?,'https://qr','',?,0,?,?)`).run(`d-${saleId}`, saleId, Math.floor(Math.random() * 1e6), JSON.stringify({ environment: "2", issuer: { cnpj: "1", ie: "", legalName: "L", tradeName: "L", street: "", number: "", district: "", city: "", uf: "" }, lines: [], document: null, payments: [], change: 0, total: 0 }), status, "3".repeat(44), created, created, created);
-  return { h, svc, jobs, errors, state, doc, settle: () => new Promise((r) => setTimeout(r, 20)) };
+  const loja = (printing: { autoReceipt: boolean; askDanfe: boolean }) => saveReference(h, { stations: [], methods: [], printers: [], scales: [], printing });
+  return { h, svc, jobs, errors, asks, state, doc, loja, settle: () => new Promise((r) => setTimeout(r, 20)) };
 }
 
 test("depois da venda: cupom com gaveta no dinheiro; no PIX a gaveta não abre", async () => {
@@ -135,6 +139,55 @@ test("nota antiga não sai sozinha; nota bloqueada não deixa o cliente sem cupo
   await r.settle();
   assert.equal(r.jobs.length, 1);
   assert.ok(r.jobs[0]!.includes("NAO E DOCUMENTO FISCAL"));
+});
+
+test("loja com recibo automático desligado (StarChef): o cupom não sai sozinho, a gaveta abre e o recibo sai pelo botão", async () => {
+  const r = rig();
+  r.loja({ autoReceipt: false, askDanfe: false });
+  completeSale(r.h, sale("a"));
+  r.svc.afterSale(r.h, "a");
+  await r.settle();
+  assert.equal(r.jobs.length, 1);
+  assert.equal(r.jobs[0]!.length, 5, "só o pulso da gaveta");
+  await r.svc.receipt(r.h, "a");
+  assert.ok(r.jobs[1]!.includes("NAO E DOCUMENTO FISCAL"));
+});
+
+test("loja que pergunta antes do DANFE: nada sai sozinho, pergunta uma vez por nota e o sim imprime as vias", async () => {
+  const r = rig();
+  r.loja({ autoReceipt: true, askDanfe: true });
+  completeSale(r.h, sale("a"));
+  r.doc("a", "authorized");
+  completeSale(r.h, sale("c"));
+  r.doc("c", "contingency");
+  r.svc.afterFiscal(r.h);
+  r.svc.afterFiscal(r.h);
+  await r.settle();
+  assert.equal(r.jobs.length, 0);
+  assert.deepEqual(r.asks.map((q) => [q.saleId, q.contingency]), [["a", false], ["c", true]]);
+  await r.svc.asked(r.h, "d-a");
+  assert.equal(r.jobs.length, 1);
+  assert.ok(r.jobs[0]!.includes("https://qr"));
+  await r.svc.asked(r.h, "d-c");
+  assert.equal(r.jobs.length, 3, "contingência: duas vias");
+  await assert.rejects(r.svc.asked(r.h, "nao-existe"), /não está mais disponível/);
+  // terminal com o DANFE automático desligado: nem pergunta
+  const t = rig({ autoDanfe: false });
+  t.loja({ autoReceipt: true, askDanfe: true });
+  completeSale(t.h, sale("a"));
+  t.doc("a", "authorized");
+  t.svc.afterFiscal(t.h);
+  assert.equal(t.asks.length, 0);
+});
+
+test("cadastro da loja: lê as duas opções de impressão; sem acesso ao cadastro valem os padrões do StarChef", async () => {
+  const api = (store: Record<string, unknown> | null) => ({ request: async (_m: string, path: string) => {
+    if (path.startsWith("/restaurants/")) { if (!store) throw new ApiError(403, "sem acesso"); return store; }
+    return { results: [] };
+  } }) as unknown as ApiClient;
+  assert.deepEqual((await fetchReference(api({ auto_print_receipt: false, ask_print_danfe: true }), "r", "u")).printing, { autoReceipt: false, askDanfe: true });
+  assert.deepEqual((await fetchReference(api({}), "r", "u")).printing, { autoReceipt: true, askDanfe: false });
+  assert.deepEqual((await fetchReference(api(null), "r", "u")).printing, { autoReceipt: true, askDanfe: false });
 });
 
 test("impressora com falha avisa, não trava a fila e reimprime depois", async () => {

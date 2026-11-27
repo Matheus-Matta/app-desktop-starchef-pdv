@@ -1,22 +1,43 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { deflateRawSync } from "node:zlib";
 
+import { detectKind, plan } from "../src/main/update/apply.ts";
 import { newer, readManifest, UpdateService } from "../src/main/update/service.ts";
+import { entries, extract } from "../src/main/update/unzip.ts";
+import type { UpdateKind } from "../src/shared/ipc.ts";
 
 const keys = generateKeyPairSync("ed25519");
 const PUB = keys.publicKey.export({ type: "spki", format: "der" }).toString("base64");
-const EXE = Buffer.from("instalador");
-const pack = (over = {}, key = keys.privateKey) => {
-  const payload = JSON.stringify({ version: "0.2.0", url: "https://x/y.exe", sha256: createHash("sha256").update(EXE).digest("hex"), size: EXE.length, ...over });
-  return JSON.stringify({ payload, signature: sign(null, Buffer.from(payload), key).toString("base64") });
-};
-function rig(manifest: string, exe: Buffer = EXE, version = "0.1.0") {
-  const dir = mkdtempSync(join(tmpdir(), "starchef-up-")), b = { hits: [] as string[], manifest };
-  const s = new UpdateService({ feed: "https://f/latest.json", publicKey: PUB, version, dir, fetch: (async (u: string) => { b.hits.push(String(u)); return new Response(String(u).endsWith(".json") ? b.manifest : new Uint8Array(exe)); }) as typeof fetch });
+const EXE = Buffer.from("instalador".repeat(1000));
+const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+const art = (name: string, b = EXE, over = {}) => ({ name, url: `https://x/${name}`, sha256: sha(b), size: b.length, ...over });
+const plain = (over: Record<string, unknown> = {}, files: Record<string, unknown> = { "win-setup": art("StarChef-Desktop-Setup-0.2.0.exe"), "win-zip": art("p-win.zip"), "linux-zip": art("p-linux.zip") }) =>
+  JSON.stringify({ schema: 1, version: "0.2.0", tag: "v0.2.0", files, ...over });
+const signed = (payload = plain(), key = keys.privateKey) => JSON.stringify({ payload, signature: sign(null, Buffer.from(payload), key).toString("base64") });
+
+function rig(manifest: string, o: { exe?: Buffer; version?: string; kind?: UpdateKind | null; publicKey?: string; slow?: boolean } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "starchef-up-")), b = { hits: [] as string[], manifest, changes: [] as (number | null)[] };
+  const exe = o.exe ?? EXE;
+  const s: UpdateService = new UpdateService({ feed: "https://f/latest.json", publicKey: o.publicKey ?? "", version: o.version ?? "0.1.0", dir, kind: o.kind === undefined ? "win-setup" : o.kind,
+    onChange: () => b.changes.push(s.state.progress),
+    fetch: (async (u: string, init?: RequestInit) => {
+      b.hits.push(String(u));
+      if (String(u).endsWith(".json")) return new Response(b.manifest);
+      // em pedaços, para a porcentagem andar; `slow` espera o "pular"
+      const chunks = Array.from({ length: 10 }, (_, i) => exe.subarray(Math.floor((i * exe.length) / 10), Math.floor(((i + 1) * exe.length) / 10)));
+      return new Response(new ReadableStream({ async pull(c) {
+        if (o.slow) await new Promise((r) => setTimeout(r, 30));
+        if (init?.signal?.aborted) return c.error(new DOMException("parado", "AbortError"));
+        const next = chunks.shift();
+        if (next) c.enqueue(new Uint8Array(next)); else c.close();
+      } }));
+    }) as typeof fetch });
   return { s, b, dir, end: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
@@ -24,51 +45,165 @@ test("versões: compara número, não texto; inválida nunca é mais nova", () =
   assert.deepEqual([newer("0.10.0", "0.9.9"), newer("1.0.0", "1.0.0"), newer("0.1.0", "0.2.0"), newer("2", "1.0.0"), newer("9.9.9-x", "1.0.0")], [true, false, false, false, false]);
 });
 
-test("baixa, confere e deixa pronta; não baixa de novo", async () => {
-  const r = rig(pack());
+test("baixa o arquivo do jeito de instalar deste app, com a porcentagem subindo até 100; não baixa de novo", async () => {
+  const r = rig(plain());
+  await r.s.check({ blocking: true });
+  assert.deepEqual([r.s.state.status, r.s.state.version, r.s.state.progress, r.s.state.blocking], ["ready", "0.2.0", 100, true]);
+  const pcts = r.b.changes.filter((p): p is number => typeof p === "number");
+  assert.ok(pcts.length >= 5 && pcts.every((p, i) => i === 0 || p >= pcts[i - 1]!), String(pcts));
+  const got = await r.s.installer();
+  assert.equal(got.kind, "win-setup");
+  assert.ok(got.file.endsWith("StarChef-Desktop-Setup-0.2.0.exe") && existsSync(got.file));
   await r.s.check();
-  assert.deepEqual([r.s.state.status, r.s.state.version], ["ready", "0.2.0"]);
-  assert.ok(existsSync(await r.s.installer()));
-  await r.s.check();
-  assert.equal(r.b.hits.filter((h) => h.endsWith(".exe")).length, 1);
+  assert.equal(r.b.hits.filter((h) => !h.endsWith(".json")).length, 1);
   r.end();
+  const z = rig(plain(), { kind: "linux-zip" });
+  await z.s.check();
+  assert.ok((await z.s.installer()).file.endsWith("p-linux.zip"));
+  z.end();
 });
 
-test("assinatura de outra chave, payload alterado, http e tamanho absurdo são recusados sem baixar", async () => {
-  const other = generateKeyPairSync("ed25519").privateKey;
-  const tampered = JSON.parse(pack()) as { payload: string; signature: string };
-  tampered.payload = tampered.payload.replace("0.2.0", "0.3.0");
-  for (const m of [pack({}, other), JSON.stringify(tampered), pack({ url: "http://x/y.exe" }), pack({ size: 1e12 }), "{}", "lixo"]) {
+test("sem pacote para este computador, manifesto ruim, http e tamanho absurdo: erro sem baixar", async () => {
+  for (const m of [plain({}, { "win-zip": art("a.zip") }), plain({ version: "x" }), plain({}, { "win-setup": art("a.exe", EXE, { url: "http://x/a.exe" }) }), plain({}, { "win-setup": art("a.exe", EXE, { size: 1e12 }) }), plain({}, { "win-setup": art("../a.exe") }), "{}", "lixo"]) {
     const r = rig(m);
     await r.s.check();
     assert.equal(r.s.state.status, "error", m);
+    assert.equal(r.s.state.blocking, false);
     assert.equal(r.b.hits.length, 1);
     r.end();
   }
-  assert.throws(() => readManifest(pack(), generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey.export({ type: "spki", format: "der" }).toString("base64")));
+  const r = rig(plain({}, {}), { kind: "linux-deb" });
+  await r.s.check();
+  assert.match(r.s.state.message, /não tem pacote para este computador/);
+  r.end();
 });
 
-test("arquivo diferente do assinado não fica em disco; alterado depois não é instalado", async () => {
-  for (const exe of [Buffer.from("instalad0r"), Buffer.from("instalador maior"), Buffer.from("x")]) {
-    const r = rig(pack(), exe);
+test("com chave pública: só manifesto assinado por ela; sem chave, o envelope assinado também serve", async () => {
+  const tampered = JSON.parse(signed()) as { payload: string; signature: string };
+  tampered.payload = tampered.payload.replace("0.2.0", "0.3.0");
+  for (const m of [plain(), signed(plain(), generateKeyPairSync("ed25519").privateKey), JSON.stringify(tampered)]) {
+    const r = rig(m, { publicKey: PUB });
+    await r.s.check();
+    assert.equal(r.s.state.status, "error", m.slice(0, 40));
+    r.end();
+  }
+  const ok = rig(signed(), { publicKey: PUB });
+  await ok.s.check();
+  assert.equal(ok.s.state.status, "ready");
+  ok.end();
+  assert.equal(readManifest(signed(), "").version, "0.2.0");
+  // manifesto antigo (só o instalador) continua valendo para o Windows instalado
+  const old = readManifest(JSON.stringify({ version: "0.2.0", url: "https://x/y.exe", sha256: sha(EXE), size: EXE.length }), "");
+  assert.deepEqual([old.files["win-setup"]!.name, Object.keys(old.files)], ["StarChef-Desktop-Setup-0.2.0.exe", ["win-setup"]]);
+});
+
+test("arquivo diferente do anunciado não fica em disco; alterado depois não é instalado", async () => {
+  for (const exe of [Buffer.from("instalad0r".repeat(1000)), Buffer.from("instalador maior".repeat(1000)), Buffer.from("x")]) {
+    const r = rig(plain(), { exe });
     await r.s.check();
     assert.equal(r.s.state.status, "error");
     assert.deepEqual(readdirSync(r.dir), []);
     r.end();
   }
-  const r = rig(pack());
+  const r = rig(plain());
   await r.s.check();
-  writeFileSync(await r.s.installer(), "trocado!!!");
+  writeFileSync((await r.s.installer()).file, "trocado!!!");
   await assert.rejects(r.s.installer(), /alterado/);
   r.end();
 });
 
-test("nunca rebaixa, e desligada não consulta nada", async () => {
-  const r = rig(pack(), EXE, "0.2.0");
+test("pular: para o download no meio, libera a tela e não deixa arquivo pela metade", async () => {
+  const r = rig(plain(), { slow: true });
+  const run = r.s.check({ blocking: true });
+  while (r.s.state.status !== "downloading" || (r.s.state.progress ?? 0) < 10) await new Promise((x) => setTimeout(x, 5));
+  assert.equal(r.s.state.blocking, true);
+  r.s.skip();
+  await run;
+  assert.deepEqual([r.s.state.status, r.s.state.blocking], ["idle", false]);
+  assert.match(r.s.state.message, /pulada/);
+  assert.deepEqual(readdirSync(r.dir).filter((f) => !f.endsWith(".sha256")), []);
+  r.end();
+});
+
+test("nunca rebaixa; desligada (sem endereço ou no modo de desenvolvimento) não consulta nada", async () => {
+  const r = rig(plain(), { version: "0.2.0" });
   await r.s.check();
   assert.equal(r.s.state.status, "current");
   r.end();
-  const off = new UpdateService({ feed: "", publicKey: "", version: "0.1.0", dir: "x", fetch: (() => assert.fail()) as unknown as typeof fetch });
-  await off.check();
-  assert.equal(off.state.status, "off");
+  for (const off of [new UpdateService({ feed: "", publicKey: "", version: "0.1.0", dir: "x", kind: "win-setup", fetch: (() => assert.fail()) as unknown as typeof fetch }),
+    new UpdateService({ feed: "https://f", publicKey: "", version: "0.1.0", dir: "x", kind: null, fetch: (() => assert.fail()) as unknown as typeof fetch })]) {
+    await off.check();
+    assert.equal(off.state.status, "off");
+  }
+});
+
+/** Zip mínimo (deflate e sem compressão), como o do electron-builder: modos Unix no diretório central. */
+function zip(files: { name: string; data?: Buffer; mode?: number; store?: boolean }[]) {
+  const locals: Buffer[] = [], central: Buffer[] = [];
+  let offset = 0;
+  for (const f of files) {
+    const name = Buffer.from(f.name), data = f.data ?? Buffer.alloc(0), body = f.store ? data : deflateRawSync(data), method = f.store ? 0 : 8;
+    const l = Buffer.alloc(30); l.writeUInt32LE(0x04034b50, 0); l.writeUInt16LE(method, 8); l.writeUInt32LE(body.length, 18); l.writeUInt32LE(data.length, 22); l.writeUInt16LE(name.length, 26);
+    const c = Buffer.alloc(46); c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(0x0314, 4); c.writeUInt16LE(method, 10); c.writeUInt32LE(body.length, 20); c.writeUInt32LE(data.length, 24); c.writeUInt16LE(name.length, 28);
+    c.writeUInt32LE(((f.mode ?? (f.name.endsWith("/") ? 0o040755 : 0o100644)) << 16) >>> 0, 38); c.writeUInt32LE(offset, 42);
+    locals.push(l, name, body); central.push(c, name);
+    offset += 30 + name.length + body.length;
+  }
+  const cd = Buffer.concat(central), e = Buffer.alloc(22);
+  e.writeUInt32LE(0x06054b50, 0); e.writeUInt16LE(files.length, 8); e.writeUInt16LE(files.length, 10); e.writeUInt32LE(cd.length, 12); e.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cd, e]);
+}
+
+test("zip portátil: extrai pastas, arquivos e o modo de executável; caminho perigoso ou atalho recusa o zip inteiro", () => {
+  const dest = mkdtempSync(join(tmpdir(), "starchef-zip-"));
+  const big = Buffer.from("electron".repeat(5000));
+  const n = extract(zip([{ name: "resources/" }, { name: "resources/app.asar", data: big }, { name: "starchef-desktop", data: Buffer.from("bin"), mode: 0o100755, store: true }]), join(dest, "novo"));
+  assert.equal(n, 2);
+  assert.deepEqual(readFileSync(join(dest, "novo", "resources", "app.asar")), big);
+  if (process.platform !== "win32") assert.equal(statSync(join(dest, "novo", "starchef-desktop")).mode & 0o777, 0o755);
+  for (const bad of [[{ name: "../fora.txt", data: Buffer.from("x") }], [{ name: "/abs.txt" }], [{ name: "C:/x.txt" }], [{ name: "link", mode: 0o120777, data: Buffer.from("/etc/passwd") }]]) assert.throws(() => entries(zip(bad)));
+  assert.throws(() => entries(Buffer.from("não é zip")), /não é um zip/);
+  assert.equal(existsSync(join(dest, "fora.txt")), false);
+  rmSync(dest, { recursive: true, force: true });
+});
+
+test("jeito de instalar: desinstalador ao lado do .exe = instalado; /opt = .deb; o resto é portátil", () => {
+  const has = (set: string[]) => (p: string) => set.includes(p);
+  assert.equal(detectKind("win32", "C:\\Apps\\StarChef\\StarChef Desktop.exe", has([join("C:\\Apps\\StarChef", "Uninstall StarChef Desktop.exe")])), "win-setup");
+  assert.equal(detectKind("win32", "D:\\pdv\\StarChef Desktop.exe", has([])), "win-zip");
+  assert.equal(detectKind("linux", "/opt/StarChef Desktop/starchef-desktop", has([])), "linux-deb");
+  assert.equal(detectKind("linux", "/home/caixa/pdv/starchef-desktop", has([])), "linux-zip");
+  assert.equal(detectKind("darwin", "/Applications/x", has([])), null);
+});
+
+test("troca de versão: instalador em silêncio; portátil espera o app fechar, troca as pastas e devolve a antiga se falhar", () => {
+  const win = plan("win-setup", { pid: 1, execPath: "C:\\a\\StarChef Desktop.exe", file: "C:\\u\\setup.exe", scriptDir: "C:\\u" });
+  assert.deepEqual([win.command, win.args, win.script], ["C:\\u\\setup.exe", ["/S", "--force-run"], undefined]);
+  const z = plan("win-zip", { pid: 42, execPath: "D:\\pdv d'Ana\\StarChef Desktop.exe", file: "x.zip", newDir: "D:\\pdv d'Ana.new", scriptDir: "C:\\u" });
+  assert.equal(z.command, "powershell.exe");
+  assert.match(z.script!.text, /Wait-Process -Id 42/);
+  assert.ok(z.script!.text.includes("'D:\\pdv d''Ana'") && z.script!.text.includes("'D:\\pdv d''Ana.new'"), "aspas escapadas");
+  assert.match(z.script!.text, /Move-Item -LiteralPath \$old -Destination \$app/);
+  const l = plan("linux-zip", { pid: 7, execPath: "/home/a/pdv/starchef-desktop", file: "x.zip", newDir: "/home/a/pdv.new", scriptDir: "/tmp/u" });
+  assert.deepEqual([l.command, l.args], ["/bin/sh", [join("/tmp/u", "trocar-versao.sh")]]);
+  assert.match(l.script!.text, /kill -0 7[\s\S]*mv "\$app" "\$old"[\s\S]*mv "\$old" "\$app"/);
+  const d = plan("linux-deb", { pid: 7, execPath: "/opt/StarChef Desktop/starchef-desktop", file: "/u/a'b.deb", scriptDir: "/u" });
+  assert.match(d.script!.text, /pkexec dpkg -i '\/u\/a'\\''b\.deb'/);
+});
+
+test("roteiro de troca do Windows funciona de verdade: troca as pastas e reabre", { skip: process.platform !== "win32" }, () => {
+  const base = mkdtempSync(join(tmpdir(), "starchef-troca-")), app = join(base, "pdv d'Ana"), novo = `${app}.new`, mark = join(base, "abriu.txt");
+  mkdirSync(app); mkdirSync(novo);
+  writeFileSync(join(app, "versao.txt"), "velha");
+  writeFileSync(join(novo, "versao.txt"), "nova");
+  // "executável" de mentira: um .cmd que marca que foi aberto
+  writeFileSync(join(novo, "abrir.cmd"), `@echo aberto> "${mark}"\r\n`);
+  const p = plan("win-zip", { pid: 999_999, execPath: join(app, "abrir.cmd"), file: "x.zip", newDir: novo, scriptDir: base });
+  writeFileSync(p.script!.file, p.script!.text.replace("Start-Sleep -Seconds 8", "Start-Sleep -Seconds 0"));
+  execFileSync(p.command, p.args.filter((a) => a !== "-WindowStyle" && a !== "Hidden"), { stdio: "ignore", timeout: 60_000 });
+  for (let i = 0; i < 50 && !existsSync(mark); i++) execFileSync("powershell.exe", ["-NoProfile", "-Command", "Start-Sleep -Milliseconds 100"]);
+  assert.equal(readFileSync(join(app, "versao.txt"), "utf8"), "nova");
+  assert.equal(existsSync(novo), false);
+  assert.ok(existsSync(mark), "reabriu");
+  rmSync(base, { recursive: true, force: true });
 });

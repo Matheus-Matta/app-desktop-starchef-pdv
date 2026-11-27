@@ -46,7 +46,7 @@ export function startHardware(handle: Register, store: () => Handle, who: () => 
   let savedScale: ScaleSettings | null = null, scale: ScaleSettings | null = null;
   let barcode: BarcodeSettings = { clipboard: false, labels: [] };
   let savedPrinter: PrinterSettings | null = null, printer: PrinterSettings | null = null;
-  const print = new PrintService({ send: sendToPrinter, store: who, onError: (m) => send("printer:error", m) });
+  const print = new PrintService({ send: sendToPrinter, store: who, onError: (m) => send("printer:error", m), ask: (q) => send("printer:ask-note", q) });
 
   // Balança fake por socket local, só para o E2E: exige app não empacotado E variável de ambiente.
   const e2e = !app.isPackaged ? process.env.STARCHEF_E2E_SCALE_PORT : undefined;
@@ -122,6 +122,7 @@ export function startHardware(handle: Register, store: () => Handle, who: () => 
   }));
   handle("printer:receipt", (saleId: unknown) => resultAsync(async () => { await print.receipt(store(), String(saleId ?? "")); return null; }));
   handle("printer:note", (saleId: unknown) => resultAsync(async () => { await print.note(store(), String(saleId ?? "")); return null; }));
+  handle("printer:asked-note", (docId: unknown) => resultAsync(async () => { await print.asked(store(), String(docId ?? "")); return null; }));
   handle("printer:reprint", (saleId?: string) => resultAsync(async () => { await print.reprint(store(), typeof saleId === "string" ? saleId : undefined); return null; }));
   handle("barcode:read-clipboard", () => resultAsync(async () => {
     store();

@@ -22,7 +22,11 @@ export type Reference = {
   scales: { id: string; name: string; port: string; protocol: string; baudRate: number }[];
   /** Dados da loja para o cabeçalho dos comprovantes (como no StarChef). */
   establishment?: Establishment;
+  /** Impressão do cadastro da loja no StarChef (`auto_print_receipt`, `ask_print_danfe`). Ausente: recibo automático, sem pergunta. */
+  printing?: { autoReceipt: boolean; askDanfe: boolean };
 };
+/** NFC-e pronta esperando o "Imprimir a NFC-e?" da loja. */
+export type DanfeQuestion = { docId: string; saleId: string; number: number; contingency: boolean };
 export type Establishment = { tradeName: string; legalName: string; cnpj: string; ie: string; phone: string; address: string; city: string; state: string; zip: string };
 export type SyncItem = {
   id: string; type: string; status: "pending" | "sending" | "sent" | "failed" | "blocked"; attempts: number; reason: string | null; createdAt: string; lastAttemptAt: string | null;
@@ -96,7 +100,21 @@ export type OrderDetail = OrderSummary & { subtotalCents: number; discountCents:
 export type OrderList = { items: OrderSummary[]; savedAt: string | null };
 export type VoidCandidate = { series: number; number: number; kind: "gap" | "note"; saleNumber: number | null; message: string };
 export type FiscalVoid = { series: number; first: number; last: number; status: "sending" | "done" | "rejected"; protocol: string; message: string; at: string };
-export type UpdateState = { status: "off" | "current" | "downloading" | "ready" | "error"; version: string | null; message: string };
+/** Como este app foi instalado, e qual arquivo da release o atualiza. */
+export type UpdateKind = "win-setup" | "win-zip" | "linux-zip" | "linux-deb";
+export type UpdateState = {
+  status: "off" | "idle" | "checking" | "current" | "downloading" | "ready" | "installing" | "error";
+  /** Versão nova (encontrada, baixando ou pronta). */
+  version: string | null;
+  message: string;
+  /** Versão em uso. */
+  installed: string;
+  kind: UpdateKind | null;
+  /** 0 a 100 enquanto baixa; null sem tamanho conhecido. */
+  progress: number | null;
+  /** Tela de atualização por cima de tudo (a da abertura do app, e a da instalação). */
+  blocking: boolean;
+};
 export type TefInfo = { provider: string | null; methods: string[]; pending: number };
 export type TefPayment = { tefId: string; reference: string };
 export type SaleSummary = { id: string; number: number; totalCents: number; at: string; cancelled: boolean; cashOpen: boolean; sent: boolean; note: FiscalStatus | null };
@@ -212,8 +230,12 @@ export interface StarchefBridge {
   };
   update: {
     state(): Promise<UpdateState>;
+    /** Botão "Buscar atualização": consulta, baixa (com porcentagem) e instala ao terminar, se nada estiver em andamento. */
+    check(): Promise<Result<null>>;
     /** Só com nada em andamento. O app fecha e volta na versão nova. */
     install(): Promise<Result<null>>;
+    /** "Pular atualização": para o download e libera o sistema até a próxima abertura. */
+    skip(): Promise<Result<null>>;
     onChange(fn: () => void): () => void;
   };
   reports: { get(input: { from: string; to: string }): Promise<Result<Report>> };
@@ -258,6 +280,9 @@ export interface StarchefBridge {
     receipt(saleId: string): Promise<Result<null>>;
     /** DANFE NFC-e da venda (só com nota autorizada ou em contingência). */
     note(saleId: string): Promise<Result<null>>;
+    /** Resposta "sim" ao "Imprimir a NFC-e?": imprime as vias da nota (duas em contingência). */
+    askedNote(docId: string): Promise<Result<null>>;
+    onAskNote(fn: (q: DanfeQuestion) => void): () => void;
     onError(fn: (message: string) => void): () => void;
   };
   scale: {

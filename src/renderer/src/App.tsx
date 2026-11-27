@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { SessionInfo, Theme } from "../../shared/ipc.ts";
 import LoginPage from "./pages/LoginPage.tsx";
 import PdvPage from "./pdv/PdvPage";
+import { UpdateScreen } from "./UpdateScreen.tsx";
 import { useCopyGuard } from "./ui";
 
 export default function App() {
@@ -24,8 +25,9 @@ export default function App() {
     void window.starchef.config.set({ theme: next }).catch(() => undefined);
   }, [theme]);
 
-  if (session === undefined) return null;
-  if (session === null) return <LoginPage theme={theme} onToggleTheme={toggle} />;
   // Trocar de operador ou de loja remonta o PDV: nada do anterior fica na tela.
-  return <PdvPage key={`${session.restaurantId}:${session.userId}`} session={session} theme={theme} onToggleTheme={toggle} />;
+  const page = session === undefined ? null : session === null ? <LoginPage theme={theme} onToggleTheme={toggle} />
+    : <PdvPage key={`${session.restaurantId}:${session.userId}`} session={session} theme={theme} onToggleTheme={toggle} />;
+  // A tela de atualização fica por cima de qualquer uma (até da entrada).
+  return <>{page}<UpdateScreen /></>;
 }

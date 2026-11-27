@@ -1,21 +1,31 @@
-/** Liga a atualização ao app. Desligada enquanto FEED e CHAVE estiverem vazios (ver docs/05-atualizacao.md). */
+/**
+ * Liga a atualização ao app (ver docs/05-atualizacao.md).
+ * Ao abrir: busca sozinho; havendo versão nova, a tela de atualização cobre o sistema com a porcentagem, e o operador
+ * pode pular. Baixou: instala e reabre. F8 › Atualização tem o botão "Buscar atualização".
+ */
 import { spawn } from "node:child_process";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 import { app, type BrowserWindow } from "electron";
 
 import type { SessionService } from "../backend/session.ts";
 import { type Register, resultAsync } from "../ipc.ts";
 import { DomainError } from "../services/common.ts";
+import { detectKind, plan } from "./apply.ts";
 import { UpdateGuard } from "./guard.ts";
 import { UpdateService } from "./service.ts";
+import { extract } from "./unzip.ts";
 
-/** Endereço https do manifesto e chave pública Ed25519 (SPKI em base64). */
-const FEED = "", PUBLIC_KEY = "";
+/** Manifesto da última release do repositório do desktop (gerado pelo workflow Build). */
+const FEED = "https://github.com/Matheus-Matta/app-desktop-starchef-pdv/releases/latest/download/latest.json";
+/** Chave pública Ed25519 (SPKI em base64). Vazia: vale o https do GitHub e o SHA-256 de cada arquivo. */
+const PUBLIC_KEY = "";
 
 export function startUpdate(handle: Register, session: SessionService, window: () => BrowserWindow | null) {
   const dir = join(app.getPath("userData"), "updates"), guard = new UpdateGuard(dir);
-  const service = new UpdateService({ blocked: () => guard.blocked(), feed: app.isPackaged ? FEED : "", publicKey: PUBLIC_KEY, version: app.getVersion(), dir,
+  const kind = app.isPackaged ? detectKind(process.platform, process.execPath, existsSync) : null;
+  const service = new UpdateService({ blocked: () => guard.blocked(), feed: FEED, publicKey: PUBLIC_KEY, version: app.getVersion(), dir, kind,
     onChange: () => { const w = window(); if (w && !w.isDestroyed()) w.webContents.send("update:change"); } });
   const busy = (): string | null => {
     if (!session.info()) return null;
@@ -26,18 +36,61 @@ export function startUpdate(handle: Register, session: SessionService, window: (
     if (has("SELECT 1 FROM kitchen_jobs WHERE status='printing'")) return "Um cupom está sendo impresso. Aguarde.";
     return null;
   };
-  handle("update:state", () => service.state);
-  handle("update:install", () => resultAsync(async () => {
+
+  /** Troca a versão: prepara o que precisa, entrega a um processo à parte e fecha o app. */
+  const install = async () => {
     const why = busy();
     if (why) throw new DomainError(why);
-    const file = await service.installer().catch((e: unknown) => { throw new DomainError(e instanceof Error ? e.message : "Falha na atualização."); });
-    guard.begin(app.getVersion(), service.state.version ?? "", await service.current());
-    spawn(file, ["/S", "--force-run"], { detached: true, stdio: "ignore" }).unref();
-    app.quit();
+    const ready = await service.installer().catch((e: unknown) => { throw new DomainError(e instanceof Error ? e.message : "Falha na atualização."); });
+    service.installing();
+    try {
+      let newDir: string | undefined;
+      if (ready.kind === "win-zip" || ready.kind === "linux-zip") {
+        newDir = `${dirname(process.execPath)}.new`;
+        // sem isso o Electron trataria o app.asar do pacote como pasta
+        process.noAsar = true;
+        try {
+          rmSync(newDir, { recursive: true, force: true });
+          extract(readFileSync(ready.file), newDir);
+        } catch (e) {
+          rmSync(newDir, { recursive: true, force: true });
+          throw new DomainError(/EACCES|EPERM/.test(String(e)) ? `Sem permissão para atualizar a pasta ${dirname(newDir)}. Use o instalador ou mova o app para uma pasta sua.` : e instanceof Error ? e.message : "Falha ao preparar a atualização.");
+        } finally {
+          process.noAsar = false;
+        }
+        if (!existsSync(join(newDir, basename(process.execPath)))) throw new DomainError("O pacote da atualização não tem o executável do app.");
+      }
+      const p = plan(ready.kind, { pid: process.pid, execPath: process.execPath, file: ready.file, newDir, scriptDir: dir });
+      if (p.script) { mkdirSync(dir, { recursive: true }); writeFileSync(p.script.file, p.script.text, { mode: 0o700 }); }
+      guard.begin(app.getVersion(), ready.version, await service.current());
+      spawn(p.command, p.args, { detached: true, stdio: "ignore", windowsHide: true }).unref();
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "Falha na atualização.";
+      service.failed(message);
+      throw e instanceof DomainError ? e : new DomainError(message);
+    }
+    setTimeout(() => app.quit(), 600); // a tela mostra "Instalando…" antes de fechar
+  };
+
+  handle("update:state", () => service.state);
+  handle("update:install", () => resultAsync(async () => { await install(); return null; }));
+  handle("update:skip", () => resultAsync(async () => { service.skip(); return null; }));
+  /** Botão: busca, baixa com porcentagem e instala ao terminar (se nada estiver em andamento). */
+  handle("update:check", () => resultAsync(async () => {
+    if (service.state.status === "off") throw new DomainError(kind ? "Atualização desligada." : "A atualização só funciona no app instalado (não no modo de desenvolvimento).");
+    await service.check();
+    const s = service.state;
+    if (s.status === "error") throw new DomainError(s.message);
+    if (s.status === "ready") await install();
     return null;
   }));
-  const check = () => void service.check();
-  setTimeout(check, 30_000).unref();
-  setInterval(check, 6 * 3_600_000).unref();
+
+  // Ao abrir: busca já, com a tela de atualização; baixou sem nada em andamento, instala.
+  void service.check({ blocking: true }).then(async () => {
+    if (service.state.status !== "ready" || !service.state.blocking) return;
+    await install().catch((e: unknown) => service.failed(e instanceof Error ? e.message : "Falha na atualização."));
+  });
+  // Depois, a cada 6 h, só baixa: instala quem clicar.
+  setInterval(() => { if (service.state.status !== "downloading" && service.state.status !== "installing") void service.check(); }, 6 * 3_600_000).unref();
   return guard;
 }

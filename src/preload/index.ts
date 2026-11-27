@@ -95,6 +95,8 @@ const bridge: StarchefBridge = {
   update: {
     state: () => ipcRenderer.invoke("update:state"),
     install: () => ipcRenderer.invoke("update:install"),
+    check: () => ipcRenderer.invoke("update:check"),
+    skip: () => ipcRenderer.invoke("update:skip"),
     onChange: (fn) => on("update:change", fn),
   },
   reports: { get: (input) => ipcRenderer.invoke("reports:get", input) },
@@ -130,6 +132,8 @@ const bridge: StarchefBridge = {
     reprint: (saleId) => ipcRenderer.invoke("printer:reprint", saleId),
     receipt: (saleId) => ipcRenderer.invoke("printer:receipt", saleId),
     note: (saleId) => ipcRenderer.invoke("printer:note", saleId),
+    askedNote: (docId) => ipcRenderer.invoke("printer:asked-note", docId),
+    onAskNote: (fn) => on("printer:ask-note", fn),
     onError: (fn) => on("printer:error", fn),
   },
   scale: {
