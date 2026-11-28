@@ -44,7 +44,7 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
   const [conn, setConn] = useState<{ busy: boolean; message: string | null; ok: boolean }>({ busy: false, message: null, ok: false });
 
   const load = useCallback(async (fill: boolean) => {
-    const r = await window.starchef.fiscal.info().catch(() => null);
+    const r = await window.starchef.fiscal.info(true).catch(() => null);
     if (!r?.ok) return setError(r ? r.error : "Processo principal sem resposta.");
     setInfo(r.data);
     if (!fill) return;

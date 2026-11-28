@@ -9,7 +9,6 @@ import { randomUUID } from "node:crypto";
 import type { SyncItem } from "../../shared/ipc.ts";
 import { type ApiClient, ApiError, OfflineError, SessionExpired } from "../backend/api.ts";
 import { loadReference } from "../backend/reference.ts";
-import { loadKit } from "../fiscal/kit.ts";
 import { Hold, money, Refused, type SalePayload, saleBody } from "./body.ts";
 import { approval } from "../services/cash.ts";
 import { launchBody } from "../services/commands.ts";
@@ -74,8 +73,10 @@ export class CommercialSync {
     // em dinheiro e trava a cobrança dela: vai com quem estiver (quem lançou fica na auditoria daqui).
     const rows = c.h.raw.prepare(`SELECT id, seq, event_type, entity_id, operator_id, payload, attempts FROM sync_outbox
       WHERE event_type IN (${IN}) AND status IN ('pending','failed','sending') AND (operator_id = ? OR event_type LIKE 'command.%') AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY seq LIMIT 200`).all(c.operatorId, new Date(this.now()).toISOString()) as Row[];
+    const done = c.h.raw.prepare("SELECT 1 FROM sync_outbox WHERE id=? AND status='sent'");
     for (const row of rows) {
       if (!c.h.raw.open || this.d.current()?.h !== c.h) return; // saiu ou trocou de loja no meio
+      if (done.get(row.id)) continue; // já foi junto de outro envio (a nota com a venda)
       const mark = (status: string, reason: string | null, waitMs = 0, attempts = row.attempts) => {
         if (!c.h.raw.open) return;
         c.h.raw.prepare("UPDATE sync_outbox SET status=?, failure_reason=?, attempts=?, last_attempt_at=?, next_attempt_at=? WHERE id=?")
@@ -287,38 +288,50 @@ export class CommercialSync {
     if (p.approved && p.totals.discounts > 0 && !password) throw new Refused("O desconto foi liberado com a senha do restaurante, mas ela não está mais neste terminal. Cancele a venda no StarChef ou peça a um gerente para reenviar.");
     // A nota é deste terminal (o documento nasceu com a venda): a nuvem não emite outra.
     const local = !!h.raw.prepare("SELECT 1 FROM fiscal_documents WHERE sale_id=?").get(p.id);
-    const r = (await api.request("POST", "/orders/submit/", { ...saleBody(p, restaurantId, remoteCash, loadReference(h)), ...(local ? { nota_no_terminal: true } : {}), ...(k ? { kitchen: { client_batch_serial: k.b, offline_printed: k.p === 1 } } : {}), ...(password ? { cash_password: password } : {}) }, undefined)) as { order?: Record<string, unknown> };
+    // A nota já pronta vai junto: um envio, uma resposta. Ainda na SEFAZ, vai depois pelo /invoices/register/.
+    const note = local ? this.noteFor(h, p.id) : null;
+    const r = (await api.request("POST", "/orders/submit/", { ...saleBody(p, restaurantId, remoteCash, loadReference(h)), ...(local ? { nota_no_terminal: true } : {}), ...(note ? { nota: note.body } : {}), ...(k ? { kitchen: { client_batch_serial: k.b, offline_printed: k.p === 1 } } : {}), ...(password ? { cash_password: password } : {}) }, undefined)) as { order?: Record<string, unknown>; nota?: { registrada?: unknown } };
     if (password) await this.d.secrets?.drop(p.id).catch(() => undefined);
     const o = r.order;
     if (!o) throw new OfflineError("Resposta inesperada do servidor.");
+    // Registrada junto: o envio da nota que estava na fila não precisa sair. Sem `nota` na resposta (StarChef antigo)
+    // ou recusada lá, ele sai como sempre.
+    if (note && r.nota?.registrada === true) h.raw.prepare("UPDATE sync_outbox SET status='sent', failure_reason=NULL WHERE event_type='fiscal_document.updated' AND entity_id=? AND seq<=? AND status<>'sent'").run(note.docId, note.seq);
     if (p.service?.kind === "delivery" && o.delivery_address !== p.service.addressId) await api.request("PATCH", `/orders/${p.id}/`, { delivery_address: p.service.addressId }, undefined); // o envio não leva o endereço
     h.raw.prepare("UPDATE sales SET remote_number=? WHERE id=?").run(o.sequence == null ? null : String(o.sequence), p.id);
     if (o.payment_status !== "paid" || Number(o.total).toFixed(2) !== money(p.totals.total)) {
       throw new Refused(`Enviada, mas o StarChef registrou R$ ${String(o.total)} (${String(o.payment_status)}). Confira o pedido ${String(o.sequence ?? "")}.`);
     }
-    if (!local) await this.cloudInvoice(h, api, p.id);
+    // Nota da nuvem: a venda paga já emite lá sozinha (e a varredura de pagos sem nota tenta de novo). Nenhuma chamada
+    // a mais por venda: a F8 busca a situação das últimas notas numa consulta só, quando aberta (`cloudNotes`).
+  }
+
+  /** O que vai junto da venda: a nota pronta (XML) ou a recusa. Nada enquanto ela estiver na SEFAZ. */
+  private noteFor(h: Handle, saleId: string): { docId: string; seq: number; body: Record<string, unknown> } | null {
+    if (this.d.simulated?.()) return null; // SEFAZ simulada não é nota
+    const d = h.raw.prepare("SELECT id, status, xml, message, access_key, series, number FROM fiscal_documents WHERE sale_id=?").get(saleId) as
+      { id: string; status: string; xml: string | null; message: string; access_key: string | null; series: number; number: number | null } | undefined;
+    const seq = d && (h.raw.prepare("SELECT max(seq) s FROM sync_outbox WHERE event_type='fiscal_document.updated' AND entity_id=?").get(d.id) as { s: number | null }).s;
+    if (!d || !seq) return null;
+    if ((d.status === "authorized" || d.status === "contingency") && d.xml) return { docId: d.id, seq, body: { xml: d.xml } };
+    if (d.status === "rejected" || d.status === "blocked") return { docId: d.id, seq, body: { recusa: { situacao: d.status, motivo: d.message || "Nota recusada.", chave: d.access_key ?? "", serie: d.series, numero: d.number } } };
+    return null;
   }
 
   /**
-   * Nota da nuvem: "Emitir pelo Comunicador local" desligado neste PDV (o padrão). A venda paga já emite lá sozinha;
-   * o pedido explícito (POST /invoices/emit/) devolve a nota que existe, ou emite se a automática não saiu. Só informa:
-   * falha aqui não segura a venda, e a varredura de pagos sem nota do StarChef tenta de novo.
+   * Situação das últimas notas da nuvem, para a F8: UMA consulta (GET /invoices/), só com a F8 aberta. Antes era um
+   * POST /invoices/emit/ a cada venda. Sem rede ou sem permissão: vale o que já estava guardado.
    */
-  private async cloudInvoice(h: Handle, api: ApiClient, saleId: string) {
-    const kit = loadKit(h);
-    if (!kit || kit.provider === "manual") return; // manual não transmite: só o terminal emitiria
-    let state = "", number = "", message = "";
-    try {
-      const d = (await api.request("POST", "/invoices/emit/", { order: saleId }, `nota-${saleId}`)) as Record<string, unknown>;
-      state = str(d.fiscal_state) || str(d.status) || (d.emitted === false ? "not_emitted" : "");
-      number = d.number == null ? "" : String(d.number);
-      message = str(d.message) || str(d.error_message) || str(d.rejection_reason);
-    } catch (e) {
-      if (!(e instanceof ApiError)) return; // sem rede: a do StarChef continua valendo
-      state = "error";
-      message = e.message;
-    }
-    if (h.raw.open) h.raw.prepare("UPDATE sales SET cloud_fiscal=? WHERE id=?").run(JSON.stringify({ state, number, message: message.slice(0, 300), at: nowIso() }), saleId);
+  static async cloudNotes(h: Handle, api: ApiClient) {
+    const d = (await api.request("GET", "/invoices/?ordering=-created_at&page_size=20&document_model=65").catch(() => null)) as { results?: unknown } | null;
+    const rows = (Array.isArray(d?.results) ? d.results : []) as Record<string, unknown>[];
+    const set = h.raw.prepare("UPDATE sales SET cloud_fiscal=? WHERE id=? AND NOT EXISTS (SELECT 1 FROM fiscal_documents f WHERE f.sale_id=sales.id)");
+    h.raw.transaction(() => {
+      for (const n of rows) {
+        if (!str(n.order)) continue;
+        set.run(JSON.stringify({ state: str(n.fiscal_state) || str(n.status), number: n.number == null ? "" : String(n.number), message: (str(n.error_message) || str(n.rejection_reason)).slice(0, 300), at: nowIso() }), str(n.order));
+      }
+    })();
   }
 
   /** A NFC-e pronta (POST /invoices/register/): o StarChef guarda, nunca emite. Vale o estado de AGORA da nota. */

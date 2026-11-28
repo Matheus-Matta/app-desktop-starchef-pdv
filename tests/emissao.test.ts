@@ -34,7 +34,7 @@ function rig(kit: FiscalKit, terminal: boolean) {
   const api = { request: async (_m: string, path: string, body: Record<string, unknown>) => {
     posts.push({ path, body });
     if (path === "/orders/submit/") return { order: { sequence: 1, total: "10.00", payment_status: "paid" } };
-    if (path === "/invoices/emit/") return { status: "issued", fiscal_state: "issued", number: 321 };
+    if (path.startsWith("/invoices/?")) return { results: [{ order: "v1", number: 321, status: "issued" }] };
     return {};
   } } as unknown as ApiClient;
   const svc = new FiscalService({ allowProduction: false, csc: async () => ({ id: "000001", token: "SEGREDO" }),
@@ -42,18 +42,19 @@ function rig(kit: FiscalKit, terminal: boolean) {
   const c = { h, api, operatorId: "u", restaurantId: "R" };
   const sync = new CommercialSync({ current: () => c, onChange: () => {} });
   const sell = () => completeSale(h, addPayment(addItem(newSale("v1"), { productId: "p", code: "1", description: "Prato", unit: "UN", unitCents: 1000 }, "i"), "cash", 1000, "p"), "u", (s) => svc.onSale(h, s));
-  return { h, svc, sync, sell, posts, calls };
+  return { h, svc, sync, sell, posts, calls, api };
 }
 
-test("nota da nuvem (\"Emitir pelo Comunicador local\" desligado neste PDV): a venda vai sem marca e o desktop pede a emissão; nada no comunicador", async () => {
+test("nota da nuvem (\"Emitir pelo Comunicador local\" desligado neste PDV): UMA chamada por venda, sem marca; a F8 consulta as notas numa só", async () => {
   const r = rig(KIT, false);
   r.sell();
   await r.svc.process(r.h);
   await r.sync.run();
-  assert.deepEqual(r.posts.map((p) => p.path), ["/orders/submit/", "/invoices/emit/"]);
+  assert.deepEqual(r.posts.map((p) => p.path), ["/orders/submit/"], "a nuvem emite sozinha");
   assert.equal("nota_no_terminal" in r.posts[0]!.body, false);
-  assert.deepEqual(r.posts[1]!.body, { order: "v1" });
   assert.deepEqual(r.calls, []);
+  await CommercialSync.cloudNotes(r.h, r.api);
+  assert.match(r.posts[1]!.path, /^\/invoices\/\?/);
   const saved = JSON.parse((r.h.raw.prepare("SELECT cloud_fiscal c FROM sales").get() as { c: string }).c);
   assert.deepEqual([saved.state, saved.number], ["issued", "321"]);
   const info = await r.svc.info(r.h);
@@ -71,6 +72,23 @@ test("\"Emitir pelo Comunicador local\" ligado no PDV (sem nada no cadastro do r
   const submit = r.posts.find((p) => p.path === "/orders/submit/")!;
   assert.equal(submit.body.nota_no_terminal, true);
   assert.equal(r.posts.some((p) => p.path === "/invoices/emit/"), false, "a nuvem não emite outra");
+  // StarChef anterior (não responde `nota`): a nota vai depois, pelo /invoices/register/ de sempre.
+  assert.ok(submit.body.nota && typeof (submit.body.nota as { xml?: unknown }).xml === "string", "a nota pronta foi junto");
+  assert.ok(r.posts.some((p) => p.path === "/invoices/register/"));
+});
+
+test("nota pronta vai junto da venda e o StarChef confirma: UMA chamada, sem o /invoices/register/", async () => {
+  const r = rig({ ...KIT, local: { enabled: false, contingencyOnly: false, url: "" } }, true);
+  const api = r.api as unknown as { request: (m: string, path: string, body: Record<string, unknown>) => Promise<unknown> };
+  const base = api.request;
+  api.request = async (m, path, body) => (path === "/orders/submit/" ? { ...(await base(m, path, body) as object), nota: { registrada: true } } : base(m, path, body));
+  r.sell();
+  await r.svc.process(r.h);
+  await r.sync.run();
+  await r.sync.run();
+  assert.deepEqual(r.posts.map((p) => p.path), ["/orders/submit/"]);
+  const left = r.h.raw.prepare("SELECT count(*) n FROM sync_outbox WHERE event_type='fiscal_document.updated' AND status<>'sent'").get() as { n: number };
+  assert.equal(left.n, 0, "o envio da nota que estava na fila não sai");
 });
 
 test("provedor Manual (a nuvem não transmite): só o terminal emite, como antes; sem terminal ligado, ninguém", async () => {

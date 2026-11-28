@@ -256,7 +256,8 @@ export interface StarchefBridge {
     onMessage(fn: (text: string) => void): () => void;
   };
   fiscal: {
-    info(): Promise<Result<FiscalStatusInfo>>;
+    /** `deep` = a F8 aberta: certificado no comunicador e notas da nuvem (uma consulta cada). */
+    info(deep?: boolean): Promise<Result<FiscalStatusInfo>>;
     /** Abre o seletor de arquivo no processo principal; só o NOME volta para a tela. */
     pickCertificate(): Promise<Result<string | null>>;
     save(setup: FiscalSetup): Promise<Result<null>>;

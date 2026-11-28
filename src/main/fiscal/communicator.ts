@@ -14,7 +14,8 @@ export type Answer = {
 export type Health = { ok: boolean; engine: string; message: string };
 export interface FiscalTransport {
   call(path: string, body: Record<string, unknown>): Promise<Answer>;
-  health(): Promise<Health>;
+  /** `cached`: vale a última conferência (de até 15 s), sem chamada nova. */
+  health(cached?: boolean): Promise<Health>;
 }
 
 export type Connection = { url: string; token: string };
@@ -60,13 +61,23 @@ export class ExternalCommunicator implements FiscalTransport {
     return { status: response.status, data, trusted: !UNTRUSTED.has(response.status) && fiscal && data.erro !== "sigilo", notSent: false };
   }
 
-  /** Aberto, com a ACBrLib carregada e aceitando o token. */
-  async health(): Promise<Health> {
-    const c = this.access();
+  private last: { at: number; key: string; value: Health } | null = null;
+
+  /** Aberto, com a ACBrLib carregada e aceitando o token. `cached`: a última conferência serve (o status da tela). */
+  async health(cached = false): Promise<Health> {
+    const c = this.access(), key = `${c?.url ?? ""}|${c?.token ?? ""}`;
+    if (cached && this.last && this.last.key === key && Date.now() - this.last.at < 15_000) return this.last.value;
+    const value = await this.check(c);
+    this.last = { at: Date.now(), key, value };
+    return value;
+  }
+
+  private async check(c: Connection | null): Promise<Health> {
     const url = c?.url ?? DEFAULT_URL;
     let d: Record<string, unknown>;
     try {
-      const r = await fetch(`${url}/health`, { signal: AbortSignal.timeout(3000) });
+      // Com o token: o comunicador novo confere na mesma chamada (`token`). Uma ida e volta, não duas.
+      const r = await fetch(`${url}/health`, { signal: AbortSignal.timeout(3000), ...(c?.token ? { headers: { Authorization: `Bearer ${c.token}` } } : {}) });
       d = (await r.json().catch(() => ({}))) as Record<string, unknown>;
       if (!r.ok || d.ok === false) return { ok: false, engine: String(d.motor ?? ""), message: String(d.mensagem ?? `O Comunicador Fiscal respondeu ${r.status}.`) };
     } catch {
@@ -75,6 +86,10 @@ export class ExternalCommunicator implements FiscalTransport {
     if (d.modo !== undefined && d.modo !== "local") return { ok: false, engine: "", message: "O comunicador neste endereço não está no modo local (Comunicador Fiscal desktop)." };
     const engine = String(d.motor ?? "");
     if (!c?.token) return { ok: false, engine, message: NO_TOKEN };
+    if (d.token === "ok") return { ok: true, engine, message: "" };
+    if (d.token === "invalido") return { ok: false, engine, message: BAD_TOKEN };
+    if (d.token === "bloqueado") return { ok: false, engine, message: "O Comunicador Fiscal bloqueou este computador por token errado. Espere alguns minutos e confira o token." };
+    // Comunicador anterior à v1.3.0: confere o token numa segunda chamada, como antes.
     const a = await this.call("/v1/config/ler", {});
     if (a.status === 401) return { ok: false, engine, message: BAD_TOKEN };
     if (a.status !== 200) return { ok: false, engine, message: String(a.data.mensagem ?? a.data.detail ?? `O Comunicador Fiscal respondeu ${a.status}.`) };

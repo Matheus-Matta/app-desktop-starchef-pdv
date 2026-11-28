@@ -18,6 +18,7 @@ import { exportXml } from "./export.ts";
 import { folderState, setFolder, syncFolder } from "./folder.ts";
 import { getDoc } from "./documents.ts";
 import { FiscalService } from "./service.ts";
+import { CommercialSync } from "../sync/commercial.ts";
 
 const MAX_PFX = 200_000;
 
@@ -90,10 +91,13 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     pfx = readFileSync(path);
     return basename(path);
   }));
-  handle("fiscal:info", () => resultAsync(async () => {
+  // `deep` = a F8 aberta: lê também o certificado no comunicador e a situação das notas da nuvem (uma consulta cada).
+  // O status do PDV (sem `deep`) não faz chamada nenhuma além da conferência periódica do comunicador.
+  handle("fiscal:info", (deep: unknown) => resultAsync(async () => {
     await loaded;
-    const h = session.handle();
-    return { ...(await service.info(h)), communicator: { url: connection?.url ?? DEFAULT_URL, token: Boolean(connection?.token) }, xmlFolder: folderState(h) };
+    const h = session.handle(), c = deep === true ? session.context() : null;
+    if (c && session.info()?.mode === "online") await CommercialSync.cloudNotes(h, c.api).catch(() => undefined);
+    return { ...(await service.info(h, deep === true)), communicator: { url: connection?.url ?? DEFAULT_URL, token: Boolean(connection?.token) }, xmlFolder: folderState(h) };
   }));
   /** Pasta onde os XMLs são gravados sozinhos (MMAAAA\dia). `clear` para de gravar; o que já está lá fica. */
   handle("fiscal:xml-folder", (input: { clear?: unknown }) => resultAsync(async () => {

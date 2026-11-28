@@ -108,7 +108,7 @@ const bridge: StarchefBridge = {
     onMessage: (fn) => on("tef:message", fn),
   },
   fiscal: {
-    info: () => ipcRenderer.invoke("fiscal:info"),
+    info: (deep) => ipcRenderer.invoke("fiscal:info", deep === true),
     pickCertificate: () => ipcRenderer.invoke("fiscal:pick"),
     save: (setup) => ipcRenderer.invoke("fiscal:save", setup),
     connect: (input) => ipcRenderer.invoke("fiscal:connect", input),

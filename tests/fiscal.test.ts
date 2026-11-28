@@ -134,8 +134,8 @@ test("cadastro incompleto: a venda passa, a nota fica bloqueada SEM gastar núme
   assert.deepEqual([r.doc().status, r.doc().number], ["authorized", 7]);
 });
 
-test("SEFAZ fora: contingência no MESMO número e cNF, chave nova; transmite o XML assinado sem mudar", async () => {
-  const r = rig({ [E]: [DOWN, CONT], [T]: [DOWN, OK] });
+test("SEFAZ fora: contingência no MESMO número e cNF, chave nova; confere a normal UMA vez e transmite o XML assinado sem mudar", async () => {
+  const r = rig({ [E]: [DOWN, CONT], [C]: [ans(200, { situacao: "nao_encontrada" })], [T]: [DOWN, OK] });
   r.sell("v1");
   await r.run();
   const d = r.doc();
@@ -196,7 +196,38 @@ test("resultado desconhecido: com contingência permitida, contingência na hora
     const d = r.doc();
     assert.deepEqual([d.status, d.number, d.previous_key!.slice(34, 35)], ["contingency", 7, "1"]);
     assert.ok(String(r.calls[1]!.body.ini).includes("xJust=Sem comunicacao"));
+    assert.equal(r.calls[0]!.body.timeout, 8, "a normal não prende o caixa: espera máxima na emissão");
+    assert.equal(r.calls[1]!.body.timeout, undefined, "a contingência só assina");
   }
+});
+
+test("a normal sem resposta foi autorizada depois: vale ela, a contingência impressa é descartada e não é transmitida", async () => {
+  const r = rig({ [E]: [LOST, CONT], [C]: [OK] });
+  r.sell("v1");
+  await r.run();
+  const before = r.doc();
+  assert.equal(before.status, "contingency");
+  await r.run(120_000);
+  const d = r.doc();
+  assert.deepEqual([d.status, d.tp_emis, d.access_key, d.previous_key, d.protocol], ["authorized", "1", before.previous_key, null, "135"]);
+  assert.match(d.message, /contingência impressa foi descartada/);
+  assert.equal(r.calls.filter((c) => c.path === T).length, 0, "a contingência nunca foi à SEFAZ");
+  assert.equal(r.calls.find((c) => c.path === C)!.body.chave, before.previous_key);
+});
+
+test("até 4 notas ao mesmo tempo no comunicador; a lenta não segura as outras", async () => {
+  let open = 0, peak = 0;
+  const r = rig({});
+  const slow = (ms: number) => async () => { open++; peak = Math.max(peak, open); await new Promise((res) => setTimeout(res, ms)); open--; return OK; };
+  const order = ["v1", "v2", "v3", "v4", "v5"], delays = [300, 20, 20, 20, 20];
+  for (const id of order) r.sell(id);
+  let i = 0;
+  (r.svc as unknown as { d: { transport: { call: (p: string) => Promise<Answer> } } }).d.transport.call = (p: string) => (p === E ? slow(delays[i++]!)() : Promise.resolve(OK));
+  const started = Date.now();
+  await r.run();
+  assert.equal(peak, 4);
+  assert.ok(Date.now() - started < 600, "em fila levaria a soma dos tempos");
+  assert.equal((r.h.raw.prepare("SELECT count(*) n FROM fiscal_documents WHERE status='authorized'").get() as { n: number }).n, 5);
 });
 
 test("resultado desconhecido sem contingência permitida: consulta antes de reenviar; autorizada na consulta não é reemitida", async () => {

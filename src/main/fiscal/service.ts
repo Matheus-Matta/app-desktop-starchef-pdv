@@ -35,6 +35,13 @@ const FAILURE_REASON = "Falha na autorizacao da NFC-e no momento da venda";
  */
 const SCHEMA_ERROR = /falha na valida|facet '|element '\{/i;
 const str = (v: unknown) => (typeof v === "string" ? v : "");
+/** Notas ao mesmo tempo no comunicador (ele tem 4 vias; o anterior, uma: as outras esperam lá a vez). */
+const PARALLEL = 4;
+/**
+ * Quanto a nota normal espera a SEFAZ (segundos). Ela responde em menos de 1 s; passado isto, a resposta é "incerto" e a
+ * venda segue em contingência na hora (conferida antes de transmitir: se a normal tiver saído, vale ela).
+ */
+const EMIT_TIMEOUT = 8;
 const backoff = (attempts: number) => Math.min(15_000 * 2 ** Math.min(attempts, 6), 10 * 60_000);
 
 export class FiscalService {
@@ -97,11 +104,12 @@ export class FiscalService {
     return { certificate: e?.certificado?.presente === true, holder: str(e?.certificado?.titular), until: str(e?.certificado?.vence_em), expired: e?.certificado?.vencido === true, csc: e?.csc?.configurado === true };
   }
 
-  async info(h: Handle): Promise<FiscalStatusInfo> {
+  /** `deep`: a F8 aberta (lê o certificado no comunicador). Sem ele, vale a última conferência do comunicador. */
+  async info(h: Handle, deep = false): Promise<FiscalStatusInfo> {
     const kit = loadKit(h), t = this.terminal(h);
-    const health = await this.d.transport.health();
+    const health = await this.d.transport.health(!deep);
     const due = (h.raw.prepare("SELECT min(contingency_at) t FROM fiscal_documents WHERE status='contingency'").get() as { t: string | null }).t;
-    const s = kit && health.ok ? await this.stored(kit) : null;
+    const s = deep && kit && health.ok ? await this.stored(kit) : null;
     const next = kit && t.series ? (h.raw.prepare("SELECT next_number n FROM fiscal_sequences WHERE environment=? AND series=?").get(kit.environment, t.series) as { n: number } | undefined)?.n : undefined;
     return {
       ready: kit !== null && t.enabled && health.ok && missing(kit).length === 0, emitter: { ok: health.ok, engine: health.engine, message: health.message },
@@ -160,7 +168,10 @@ export class FiscalService {
 
   // ---------------------------------------------------------------- fila fiscal
 
-  /** Uma nota por vez. Chamadas durante o processamento pedem só mais uma volta. */
+  /**
+   * Até `PARALLEL` notas ao mesmo tempo (o comunicador v1.3.0 tem 4 vias): uma nota lenta na SEFAZ não segura as outras.
+   * Cada nota avisa a tela (e a impressora) assim que termina. Chamadas durante o processamento pedem só mais uma volta.
+   */
   process(h: Handle): Promise<void> {
     if (this.running) {
       this.again = true;
@@ -169,10 +180,15 @@ export class FiscalService {
     this.running = (async () => {
       do {
         this.again = false;
-        for (const doc of D.due(h, this.now().toISOString())) {
-          if (!h.raw.open) return;
-          await this.step(h, doc);
-        }
+        const docs = D.due(h, this.now().toISOString());
+        let next = 0;
+        const worker = async () => {
+          while (next < docs.length && h.raw.open) {
+            await this.step(h, docs[next++]!);
+            if (h.raw.open) this.d.onChange?.(); // o DANFE desta sai já, sem esperar as outras
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(PARALLEL, docs.length) }, worker));
       } while (this.again && h.raw.open);
     })().finally(() => {
       this.running = null;
@@ -225,7 +241,8 @@ export class FiscalService {
     }
     // Em disco ANTES de sair: se cair agora, a chave existe para consultar.
     D.update(h, doc.id, { status: "sending", tp_emis: tpEmis, access_key: key, issued_at: at.toISOString() });
-    const a = await this.d.transport.call("/v1/nfe/emitir", { ...(await this.context(s)), referencia: doc.id, ini, tp_emis: tpEmis });
+    // A normal não prende o caixa: passado o tempo, "incerto" → contingência na hora (comunicador v1.3.0; o anterior ignora).
+    const a = await this.d.transport.call("/v1/nfe/emitir", { ...(await this.context(s)), referencia: doc.id, ini, tp_emis: tpEmis, ...(tpEmis === "1" ? { timeout: EMIT_TIMEOUT } : {}) });
     if (!h.raw.open) return; // saiu da loja no meio: fica "sending" e será consultada na volta
     const sent = { ...doc, access_key: key };
     if (a.trusted && str(a.data.situacao)) return this.settle(h, sent, a, tpEmis);
@@ -283,6 +300,20 @@ export class FiscalService {
   /** Transmite a contingência com o XML EXATAMENTE como foi assinado e impresso. */
   private async transmit(h: Handle, doc: D.DocRow) {
     const s = JSON.parse(doc.snapshot) as Snapshot;
+    // A normal ficou sem resposta (ou foi recusada) e a contingência saiu no lugar: a normal pode ter sido autorizada
+    // depois. Confere uma vez antes de transmitir — autorizada, vale ela e a contingência impressa é descartada.
+    if (doc.previous_key) {
+      const c = await this.d.transport.call("/v1/nfe/consultar", { ...(await this.context(s)), chave: doc.previous_key });
+      if (!h.raw.open) return;
+      const situation = c.trusted ? str(c.data.situacao) : "";
+      if (situation === "autorizada") {
+        await this.settle(h, { ...doc, access_key: doc.previous_key, previous_key: null }, c, "1");
+        return D.update(h, doc.id, { previous_key: null, contingency_at: null, ...(str(c.data.qrcode) ? {} : { qrcode: null }), message: "A nota normal foi autorizada (a resposta chegou depois): vale ela; a contingência impressa foi descartada." }, true);
+      }
+      if (situation !== "nao_encontrada" && situation !== "rejeitada" && situation !== "denegada") return this.later(h, doc, "Em contingência: conferindo a nota normal antes de transmitir.", { status: "contingency" });
+      D.update(h, doc.id, { previous_key: null }); // a normal não existe: só a contingência vale
+      doc = { ...doc, previous_key: null };
+    }
     const a = await this.d.transport.call("/v1/nfe/transmitir", { ...(await this.context(s)), xml: doc.xml });
     if (!h.raw.open) return;
     if (a.trusted && str(a.data.situacao) && a.data.situacao !== "processando") {
