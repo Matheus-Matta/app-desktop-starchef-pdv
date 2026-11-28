@@ -43,8 +43,7 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     csc: async () => {
       const r = session.info()?.restaurantId, v = r ? await sealed.get(`fiscal.csc:${r}`) : null;
       return v ? (JSON.parse(v) as { id: string; token: string }) : null;
-    },
-    reachable: () => session.info()?.mode === "online" });
+    } });
 
   const kick = () => {
     if (!session.info()) return;

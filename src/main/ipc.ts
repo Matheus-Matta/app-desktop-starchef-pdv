@@ -9,7 +9,7 @@ import { findProduct, getProduct, listProducts, searchProducts } from "./backend
 import { PrinterError } from "./hardware/printers/transport.ts";
 import { ScaleError } from "./hardware/scales/manager.ts";
 import { cancelSale, type NoteCanceller, recentSales, saleDetail } from "./services/cancel.ts";
-import type { CancelInput } from "../shared/ipc.ts";
+import { busyMessage, type CancelInput } from "../shared/ipc.ts";
 import * as commands from "./services/commands.ts";
 import { checkCoupon, suggestCoupons } from "./services/coupons.ts";
 import { getOrder, listOrders } from "./services/orders.ts";
@@ -170,16 +170,26 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
     await hooks.cashPaper.print(cash.cashDocument(db(), doc as "opening", typeof id === "string" && id ? id : undefined, station));
     return null;
   }));
-  handle("cash:stations", () => result(() => loadReference(db()).stations));
-  handle("cash:open", (openingCents: number, stationId: string) => thenPush(result(() => {
+  // Logo após entrar, os caixas ainda podem estar chegando do StarChef: espera a sincronização em andamento e, com
+  // rede, busca de novo os caixas — quais são do operador e se algum está aberto em outro terminal.
+  const cashStations = async () => {
+    await session.synced();
+    await session.refreshReference().catch(() => undefined);
+    return loadReference(db()).stations;
+  };
+  handle("cash:stations", () => resultAsync(cashStations));
+  handle("cash:open", (openingCents: number, stationId: string) => resultAsync(async () => {
     session.need("abrir o caixa", "cash.open", "cash.manage");
-    const stations = loadReference(db()).stations;
+    const stations = await cashStations();
     if (stations.length === 0) throw new DomainError("Você não está vinculado a nenhum caixa no StarChef. Peça ao gerente e entre de novo.");
-    if (!stations.some((x) => x.id === stationId)) throw new DomainError("Escolha o caixa.");
+    const chosen = stations.find((x) => x.id === stationId);
+    if (!chosen) throw new DomainError("Escolha o caixa.");
+    // O StarChef recusaria a abertura depois, já com vendas feitas neste turno: bloqueia antes.
+    if (chosen.busy) throw new DomainError(busyMessage(chosen.name, chosen.busy));
     const opened = cash.openCash(db(), { openingCents, stationId, operatorId: who(), operatorName: session.operatorName });
     paper("opening", opened.id);
     return opened;
-  })));
+  }).then(thenPush));
   handle("cash:movement", (kind: "withdrawal" | "supply", amountCents: number, reason: string, approval?: { grant?: unknown; justification?: unknown }) =>
     thenPush(result(() => {
       if (kind === "withdrawal") session.need("fazer sangria", "cash.withdrawal", "cash.manage");

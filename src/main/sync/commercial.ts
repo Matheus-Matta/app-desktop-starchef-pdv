@@ -300,7 +300,7 @@ export class CommercialSync {
   }
 
   /**
-   * Nota da nuvem: "Usar o Comunicador neste terminal" desligado (o padrão do StarChef). A venda paga já emite lá sozinha;
+   * Nota da nuvem: "Emitir pelo Comunicador local" desligado neste PDV (o padrão). A venda paga já emite lá sozinha;
    * o pedido explícito (POST /invoices/emit/) devolve a nota que existe, ou emite se a automática não saiu. Só informa:
    * falha aqui não segura a venda, e a varredura de pagos sem nota do StarChef tenta de novo.
    */

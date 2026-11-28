@@ -1,5 +1,5 @@
 /** Cadastros da loja que o terminal usa sem rede: caixas, formas de pagamento, impressoras e balanças (backend v3). */
-import type { Reference } from "../../shared/ipc.ts";
+import type { Reference, StationBusy } from "../../shared/ipc.ts";
 import type { Handle } from "../database/index.ts";
 import { nowIso } from "../services/common.ts";
 import { type ApiClient, ApiError } from "./api.ts";
@@ -15,7 +15,15 @@ async function list(api: ApiClient, path: string): Promise<Record<string, unknow
   return (Array.isArray(d.results) ? d.results : []) as Record<string, unknown>[];
 }
 
-export async function fetchReference(api: ApiClient, restaurantId: string, userId: string): Promise<Reference> {
+/** O turno aberto no StarChef por outro terminal. O deste terminal (mesma instalação) não bloqueia. */
+function busyOf(s: Record<string, unknown>, installationId: string): StationBusy | null {
+  const c = s.current_session as Record<string, unknown> | null | undefined;
+  if (!c || typeof c !== "object") return null;
+  if (installationId && text(c.opened_terminal_installation_id) === installationId) return null;
+  return { operator: text(c.operator), terminal: text(c.opened_terminal_label), openedAt: text(c.opened_at) };
+}
+
+export async function fetchReference(api: ApiClient, restaurantId: string, userId: string, installationId = ""): Promise<Reference> {
   const here = (r: Record<string, unknown>) => r.restaurant === restaurantId && text(r.id) !== "";
   const [stations, methods, printers, scales] = await Promise.all(["/cash-stations/", `/payments/methods/?restaurant=${restaurantId}`, "/printers/", "/scales/"].map((p) => list(api, p)));
   const store = (await api.request("GET", `/restaurants/${restaurantId}/`).catch((e: unknown) => {
@@ -29,7 +37,7 @@ export async function fetchReference(api: ApiClient, restaurantId: string, userI
     // Mesmos padrões do StarChef: recibo automático ligado, pergunta do DANFE desligada.
     printing: { autoReceipt: store.auto_print_receipt !== false, askDanfe: store.ask_print_danfe === true },
     // O backend só abre caixa em que o operador está vinculado.
-    stations: stations!.filter((s) => here(s) && Array.isArray(s.operators) && s.operators.map(String).includes(userId)).map((s) => ({ id: text(s.id), name: text(s.name) })),
+    stations: stations!.filter((s) => here(s) && Array.isArray(s.operators) && s.operators.map(String).includes(userId)).map((s) => ({ id: text(s.id), name: text(s.name), busy: busyOf(s, installationId) })),
     methods: methods!.filter(here).map((m) => ({ id: text(m.id), name: text(m.name), type: text(m.method_type), reference: m.requires_reference === true })),
     printers: printers!.filter(here).map((p) => ({ id: text(p.id), name: text(p.name), connection: text(p.connection_type), driver: text(p.driver_type), endpoint: text(p.endpoint), sectorId: text(p.sector) || null, autoPrint: p.auto_print === true, host: text(p.host), port: int(p.port, 9100),
       drawerPin: int(p.cash_drawer_pin, 2) === 5 ? 5 : 2, drawerOnMs: int(p.cash_drawer_on_ms, 50), drawerOffMs: int(p.cash_drawer_off_ms, 500), baudRate: int((p.settings as Record<string, unknown> | null)?.baudrate, 9600) })),

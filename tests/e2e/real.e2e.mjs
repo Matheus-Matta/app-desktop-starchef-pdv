@@ -141,7 +141,7 @@ try {
     await save();
     await alert("enha");
     await fill("Senha do certificado", PASS);
-    await app.js("document.querySelector('[aria-label=\"Emitir NFC-e\"]').click()");
+    await app.js("document.querySelector('[aria-label=\"Emitir pelo Comunicador local\"]').click()");
     await save();
     await alert("Falta o CSC");
   });

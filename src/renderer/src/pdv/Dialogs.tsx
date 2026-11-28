@@ -124,25 +124,31 @@ export function ConfirmDialog({ open, title, message, confirmLabel, onConfirm, o
 }
 
 /**
- * "Imprimir a NFC-e?" da loja com "Perguntar antes de imprimir a NFC-e" (StarChef). A nota já foi emitida;
- * só o papel depende da resposta: Enter imprime, Esc não. Espera os outros diálogos fecharem (`blocked`).
+ * "Imprimir a NFC-e?" da loja com "Perguntar antes de imprimir a NFC-e" (StarChef). Perguntado ao concluir a venda,
+ * enquanto a nota é emitida: Enter = o DANFE sai sozinho quando ela ficar pronta; Esc = não sai.
+ * Espera os outros diálogos fecharem (`blocked`).
  */
 export function DanfeQuestionDialog({ blocked, say }: { blocked: boolean; say: (tone: "success" | "danger", message: string) => void }) {
   const [queue, setQueue] = useState<DanfeQuestion[]>([]);
   useEffect(() => window.starchef.printer.onAskNote((q) => setQueue((l) => (l.some((x) => x.docId === q.docId) ? l : [...l, q]))), []);
-  const skip = useCallback(() => setQueue((l) => l.slice(1)), []);
   const q = queue[0];
+  const next = useCallback(() => setQueue((l) => l.slice(1)), []);
+  const skip = () => {
+    if (!q) return;
+    next();
+    void window.starchef.printer.declinedNote(q.docId).catch(() => undefined);
+  };
   const print = () => {
     if (!q) return;
-    skip();
-    void window.starchef.printer.askedNote(q.docId).then((r) => say(r.ok ? "success" : "danger", r.ok ? "NFC-e enviada à impressora." : r.error));
+    next();
+    void window.starchef.printer.askedNote(q.docId).then((r) => say(r.ok ? "success" : "danger", !r.ok ? r.error : r.data ? "NFC-e enviada à impressora." : "A NFC-e sai na impressora assim que ficar pronta."));
   };
   return (
     <Dialog open={!!q && !blocked} title="Imprimir a NFC-e?" onClose={skip} width={380}
       footer={<><Button variant="secondary" onClick={skip}>Não imprimir <Kbd>Esc</Kbd></Button>
         <Button variant="primary" onClick={print}>Imprimir <Kbd>Enter</Kbd></Button></>}>
       <p className="text-[13.5px] text-body">
-        NFC-e nº {q?.number} {q?.contingency ? "emitida em contingência (saem duas vias)" : "autorizada"}. A nota já foi emitida; se não imprimir agora, Ctrl + P reimprime.
+        NFC-e nº {q?.number}: o DANFE sai sozinho assim que a nota ficar pronta. Se não imprimir agora, Ctrl + P reimprime depois.
       </p>
     </Dialog>
   );

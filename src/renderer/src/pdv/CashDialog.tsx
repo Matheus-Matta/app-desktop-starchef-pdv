@@ -5,7 +5,7 @@
  */
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 
-import type { CashClosing, CashDetail, CashDoc, CashSummary } from "../../../shared/ipc.ts";
+import { busyMessage, type CashClosing, type CashDetail, type CashDoc, type CashSummary, type Reference } from "../../../shared/ipc.ts";
 import { brl, parseMoney } from "../../../shared/money.ts";
 import { Button, cx, Dialog, Input, Kbd, Page, Table, Tag } from "../ui";
 import { ApprovalDialog } from "./Dialogs.tsx";
@@ -35,20 +35,31 @@ export function CashOpDialog({ op, saleInProgress, needPassword, isAdmin, onDone
   const [closing, setClosing] = useState<(CashClosing & { sessionId: string }) | null>(null);
   const [step, setStep] = useState<"form" | "divergence" | "done">("form");
   const [busy, setBusy] = useState(false);
-  const [stations, setStations] = useState<{ id: string; name: string }[]>([]);
+  const [stations, setStations] = useState<Reference["stations"]>([]);
   const [station, setStation] = useState("");
+  /** Os caixas chegam do processo principal, que espera a sincronização do login: até lá o Enter não abre. */
+  const [loadingStations, setLoadingStations] = useState(false);
   const [printed, setPrinted] = useState<string | null>(null);
+  const NO_STATION = "Você não está vinculado a nenhum caixa no StarChef. Peça ao gerente e entre de novo.";
   useEffect(() => { if (op) { setValue(""); setReason(""); setWhy(""); setPassword(""); setError(null); setClosing(null); setStep("form"); setPrinted(null); } }, [op]);
   useEffect(() => {
     if (op !== "open") return;
-    void window.starchef.cash.stations().then((r) => {
+    let alive = true;
+    setLoadingStations(true);
+    void window.starchef.cash.stations().catch(() => fail).then((r) => {
+      if (!alive) return;
+      setLoadingStations(false);
       if (!r.ok) return setError(r.error);
       setStations(r.data);
       setStation((old) => (r.data.some((s) => s.id === old) ? old : r.data.length === 1 ? r.data[0]!.id : ""));
-      if (r.data.length === 0) setError("Você não está vinculado a nenhum caixa no StarChef.");
+      if (r.data.length === 0) setError(NO_STATION);
     });
+    return () => { alive = false; };
   }, [op]);
   const movement = op === "supply" || op === "withdrawal";
+  /** Caixa escolhido aberto em outro terminal: a tela bloqueia antes de o StarChef recusar. */
+  const chosen = stations.find((s) => s.id === station);
+  const blocked = op === "open" && !loadingStations && chosen?.busy ? busyMessage(chosen.name, chosen.busy) : null;
 
   /** Senha do restaurante → liberação de uso único (conferida no processo principal, sem rede). */
   const grant = async (): Promise<string | null> => {
@@ -76,7 +87,7 @@ export function CashOpDialog({ op, saleInProgress, needPassword, isAdmin, onDone
 
   const submit = async () => {
     if (step === "done") return onClose();
-    if (busy || !op) return;
+    if (busy || !op || (op === "open" && loadingStations)) return;
     setBusy(true);
     setError(null);
     try {
@@ -85,7 +96,8 @@ export function CashOpDialog({ op, saleInProgress, needPassword, isAdmin, onDone
       if (cents === null) return setError("Informe um valor válido.");
       if (op === "close" && saleInProgress) return setError("Finalize, guarde ou cancele a venda atual antes de fechar o caixa.");
       if (op === "open") {
-        if (!station) return setError("Escolha o caixa.");
+        if (!station) return setError(stations.length === 0 ? NO_STATION : "Escolha o caixa.");
+        if (blocked) return;
         const r = await window.starchef.cash.open(cents, station);
         if (!r.ok) return setError(r.error);
         onDone(`Caixa aberto com ${brl(cents)}.`);
@@ -129,7 +141,7 @@ export function CashOpDialog({ op, saleInProgress, needPassword, isAdmin, onDone
     <Dialog open={op !== null} title={title} onClose={step === "divergence" ? () => setError("Autorize a divergência para concluir o fechamento.") : onClose} width={440}
       footer={<>
         {step !== "done" && step !== "divergence" && <Button variant="secondary" onClick={onClose}>Voltar <Kbd>Esc</Kbd></Button>}
-        <Button variant={op === "close" && step === "form" ? "danger" : "primary"} icon={step === "divergence" ? "pi pi-lock-open" : undefined} loading={busy} onClick={() => void submit()}>{main} <Kbd>Enter</Kbd></Button>
+        <Button variant={op === "close" && step === "form" ? "danger" : "primary"} icon={step === "divergence" ? "pi pi-lock-open" : undefined} loading={busy || (op === "open" && loadingStations)} disabled={!!blocked} onClick={() => void submit()}>{main} <Kbd>Enter</Kbd></Button>
       </>}>
       {step === "done" && closing ? (
         <div className="flex flex-col gap-3" data-closing data-copy>
@@ -155,15 +167,17 @@ export function CashOpDialog({ op, saleInProgress, needPassword, isAdmin, onDone
         </div>
       ) : (
         <div className="flex flex-col gap-3">
-          {op === "open" && stations.length > 1 && (
+          {op === "open" && loadingStations && <p className="flex items-center gap-2 rounded-lg border border-line bg-card px-3 py-2.5 text-[13px] text-muted"><i className="pi pi-spin pi-spinner" />Buscando seus caixas no StarChef…</p>}
+          {op === "open" && !loadingStations && stations.length > 1 && (
             <label className="flex flex-col gap-1"><span className="label">Caixa</span>
               <select className="input" aria-label="Caixa" value={station} onChange={(e) => { setStation(e.target.value); setError(null); }}>
                 <option value="">Escolher…</option>
-                {stations.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                {stations.map((s) => <option key={s.id} value={s.id}>{s.name}{s.busy ? " (aberto em outro terminal)" : ""}</option>)}
               </select>
             </label>
           )}
-          {op === "open" && stations.length === 1 && <p className="flex items-center gap-2 rounded-lg bg-brand-subtle px-3 py-2.5 text-brand-text"><i className="pi pi-wallet" /><strong>{stations[0]!.name}</strong></p>}
+          {op === "open" && !loadingStations && stations.length === 1 && !blocked && <p className="flex items-center gap-2 rounded-lg bg-brand-subtle px-3 py-2.5 text-brand-text"><i className="pi pi-wallet" /><strong>{stations[0]!.name}</strong></p>}
+          {blocked && <p role="alert" className="flex items-start gap-2 rounded-lg bg-warning-subtle px-3 py-2.5 text-[13px] font-semibold text-warning-text"><i className="pi pi-lock mt-0.5" /><span>{blocked}</span></p>}
           <label className="flex flex-col gap-1">
             <span className="label">{op ? LABEL[op] : ""}</span>
             <Input autoFocus aria-label={op ? LABEL[op] : ""} value={value} inputMode="decimal" autoComplete="off" invalid={!!error} placeholder="0,00" className="h-12 text-[18px] font-bold"

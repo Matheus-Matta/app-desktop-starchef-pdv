@@ -153,29 +153,68 @@ test("loja com recibo automático desligado (StarChef): o cupom não sai sozinho
   assert.ok(r.jobs[1]!.includes("NAO E DOCUMENTO FISCAL"));
 });
 
-test("loja que pergunta antes do DANFE: nada sai sozinho, pergunta uma vez por nota e o sim imprime as vias", async () => {
-  const r = rig();
+test("loja que pergunta antes do DANFE: pergunta ao concluir a venda; sim sai quando a nota ficar pronta, não fica sem papel", async () => {
+  const r = rig({ drawer: false });
   r.loja({ autoReceipt: true, askDanfe: true });
   completeSale(r.h, sale("a"));
-  r.doc("a", "authorized");
-  completeSale(r.h, sale("c"));
-  r.doc("c", "contingency");
-  r.svc.afterFiscal(r.h);
+  r.doc("a", "pending");
+  r.svc.afterSale(r.h, "a");
+  assert.deepEqual(r.asks.map((q) => q.saleId), ["a"], "pergunta já, com a nota ainda sendo emitida");
+  assert.equal(await r.svc.asked(r.h, "d-a"), false, "ainda não pronta: fica combinado");
   r.svc.afterFiscal(r.h);
   await r.settle();
   assert.equal(r.jobs.length, 0);
-  assert.deepEqual(r.asks.map((q) => [q.saleId, q.contingency]), [["a", false], ["c", true]]);
-  await r.svc.asked(r.h, "d-a");
-  assert.equal(r.jobs.length, 1);
+  r.h.raw.prepare("UPDATE fiscal_documents SET status='authorized' WHERE id='d-a'").run();
+  r.svc.afterFiscal(r.h);
+  r.svc.afterFiscal(r.h);
+  await r.settle();
+  assert.equal(r.jobs.length, 1, "saiu sozinha, uma vez");
   assert.ok(r.jobs[0]!.includes("https://qr"));
-  await r.svc.asked(r.h, "d-c");
-  assert.equal(r.jobs.length, 3, "contingência: duas vias");
+
+  // Não: a nota fica pronta e nada sai.
+  completeSale(r.h, sale("b"));
+  r.doc("b", "pending");
+  r.svc.afterSale(r.h, "b");
+  r.svc.declined(r.h, "d-b");
+  r.h.raw.prepare("UPDATE fiscal_documents SET status='contingency' WHERE id='d-b'").run();
+  r.svc.afterFiscal(r.h);
+  await r.settle();
+  assert.equal(r.jobs.length, 1);
+
+  // Sem resposta ainda: a nota pronta espera; o sim depois imprime na hora (contingência: duas vias).
+  completeSale(r.h, sale("c"));
+  r.doc("c", "pending");
+  r.svc.afterSale(r.h, "c");
+  r.h.raw.prepare("UPDATE fiscal_documents SET status='contingency' WHERE id='d-c'").run();
+  r.svc.afterFiscal(r.h);
+  await r.settle();
+  assert.equal(r.jobs.length, 1);
+  assert.equal(await r.svc.asked(r.h, "d-c"), true);
+  r.svc.afterFiscal(r.h);
+  await r.settle();
+  assert.equal(r.jobs.length, 3, "contingência: duas vias, uma vez só");
+
+  // Sim e a nota não saiu: avisa.
+  completeSale(r.h, sale("e"));
+  r.doc("e", "pending");
+  await r.svc.asked(r.h, "d-e");
+  r.h.raw.prepare("UPDATE fiscal_documents SET status='rejected', message='462 CSC' WHERE id='d-e'").run();
+  r.svc.afterFiscal(r.h);
+  assert.match(r.errors.at(-1) ?? "", /não saiu: 462 CSC/);
   await assert.rejects(r.svc.asked(r.h, "nao-existe"), /não está mais disponível/);
+
+  // Nota bloqueada já na venda: não pergunta (sai o cupom).
+  completeSale(r.h, sale("f"));
+  r.doc("f", "blocked");
+  r.svc.afterSale(r.h, "f");
+  assert.equal(r.asks.some((q) => q.saleId === "f"), false);
+
   // terminal com o DANFE automático desligado: nem pergunta
   const t = rig({ autoDanfe: false });
   t.loja({ autoReceipt: true, askDanfe: true });
   completeSale(t.h, sale("a"));
-  t.doc("a", "authorized");
+  t.doc("a", "pending");
+  t.svc.afterSale(t.h, "a");
   t.svc.afterFiscal(t.h);
   assert.equal(t.asks.length, 0);
 });

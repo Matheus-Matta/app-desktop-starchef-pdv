@@ -133,6 +133,7 @@ const bridge: StarchefBridge = {
     receipt: (saleId) => ipcRenderer.invoke("printer:receipt", saleId),
     note: (saleId) => ipcRenderer.invoke("printer:note", saleId),
     askedNote: (docId) => ipcRenderer.invoke("printer:asked-note", docId),
+    declinedNote: (docId) => ipcRenderer.invoke("printer:declined-note", docId),
     onAskNote: (fn) => on("printer:ask-note", fn),
     onError: (fn) => on("printer:error", fn),
   },

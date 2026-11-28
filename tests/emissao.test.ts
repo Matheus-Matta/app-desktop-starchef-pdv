@@ -45,8 +45,8 @@ function rig(kit: FiscalKit, terminal: boolean) {
   return { h, svc, sync, sell, posts, calls };
 }
 
-test("nota da nuvem (o padrão do StarChef): a venda vai sem marca e o desktop pede a emissão; nada no comunicador", async () => {
-  const r = rig(KIT, true);
+test("nota da nuvem (\"Emitir pelo Comunicador local\" desligado neste PDV): a venda vai sem marca e o desktop pede a emissão; nada no comunicador", async () => {
+  const r = rig(KIT, false);
   r.sell();
   await r.svc.process(r.h);
   await r.sync.run();
@@ -57,11 +57,11 @@ test("nota da nuvem (o padrão do StarChef): a venda vai sem marca e o desktop p
   const saved = JSON.parse((r.h.raw.prepare("SELECT cloud_fiscal c FROM sales").get() as { c: string }).c);
   assert.deepEqual([saved.state, saved.number], ["issued", "321"]);
   const info = await r.svc.info(r.h);
-  assert.deepEqual([info.emission, info.localMode, info.cloud?.[0]?.number], ["cloud", "cloud", "321"]);
+  assert.deepEqual([info.emission, info.cloud?.[0]?.number], ["cloud", "321"]);
 });
 
-test("\"Sempre pelo Comunicador\": o terminal emite com o CSC do StarChef no pedido e a venda vai com nota_no_terminal", async () => {
-  const r = rig({ ...KIT, local: { enabled: true, contingencyOnly: false, url: "" } }, true);
+test("\"Emitir pelo Comunicador local\" ligado no PDV (sem nada no cadastro do restaurante): o terminal emite com o CSC do StarChef e a venda vai com nota_no_terminal", async () => {
+  const r = rig({ ...KIT, local: { enabled: false, contingencyOnly: false, url: "" } }, true);
   r.sell();
   await r.svc.process(r.h);
   assert.deepEqual(r.calls.map((x) => x.path), ["/v1/nfe/emitir"]);

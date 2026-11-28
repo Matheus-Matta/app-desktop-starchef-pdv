@@ -112,9 +112,13 @@ function matching(text: unknown): { where: string; args: string[] } {
   return { where: words.map(() => "search LIKE ? ESCAPE '\\'").join(" AND ") || "1", args: words.map((w) => `%${w.replace(/[\\%_]/g, "\\$&")}%`) };
 }
 
+/** Código digitado ("1", "99"): o código exato vem primeiro, depois os que começam com ele, depois o resto pelo nome. */
 export function searchProducts(h: Handle, text: string): Product[] {
   const { where, args } = matching(text);
-  return (h.raw.prepare(`SELECT * FROM products WHERE ${where} AND counter = 1 ORDER BY name LIMIT 50`).all(...args) as DbRow[]).map(toProduct);
+  const term = String(text ?? "").trim().slice(0, 64), prefix = `${term.replace(/[\\%_]/g, "\\$&")}%`;
+  return (h.raw.prepare(`SELECT * FROM products WHERE ${where} AND counter = 1
+    ORDER BY CASE WHEN code = ? OR ean = ? THEN 0 WHEN code LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END, length(code), code, name LIMIT 50`)
+    .all(...args, term, term, prefix) as DbRow[]).map(toProduct);
 }
 
 /** Lista de produtos por página, todos os do catálogo, com as categorias. */

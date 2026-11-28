@@ -34,12 +34,15 @@ import { HardwareDialog } from "./HardwareDialog.tsx";
 import { UpdateDialog } from "./UpdateDialog.tsx";
 import { usePdv } from "./usePdv.ts";
 import { WeighDialog } from "./WeighDialog.tsx";
+import logo from "../assets/logo.png";
 
 type Dlg = null | "customers" | "help" | "search" | "document" | "qty" | "discount" | "approveDiscount" | "openCash" | "surcharge" | "pay" | "recover" | "cancelSale" | "cash" | "hardware" | "fiscal" | "sync" | "commands" | "tables" | "cancelItem" | "orders" | "service" | "kitchen" | "report" | "more" | "update" | "exit" | { weight: Product; options?: S.ItemOptions } | { manual: Product; options?: S.ItemOptions } | { options: Product; qtyMilli?: number; itemId?: string; current?: S.ItemOptions | null };
 
 /** Telas que ocupam o centro; as demais são diálogos (o cliente, F5, é diálogo). */
 const PAGES = new Set<unknown>(["pay", "customers", "orders", "commands", "tables", "cash", "kitchen", "fiscal", "sync", "report", "hardware", "more", "update"]);
 const HAS_LETTER = /[a-zà-ú]/i;
+/** Código interno digitado (1, 2, 99…): abre a lista também. Código de barras (8+ dígitos, vindo do leitor) não abre. */
+const SHORT_CODE = /^\d{1,6}$/;
 /** Com o caixa fechado só estas telas abrem (configurar o terminal e abrir o caixa); o resto fica bloqueado, como no pdv_desktop. */
 const WITHOUT_CASH = new Set<unknown>(["customers", "cash", "openCash", "more", "hardware", "fiscal", "kitchen", "sync", "report", "help", "exit", "update"]);
 
@@ -371,10 +374,13 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
     setHits([]);
     read(text);
   };
-  // Nome digitado (tem letra): busca no catálogo local e mostra a lista abaixo do campo. Leitor manda dígitos: não abre.
+  // Nome (tem letra) ou código curto digitado: busca no catálogo local e mostra a lista abaixo do campo. Código de barras do leitor: não abre.
   const term = /^(?:\d+(?:[.,]\d{1,3})?\*)?(.*)$/.exec(code)?.[1]?.trim() ?? "";
+  /** Setas usadas na lista: o Enter de um código passa a escolher o destacado (sem elas, o Enter lê o código exato, como o leitor). */
+  const moved = useRef(false);
   useEffect(() => {
-    if (!HAS_LETTER.test(term) || term.length < 2) { setHits([]); return; }
+    moved.current = false;
+    if (!((HAS_LETTER.test(term) && term.length >= 2) || SHORT_CODE.test(term))) { setHits([]); return; }
     let alive = true;
     const t = setTimeout(() => void window.starchef.catalog.search(term).then((r) => { if (alive) { setHits(r.ok ? r.data.filter((p) => p.unitCents >= 0).slice(0, 8) : []); setHit(0); } }, () => undefined), 120);
     return () => { alive = false; clearTimeout(t); };
@@ -442,7 +448,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
     <div className="flex h-full flex-col bg-ground">
       {/* Cabeçalho compacto */}
       <header className="app-drag flex h-11 shrink-0 items-center gap-2 overflow-hidden xl:gap-3 border-b border-nav-line bg-nav px-3.5 text-[12.5px] text-nav-text">
-        <i className="pi pi-star-fill text-[15px] text-secondary" />
+        <img src={logo} alt="StarChef" className="size-5 shrink-0 rounded-md" draggable={false} />
         <strong className="max-w-[90px] min-w-0 truncate text-nav-strong xl:max-w-[200px]" title={session.restaurantName}>{session.restaurantName}</strong>
         {pdv.cash ? <span className="text-[12px] font-bold whitespace-nowrap text-success-text">{`${pdv.cash.station || "Caixa"} · aberto`}</span> : (
           <button type="button" title="Abrir o caixa (F6)" onClick={() => setDlg("cash")} className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] font-bold whitespace-nowrap text-warning-text hover:bg-warning-subtle"><i className="pi pi-lock" /> Caixa fechado</button>
@@ -492,8 +498,8 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
                 onChange={(e) => setCode(e.target.value)}
                 onBlur={() => setTimeout(() => { if (document.activeElement !== input.current) setHits([]); }, 150)}
                 onKeyDown={(e) => {
-                  if (hits.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); setHit((i) => Math.max(0, Math.min(hits.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))); return; }
-                  if (e.key === "Enter" && e.currentTarget.value.trim()) { e.preventDefault(); if (!(hits.length && HAS_LETTER.test(term) && pickHit())) submitCode(); }
+                  if (hits.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); moved.current = true; setHit((i) => Math.max(0, Math.min(hits.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))); return; }
+                  if (e.key === "Enter" && e.currentTarget.value.trim()) { e.preventDefault(); if (!(hits.length && (HAS_LETTER.test(term) || moved.current) && pickHit())) submitCode(); }
                 }}
                 className="input h-12 pl-10 text-[16px] font-semibold" />
               {hits.length > 0 && (

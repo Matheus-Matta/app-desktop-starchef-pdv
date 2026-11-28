@@ -45,6 +45,7 @@ function rig(script: Record<string, Answer[]>, kit: FiscalKit = KIT) {
   const run = async (ms = 0) => { clock.t += ms; await svc.process(h); };
   return { h, svc, calls, sell, doc, run, clock };
 }
+const NO_CONT: FiscalKit = { ...KIT, offlineContingency: false };
 const E = "/v1/nfe/emitir", C = "/v1/nfe/consultar", T = "/v1/nfe/transmitir";
 
 test("alíquotas e imposto em inteiros, meio para cima", () => {
@@ -160,8 +161,15 @@ test("contingência não permitida no cadastro ou comunicador ocupado: espera, n
   }
 });
 
-test("recusa da SEFAZ nunca vira contingência; refazer usa o mesmo número e cNF", async () => {
-  const r = rig({ [E]: [ans(200, { situacao: "rejeitada", cstat: "778", motivo: "NCM" }), OK] });
+test("recusa da SEFAZ vira contingência no mesmo número (loja permite); sem permissão fica recusada e refazer usa o mesmo número e cNF", async () => {
+  const REJ = ans(200, { situacao: "rejeitada", cstat: "778", motivo: "NCM" });
+  const c = rig({ [E]: [REJ, CONT] });
+  c.sell("v1");
+  await c.run();
+  const d = c.doc();
+  assert.deepEqual([d.status, d.number, d.tp_emis, d.previous_key!.slice(34, 35)], ["contingency", 7, "9", "1"]);
+  assert.ok(String(c.calls[1]!.body.ini).includes("xJust=Falha na autorizacao"));
+  const r = rig({ [E]: [REJ, OK] }, NO_CONT);
   r.sell("v1");
   await r.run();
   const before = r.doc();
@@ -173,9 +181,27 @@ test("recusa da SEFAZ nunca vira contingência; refazer usa o mesmo número e cN
   assert.deepEqual([r.doc().status, r.doc().number, r.doc().cnf], ["authorized", 7, before.cnf]);
 });
 
-test("resultado desconhecido: consulta antes de reenviar; autorizada na consulta não é reemitida", async () => {
+test("denegada não vira contingência: o número é da SEFAZ", async () => {
+  const r = rig({ [E]: [ans(200, { situacao: "denegada", cstat: "302", motivo: "Irregular" })] });
+  r.sell("v1");
+  await r.run();
+  assert.deepEqual([r.doc().status, r.calls.length], ["rejected", 1]);
+});
+
+test("resultado desconhecido: com contingência permitida, contingência na hora guardando a chave anterior", async () => {
   for (const lost of [LOST, ans(0, {}, { trusted: false }), ans(401, {}, { trusted: false })]) {
-    const r = rig({ [E]: [lost], [C]: [ans(0, {}, { trusted: false }), OK] });
+    const r = rig({ [E]: [lost, CONT] });
+    r.sell("v1");
+    await r.run();
+    const d = r.doc();
+    assert.deepEqual([d.status, d.number, d.previous_key!.slice(34, 35)], ["contingency", 7, "1"]);
+    assert.ok(String(r.calls[1]!.body.ini).includes("xJust=Sem comunicacao"));
+  }
+});
+
+test("resultado desconhecido sem contingência permitida: consulta antes de reenviar; autorizada na consulta não é reemitida", async () => {
+  for (const lost of [LOST, ans(0, {}, { trusted: false }), ans(401, {}, { trusted: false })]) {
+    const r = rig({ [E]: [lost], [C]: [ans(0, {}, { trusted: false }), OK] }, NO_CONT);
     r.sell("v1");
     await r.run();
     const key = r.doc().access_key;
@@ -189,7 +215,7 @@ test("resultado desconhecido: consulta antes de reenviar; autorizada na consulta
 });
 
 test("desconhecido que a SEFAZ não tem: reemite no mesmo número", async () => {
-  const r = rig({ [E]: [LOST, OK], [C]: [ans(200, { situacao: "nao_encontrada" })] });
+  const r = rig({ [E]: [LOST, OK], [C]: [ans(200, { situacao: "nao_encontrada" })] }, NO_CONT);
   r.sell("v1");
   await r.run();
   await r.run(3_600_000);
@@ -213,37 +239,47 @@ test("emissor parado: nada saiu, fica na fila sem contingência", async () => {
   assert.equal(r.doc().status, "authorized");
 });
 
-test("configuração ou documento inválido bloqueia e não fica repetindo", async () => {
-  const r = rig({ [E]: [ans(500, { erro: "configuracao", motivo: "certificado_vencido", mensagem: "Certificado vencido" })] });
+test("configuração ou documento inválido: tenta a contingência; se ela também falha, bloqueia e não fica repetindo", async () => {
+  const VENCIDO = ans(500, { erro: "configuracao", motivo: "certificado_vencido", mensagem: "Certificado vencido" });
+  const r = rig({ [E]: [VENCIDO, VENCIDO] });
   r.sell("v1");
   await r.run();
   await r.run(1e9);
-  assert.deepEqual([r.doc().status, r.doc().message, r.calls.length], ["blocked", "Certificado vencido", 1]);
+  assert.deepEqual([r.doc().status, r.doc().message, r.calls.length, r.calls[1]!.body.tp_emis], ["blocked", "Certificado vencido", 2, "9"]);
+  const n = rig({ [E]: [VENCIDO] }, NO_CONT);
+  n.sell("v1");
+  await n.run();
+  await n.run(1e9);
+  assert.deepEqual([n.doc().status, n.calls.length], ["blocked", 1]);
+  // erro do emissor que a contingência resolve: sai em contingência
+  const ok = rig({ [E]: [ans(500, { erro: "documento_invalido", mensagem: "x" }), CONT] });
+  ok.sell("v1");
+  await ok.run();
+  assert.equal(ok.doc().status, "contingency");
 });
 
-test("erro de schema rotulado como falta de SEFAZ não vira contingência", async () => {
-  const r = rig({ [E]: [ans(503, { erro: "sem_comunicacao", motivo: "sefaz_sem_comunicacao", mensagem: "Falha na validação dos dados da nota: 8\r\n --> 1839 - Element '{http://www.portalfiscal.inf.br/nfe}NCM': [facet 'pattern']" })] });
+test("erro de schema rotulado como falta de SEFAZ: a contingência falha igual e a nota bloqueia, sem repetir", async () => {
+  const SCHEMA = ans(503, { erro: "sem_comunicacao", motivo: "sefaz_sem_comunicacao", mensagem: "Falha na validação dos dados da nota: 8\r\n --> 1839 - Element '{http://www.portalfiscal.inf.br/nfe}NCM': [facet 'pattern']" });
+  const r = rig({ [E]: [SCHEMA, SCHEMA] });
   r.sell("v1");
   await r.run();
   await r.run(1e9);
-  assert.deepEqual([r.doc().status, r.doc().tp_emis, r.calls.length], ["blocked", "1", 1]);
+  assert.deepEqual([r.doc().status, r.doc().tp_emis, r.calls.length], ["blocked", "1", 2]);
 });
 
-test("quem emite segue o cadastro do StarChef: nuvem por padrão, terminal com \"Sempre pelo Comunicador\"; nunca as duas", async () => {
+test("quem emite é decidido em cada PDV: ligado, o terminal (o cadastro do restaurante não importa); desligado, a nuvem; nunca as duas", async () => {
   const docs = (h: ReturnType<typeof rig>["h"]) => (h.raw.prepare("SELECT count(*) n FROM fiscal_documents").get() as { n: number }).n;
-  for (const provider of ["focus_nfe", "acbrlib", ""]) { // "Usar o Comunicador neste terminal" desligado (o padrão): a nuvem emite
-    const r = rig({}, { ...KIT, provider });
+  for (const provider of ["focus_nfe", "acbrlib", ""]) {
+    const r = rig({}, { ...KIT, provider, local: { enabled: false, contingencyOnly: false, url: "" } });
     r.sell("v1");
-    await r.run();
-    assert.deepEqual([docs(r.h), r.calls.length], [0, 0], provider);
-    await assert.rejects(r.svc.configure(r.h, { password: "", cscToken: "", cscId: "1", series: 50, nextNumber: 7, enabled: true }, null, null), /Usar o Comunicador neste terminal/);
+    assert.equal(r.doc().status, "pending", provider); // ligado neste PDV: o terminal emite; o envio leva nota_no_terminal
+    await r.svc.configure(r.h, { password: "", cscToken: "", cscId: "1", series: 50, nextNumber: 8, enabled: false }, null, null);
+    r.sell("v2");
+    assert.equal(docs(r.h), 1, `${provider}: desligado, a nuvem emite a v2`);
   }
-  const always = rig({}, { ...KIT, provider: "acbrlib", local: { enabled: true, contingencyOnly: false, url: "" } });
-  always.sell("v1");
-  assert.equal(always.doc().status, "pending"); // o terminal emite; o envio leva nota_no_terminal
-  const kit = { ...KIT, provider: "acbrlib", local: { enabled: true, contingencyOnly: true, url: "" } };
-  assert.deepEqual([emissionFor(kit, true, true), emissionFor(kit, true, false), emissionFor(kit, false, false)], ["cloud", "terminal", "cloud"]); // só em contingência
-  assert.deepEqual([emissionFor(KIT, true, true), emissionFor(KIT, false, true), emissionFor(null, true, true)], ["terminal", "none", "none"]); // provedor Manual: só o terminal
+  const restaurant = { ...KIT, provider: "acbrlib", local: { enabled: true, contingencyOnly: true, url: "" } };
+  assert.deepEqual([emissionFor(restaurant, true), emissionFor(restaurant, false)], ["terminal", "cloud"]); // as opções do restaurante não valem
+  assert.deepEqual([emissionFor(KIT, true), emissionFor(KIT, false), emissionFor(null, true)], ["terminal", "none", "none"]); // provedor Manual não transmite
 });
 
 test("versão de desenvolvimento nunca emite em produção", async () => {

@@ -21,15 +21,14 @@ type Deps = {
   transport: FiscalTransport;
   /** CSC do cadastro fiscal do StarChef, guardado cifrado neste PC. null = o StarChef não entregou: vale o do comunicador. */
   csc?: () => Promise<Csc | null>;
-  /** O StarChef respondeu há pouco? (modo "Somente em contingência"). */
-  reachable?: () => boolean;
   /** Ambiente de produção só no app instalado: a versão de desenvolvimento nunca emite nota válida. */
   allowProduction: boolean;
   now?: () => Date; onChange?: () => void;
 };
 
-const CLOUD = "A nota desta loja é emitida pela nuvem (StarChef). Para emitir neste terminal, ligue \"Usar o Comunicador neste terminal\" no cadastro fiscal do StarChef (Restaurantes › Configuração fiscal).";
 const CONTINGENCY_REASON = "Sem comunicacao com a SEFAZ no momento da venda";
+/** xJust da contingência quando a nota normal voltou com erro que não é de rede (rejeição, recusa do emissor). */
+const FAILURE_REASON = "Falha na autorizacao da NFC-e no momento da venda";
 /**
  * Erro de schema que o comunicador (1c97370) devolve como "sem_comunicacao": a mensagem traz "http://www.portalfiscal…" e
  * o classificador dele confunde com rede. Sem isto, erro de cadastro viraria contingência.
@@ -67,11 +66,15 @@ export class FiscalService {
       if (!a.trusted || a.status !== 200) throw new DomainError(this.message(a) || "O emissor fiscal não aceitou o certificado.");
     }
     if (input.enabled) {
-      if (kit.provider !== "manual" && !kit.local?.enabled) throw new DomainError(CLOUD);
       const s = await this.stored(kit);
       if (!s.certificate) throw new DomainError("Falta o certificado A1 deste emitente no Comunicador Fiscal.");
       if (s.expired) throw new DomainError("O certificado A1 está vencido.");
-      if (!(await this.d.csc?.()) && !s.csc) throw new DomainError("Falta o CSC no cadastro fiscal do StarChef (Restaurantes › Configuração fiscal). Cadastre lá e entre de novo neste terminal.");
+      if (!(await this.d.csc?.()) && !s.csc) {
+        const route = (h.raw.prepare("SELECT value FROM settings WHERE key='fiscal.csc.route'").get() as { value: string } | undefined)?.value;
+        throw new DomainError(route === "missing"
+          ? "O StarChef deste servidor não entregou o CSC a este terminal: o servidor precisa estar na versão 3.2.4 ou mais nova (ou este usuário não tem acesso ao cadastro fiscal). Atualize o servidor e entre de novo."
+          : "Falta o CSC no cadastro fiscal do StarChef (Restaurantes › Configuração fiscal). Cadastre lá e entre de novo neste terminal.");
+      }
     }
     h.raw.transaction(() => {
       D.setNextNumber(h, kit.environment, series, nextNumber);
@@ -106,7 +109,7 @@ export class FiscalService {
       certificate: s && s.certificate ? { holder: s.holder, until: s.until, expired: s.expired } : null, csc: (await this.d.csc?.()) != null || (s?.csc ?? false),
       cloud: (h.raw.prepare("SELECT number n, cloud_fiscal c FROM sales WHERE cloud_fiscal IS NOT NULL ORDER BY completed_at DESC LIMIT 20").all() as { n: number; c: string }[])
         .map((r) => { const c = JSON.parse(r.c) as Record<string, string>; return { saleNumber: r.n, state: c.state ?? "", number: c.number ?? "", message: c.message ?? "", at: c.at ?? "" }; }),
-      emission: emissionFor(kit, t.enabled, this.d.reachable?.() ?? true), localMode: !kit ? null : kit.provider === "manual" ? "manual" : !kit.local?.enabled ? "cloud" : kit.local.contingencyOnly ? "contingency" : "always",
+      emission: emissionFor(kit, t.enabled),
       enabled: t.enabled, series: t.series, nextNumber: next ?? 1, cscId: t.cscId, documents: D.recent(h), pending: D.pendingCount(h), sefaz: this.sefaz, kitVersion: kitVersion(h), contingencyDue: due ? new Date(Date.parse(due) + 86_400_000).toISOString() : null,
     };
   }
@@ -133,7 +136,7 @@ export class FiscalService {
   onSale(h: Handle, sale: Sale) {
     const t = this.terminal(h), kit = loadKit(h);
     // A nota da nuvem: nada aqui. O envio leva a venda e pede a emissão ao StarChef (sync/commercial.ts).
-    if (emissionFor(kit, t.enabled, this.d.reachable?.() ?? true) !== "terminal") return;
+    if (emissionFor(kit, t.enabled) !== "terminal") return;
     if (!kit) return D.createBlocked(h, sale.id, "2", "Dados fiscais da loja ainda não baixados.");
     try {
       D.createDocument(h, sale.id, t.series, this.snapshot(h, sale, kit));
@@ -198,14 +201,24 @@ export class FiscalService {
     D.update(h, doc.id, { status: "pending", ...patch, attempts, message, next_attempt_at: new Date(this.now().getTime() + backoff(attempts)).toISOString() });
   }
 
-  private async emit(h: Handle, doc: D.DocRow, tpEmis: "1" | "9"): Promise<void> {
+  /**
+   * A nota normal não saiu, por QUALQUER motivo (rede, sem resposta, SEFAZ fora, rejeição, recusa do emissor): com
+   * "Permitir contingência" no cadastro fiscal, vira contingência na hora e o DANFE sai (decisão da loja, 28/11/2026).
+   * Erro de dados volta na transmissão e fica para o contador. null = a loja não permite: segue o tratamento normal.
+   */
+  private fallback(h: Handle, doc: D.DocRow, key: string | null, reason: string): Promise<void> | null {
+    if (!loadKit(h)?.offlineContingency) return null;
+    return this.emit(h, { ...doc, previous_key: key ?? doc.previous_key }, "9", reason);
+  }
+
+  private async emit(h: Handle, doc: D.DocRow, tpEmis: "1" | "9", reason = CONTINGENCY_REASON): Promise<void> {
     const s = JSON.parse(doc.snapshot) as Snapshot;
     if (s.environment === "1" && !this.d.allowProduction) return D.update(h, doc.id, { status: "blocked", message: "Versão de desenvolvimento não emite em produção." });
     const at = this.now();
     const key = accessKey({ cityIbge: s.issuer.cityIbge, issuedAt: at, cnpj: s.issuer.cnpj, series: doc.series, number: doc.number, tpEmis, cNF: doc.cnf });
     let ini: string;
     try {
-      ini = buildIni(s, { series: doc.series, number: doc.number, cNF: doc.cnf, issuedAt: at, tpEmis, ...(tpEmis === "9" ? { contingency: { at, reason: CONTINGENCY_REASON } } : {}) });
+      ini = buildIni(s, { series: doc.series, number: doc.number, cNF: doc.cnf, issuedAt: at, tpEmis, ...(tpEmis === "9" ? { contingency: { at, reason } } : {}) });
     } catch (e) {
       if (!(e instanceof FiscalDocumentError)) throw e;
       return D.update(h, doc.id, { status: "blocked", tp_emis: "1", message: e.message }, true); // ex.: virou o ano sem alíquota
@@ -217,21 +230,25 @@ export class FiscalService {
     const sent = { ...doc, access_key: key };
     if (a.trusted && str(a.data.situacao)) return this.settle(h, sent, a, tpEmis);
     const error = str(a.data.erro);
+    // Comunicador fechado ou sem token: ninguém assina, nem a contingência. Tenta de novo quando ele voltar.
     if (a.notSent) return this.later(h, doc, this.message(a), { tp_emis: "1" });
+    const schema = SCHEMA_ERROR.test(str(a.data.mensagem));
+    // Comunicador ocupado com outra nota: a contingência também esperaria a vez. Só espera.
+    if (tpEmis === "1" && a.data.motivo !== "comunicador_ocupado") {
+      const network = !a.trusted || error === "incerto" || (error === "sem_comunicacao" && !schema);
+      const fell = this.fallback(h, doc, key, network ? CONTINGENCY_REASON : FAILURE_REASON);
+      if (fell) return fell;
+    }
     if (!a.trusted || error === "incerto") {
       if (tpEmis === "9") return this.later(h, doc, this.message(a), { status: "sending" }); // só assinatura: repete
       return this.later(h, doc, "Resultado desconhecido: consultando antes de reenviar.", { status: "uncertain" });
     }
-    if (error === "sem_comunicacao" && !SCHEMA_ERROR.test(str(a.data.mensagem))) {
-      const down = a.data.motivo === "sefaz_sem_comunicacao";
-      if (tpEmis === "1" && down && loadKit(h)?.offlineContingency) return this.emit(h, { ...doc, previous_key: key }, "9");
-      return this.later(h, doc, this.message(a), { tp_emis: "1" });
-    }
+    if (error === "sem_comunicacao" && !schema) return this.later(h, doc, this.message(a), { tp_emis: "1" });
     // documento_invalido ou configuracao: nada saiu e repetir dá no mesmo. Espera correção.
     D.update(h, doc.id, { status: "blocked", tp_emis: "1", message: this.message(a) || "O emissor recusou o documento." }, true);
   }
 
-  private settle(h: Handle, doc: D.DocRow, a: Answer, tpEmis: "1" | "9") {
+  private async settle(h: Handle, doc: D.DocRow, a: Answer, tpEmis: "1" | "9"): Promise<void> {
     const situation = str(a.data.situacao), xml = str(a.data.xml) || null;
     const returned = str(a.data.chave);
     const common = { access_key: /^[0-9A-Z]{44}$/.test(returned) ? returned : doc.access_key, message: this.message(a), next_attempt_at: null as string | null };
@@ -242,6 +259,11 @@ export class FiscalService {
       if (!xml) return this.later(h, doc, "Contingência sem XML assinado.", { status: "sending", tp_emis: "9" });
       return D.update(h, doc.id, { ...common, status: "contingency", tp_emis: "9", xml, qrcode: str(a.data.qrcode) || null, previous_key: doc.previous_key, contingency_at: this.now().toISOString(), message: "Emitida em contingência: transmitir em até 24 h.",
         next_attempt_at: new Date(this.now().getTime() + 60_000).toISOString() }, true);
+    }
+    // Rejeitada não usa o número: a contingência sai com ele. Denegada usa (o número fica da SEFAZ): não há como repetir.
+    if (situation === "rejeitada" && tpEmis === "1") {
+      const fell = this.fallback(h, doc, doc.access_key, FAILURE_REASON);
+      if (fell) return fell;
     }
     if (situation === "rejeitada" || situation === "denegada") return D.update(h, doc.id, { ...common, status: "rejected" }, true);
     return this.later(h, doc, this.message(a) || "A SEFAZ ainda está processando.", { status: tpEmis === "9" ? "contingency" : "uncertain" });
@@ -340,8 +362,6 @@ export class FiscalService {
     } catch (e) {
       throw e instanceof FiscalDocumentError ? new DomainError(e.message) : e;
     }
-    const k = this.kit(h);
-    if (k.provider !== "manual" && !k.local?.enabled) throw new DomainError(CLOUD);
     const t = this.terminal(h);
     h.raw.transaction(() => {
       audit(h.db as unknown as Q, "fiscal.retry", "fiscal_document", id, "", operatorId);

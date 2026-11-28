@@ -3,6 +3,7 @@ import { type FormEvent, useEffect, useState } from "react";
 
 import type { LoginResult, Theme } from "../../../shared/ipc.ts";
 import { Button, Input } from "../ui";
+import logo from "../assets/logo.png";
 
 const FEATURES = [
   { icon: "pi pi-shopping-cart", title: "Balcão, mesas e comandas", text: "Leitor de código, balança, vários pagamentos e troco." },
@@ -56,7 +57,7 @@ export default function LoginPage({ theme, onToggleTheme }: { theme: Theme; onTo
       <aside className="relative hidden flex-col gap-10 overflow-hidden p-12 pt-16 text-white lg:flex short:gap-5 short:p-8 short:pt-12"
         style={{ background: "radial-gradient(120% 90% at 0% 0%, #fb923c 0%, #ea580c 40%, #7c2d12 100%)" }}>
         <div className="relative z-10 flex items-center gap-2.5">
-          <span className="grid size-10 place-items-center rounded-xl bg-white/15 text-[20px]"><i className="pi pi-star-fill" /></span>
+          <img src={logo} alt="" className="size-10 rounded-xl shadow-sm" draggable={false} />
           <strong className="text-[22px] font-extrabold tracking-tight">StarChef</strong>
           <span className="rounded-md bg-white/15 px-2 py-0.5 text-[11px] font-bold tracking-wide uppercase">Desktop</span>
         </div>
@@ -97,7 +98,7 @@ export default function LoginPage({ theme, onToggleTheme }: { theme: Theme; onTo
           </div>
         ) : (
           <form className="flex w-[min(400px,100%)] flex-col gap-4 animate-fade-up short:gap-3" onSubmit={submit} data-login="form">
-            <div className="mb-1 flex items-center gap-2 lg:hidden"><i className="pi pi-star-fill text-[20px] text-secondary" /><strong className="text-[18px] text-strong">StarChef Desktop</strong></div>
+            <div className="mb-1 flex items-center gap-2 lg:hidden"><img src={logo} alt="" className="size-7 rounded-lg" draggable={false} /><strong className="text-[18px] text-strong">StarChef Desktop</strong></div>
             <h2 className="text-[28px] leading-none font-extrabold tracking-tight text-strong">Entrar no PDV</h2>
             <p className="-mt-2 text-[13.5px] text-muted">Use o usuário e a senha do StarChef fornecidos pelo administrador da loja.</p>
             {showServer && (

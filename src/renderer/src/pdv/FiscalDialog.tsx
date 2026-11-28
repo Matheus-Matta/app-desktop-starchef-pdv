@@ -1,6 +1,6 @@
 /**
  * F8 › Nota fiscal — nota fiscal deste terminal. Vem do StarChef: emitente, regime, ambiente, perfis, o CSC (rota própria,
- * cifrado neste PC) e quem emite ("Usar o Comunicador neste terminal"). Digitado aqui: certificado A1 e senha (vão para
+ * cifrado neste PC) e quem emite ("Emitir pelo Comunicador local", de cada PDV). Digitado aqui: certificado A1 e senha (vão para
  * o Comunicador Fiscal) e a série própria do terminal.
  * A nota sai pelo Comunicador Fiscal aberto à parte neste PC: o endereço e o token dele também ficam aqui.
  */
@@ -19,12 +19,11 @@ const STATUS: Record<FiscalDoc["status"], [string, string]> = {
 /** Contingência tem 24 h para ser transmitida. */
 const deadline = (d: FiscalDoc) => (d.status === "contingency" && d.contingencyAt ? ` · até ${new Date(Date.parse(d.contingencyAt) + 86_400_000).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}` : "");
 
-/** "Usar o Comunicador neste terminal", como no cadastro fiscal do StarChef (Restaurantes › Configuração fiscal). */
+/** Quem emite as vendas deste PDV (F8 › "Emitir pelo Comunicador local"): decidido em cada terminal, não no restaurante. */
 const MODE = {
-  manual: "Quem emite: este terminal (provedor Manual no StarChef: a nuvem não transmite).",
-  cloud: "Quem emite: a nuvem (StarChef), o padrão. A venda vai paga e o StarChef emite a nota. Para emitir aqui, ligue \"Usar o Comunicador neste terminal\" no cadastro fiscal do StarChef.",
-  contingency: "Quem emite: a nuvem (StarChef); este terminal só quando o StarChef não responde (\"Somente em contingência\").",
-  always: "Quem emite: este terminal (\"Sempre pelo Comunicador\"). A nuvem não emite as vendas daqui.",
+  terminal: "Quem emite: este terminal, pelo Comunicador local — inclusive em contingência. A nuvem não emite as vendas daqui.",
+  cloud: "Quem emite: a nuvem (StarChef), o padrão. A venda vai paga e o StarChef emite a nota. Para emitir aqui, ligue \"Emitir pelo Comunicador local\" abaixo.",
+  none: "Nota desligada: o provedor do StarChef é Manual (não transmite). Para emitir, ligue \"Emitir pelo Comunicador local\" abaixo.",
 } as const;
 const CLOUD_STATE: Record<string, [string, string]> = {
   issued: ["Autorizada", "success"], authorized: ["Autorizada", "success"], pending: ["Na SEFAZ", "warning"], processing: ["Na SEFAZ", "warning"],
@@ -129,7 +128,7 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
         {info?.contingencyDue && <Tag tone="danger">Contingência: transmitir até {new Date(info.contingencyDue).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}</Tag>}
         <Tag tone={info?.certificate ? (info.certificate.expired ? "danger" : "success") : "warning"}>{info?.certificate ? `A1 até ${info.certificate.until}` : "Sem certificado"}</Tag>
         <Tag tone={info?.csc ? "success" : "warning"}>{info?.csc ? "CSC do StarChef" : "Sem CSC no StarChef"}</Tag>
-        {info?.localMode && <Tag tone={info.emission === "cloud" ? "brand" : "neutral"}>{info.emission === "cloud" ? "Nota: pela nuvem (StarChef)" : info.emission === "terminal" ? "Nota: por este terminal" : "Nota: desligada"}</Tag>}
+        {info?.emission && <Tag tone={info.emission === "cloud" ? "brand" : "neutral"}>{info.emission === "cloud" ? "Nota: pela nuvem (StarChef)" : info.emission === "terminal" ? "Nota: por este terminal" : "Nota: desligada"}</Tag>}
       </div>
 
       <section className="mt-3 rounded-lg border border-line p-3 text-[13px]" data-communicator={info?.emitter.ok ? "ok" : "off"}>
@@ -152,7 +151,7 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
         <>
           <p className="mt-3 text-[13px] text-body">{kit.legalName} · {kit.cnpj} · {kit.uf}</p>
           {kit.missing.length > 0 && <p className="mt-1 text-[12.5px] font-semibold text-danger-text">Complete no cadastro do StarChef: {kit.missing.join(", ")}.</p>}
-          {info?.localMode && <p className="mt-1 text-[12.5px] text-muted" data-local-mode={info.localMode}>{MODE[info.localMode]}</p>}
+          {info?.emission && <p className="mt-1 text-[12.5px] text-muted" data-emission={info.emission}>{MODE[info.emission]}</p>}
           <div className="mt-3 grid grid-cols-2 gap-2 text-[13px]">
             <div className="col-span-2 flex items-end gap-2">
               <Button variant="secondary" icon="pi pi-file" onClick={() => void pick()}>{cert ?? "Escolher certificado A1 (.pfx)"}</Button>
@@ -162,7 +161,7 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
             <label>Série deste terminal<Input aria-label="Série" value={series} inputMode="numeric" onChange={(e) => setSeries(e.target.value)} /></label>
             <label>Próximo número<Input aria-label="Próximo número" value={next} inputMode="numeric" onChange={(e) => setNext(e.target.value)} /></label>
             <p className="col-span-2 text-[12px] text-muted">A série precisa ser só deste terminal. O StarChef já usa: {kit.backendSeries.join(", ")}.</p>
-            <label className="col-span-2 flex items-center gap-2"><input type="checkbox" aria-label="Emitir NFC-e" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> Emitir NFC-e nas vendas deste terminal</label>
+            <label className="col-span-2 flex items-center gap-2"><input type="checkbox" aria-label="Emitir pelo Comunicador local" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> Emitir pelo Comunicador local (este PDV emite a NFC-e das suas vendas, contingência inclusive; desligado, a nuvem emite)</label>
           </div>
         </>
       )}

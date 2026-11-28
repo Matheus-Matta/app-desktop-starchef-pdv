@@ -23,8 +23,7 @@ export type FiscalKit = {
   /** Provedor do cadastro. Só "manual" não transmite: com outro, o StarChef emite sozinho quando a venda chega paga. */
   provider: string;
   /**
-   * "Usar o Comunicador neste terminal" (Restaurantes › Configuração fiscal). Desligado (o padrão): a nuvem emite.
-   * `contingencyOnly`: "Somente em contingência" — a nuvem emite e o terminal só quando não alcança o StarChef.
+   * "Usar o Comunicador neste terminal" do cadastro fiscal. Só informativo: quem emite é decidido em cada PDV (`emissionFor`).
    */
   local?: { enabled: boolean; contingencyOnly: boolean; url: string };
   /** Id da configuração fiscal no StarChef (para buscar o CSC). */
@@ -109,15 +108,15 @@ export async function fetchCsc(api: ApiClient, configId: string): Promise<Csc | 
 /** Quem emite a nota desta venda: o terminal, a nuvem (StarChef) ou ninguém (loja sem NFC-e no StarChef). */
 export type Emission = "terminal" | "cloud" | "none";
 /**
- * Como no cadastro fiscal do StarChef. Provedor Manual não transmite: só o terminal emite (como até aqui). Com provedor que
- * transmite, "Usar o Comunicador neste terminal" desligado = a nuvem; "Sempre pelo Comunicador" = o terminal;
- * "Somente em contingência" = a nuvem, e o terminal só quando o StarChef não responde (`reachable` falso).
+ * Decidido em CADA PDV (F8 › Nota fiscal › "Emitir pelo Comunicador local"), não no restaurante: a venda online segue
+ * com a nuvem (decisão da loja, 28/11/2026). Ligado = este terminal emite tudo, contingência inclusive; o envio leva
+ * `nota_no_terminal` e a nuvem não emite outra. Desligado = a nuvem, como sempre; com provedor Manual (que não
+ * transmite), ninguém. As opções "Usar o Comunicador neste terminal" do cadastro fiscal não valem mais aqui.
  */
-export function emissionFor(kit: FiscalKit | null, terminalEnabled: boolean, reachable: boolean): Emission {
+export function emissionFor(kit: FiscalKit | null, terminalEnabled: boolean): Emission {
   if (!kit) return "none";
-  if (kit.provider === "manual") return terminalEnabled ? "terminal" : "none";
-  if (!kit.local?.enabled || !terminalEnabled) return "cloud";
-  return kit.local.contingencyOnly && reachable ? "cloud" : "terminal";
+  if (terminalEnabled) return "terminal";
+  return kit.provider === "manual" ? "none" : "cloud";
 }
 
 /** O que falta para emitir, com o nome que o operador conhece. */

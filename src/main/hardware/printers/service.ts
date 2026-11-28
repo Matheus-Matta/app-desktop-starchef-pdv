@@ -20,10 +20,17 @@ export type PrintDeps = {
 
 /** DANFE que ficou para trás (impressora desligada) não sai sozinho horas depois, no meio de outro atendimento. */
 const FRESH_MS = 10 * 60_000;
+/** Nota que não vira DANFE (recusada, bloqueada, cancelada). */
+const UNPRINTABLE = new Set(["blocked", "rejected", "cancelled"]);
 
 export class PrintService {
   private settings: PrinterSettings | null = null;
   private queue: Promise<unknown> = Promise.resolve();
+  /**
+   * Resposta ao "Imprimir a NFC-e?", perguntado ao concluir a venda (antes de a nota sair): sim = o DANFE sai sozinho
+   * assim que a nota ficar pronta; não = não sai. Sem resposta ainda, a nota pronta espera.
+   */
+  private readonly wanted = new Map<string, boolean>();
   private readonly d: PrintDeps;
   constructor(d: PrintDeps) { this.d = d; }
 
@@ -51,7 +58,12 @@ export class PrintService {
     // Com nota a caminho o DANFE é o comprovante; nota bloqueada não deixa o cliente sem papel.
     if (auto && (!fiscal || fiscal.status === "blocked")) this.auto(this.job(this.receiptBytes(h, saleId, p, open, false), p));
     else if (open) this.auto(this.job(Uint8Array.from(drawerPulse(p)), p));
+    // "Perguntar antes de imprimir a NFC-e": pergunta já, enquanto a nota é emitida, para o papel sair assim que ela ficar pronta.
+    const doc = h.raw.prepare("SELECT id, number, status FROM fiscal_documents WHERE sale_id=?").get(saleId) as { id: string; number: number; status: string } | undefined;
+    if (doc && this.asking(h) && !UNPRINTABLE.has(doc.status)) this.d.ask!({ docId: doc.id, saleId, number: doc.number, contingency: doc.status === "contingency" });
   }
+
+  private asking(h: Handle) { return !!this.settings?.autoDanfe && !!this.d.ask && loadReference(h).printing?.askDanfe === true; }
 
   private receiptBytes(h: Handle, saleId: string, p: PrinterSettings, openDrawer: boolean, copy: boolean) {
     const sale = loadSale(h, saleId), row = h.raw.prepare("SELECT number, remote_number, completed_at FROM sales WHERE id=?").get(saleId) as { number: number; remote_number: string | null; completed_at: string } | undefined;
@@ -67,18 +79,30 @@ export class PrintService {
       contingency: doc.status === "contingency", portalUrl: loadKit(h)?.portalUrl ?? "", hasQr: !!doc.qrcode, copy }, p.columns), p, { qr: doc.qrcode });
   }
 
-  /** Chamado quando a fila fiscal anda. Cada nota sai (ou é perguntada) uma vez; contingência sai em duas vias. */
+  /** Marca antes de imprimir: falha no papel se resolve reimprimindo, nunca repetindo sozinho. Falso = outra chamada já levou. */
+  private claim(h: Handle, docId: string) {
+    return h.raw.prepare("UPDATE fiscal_documents SET printed_at=? WHERE id=? AND printed_at IS NULL").run(nowIso(), docId).changes === 1;
+  }
+
+  /** Chamado quando a fila fiscal anda. Cada nota sai uma vez; contingência sai em duas vias. */
   afterFiscal(h: Handle, now = Date.now()) {
     const p = this.settings;
     if (!p?.autoDanfe || !h.raw.open) return;
+    const ask = this.asking(h);
+    // Pediram o DANFE e a nota não saiu: avisa uma vez (o cliente está esperando o papel).
+    for (const [id, yes] of this.wanted) {
+      const d = h.raw.prepare("SELECT number, status, message FROM fiscal_documents WHERE id=?").get(id) as { number: number; status: string; message: string } | undefined;
+      if (!d || !UNPRINTABLE.has(d.status)) continue;
+      this.wanted.delete(id);
+      if (yes) this.d.onError(`NFC-e nº ${d.number} não saiu${d.message ? `: ${d.message}` : "."} O DANFE não foi impresso.`);
+    }
     const rows = h.raw.prepare("SELECT * FROM fiscal_documents WHERE status IN ('authorized','contingency') AND printed_at IS NULL AND created_at >= ? ORDER BY created_at").all(new Date(now - FRESH_MS).toISOString()) as DocRow[];
-    const ask = this.d.ask && loadReference(h).printing?.askDanfe === true;
     for (const doc of rows) {
-      // Marcado antes de imprimir: falha no papel se resolve reimprimindo, nunca repetindo sozinho.
-      h.raw.prepare("UPDATE fiscal_documents SET printed_at=? WHERE id=?").run(nowIso(), doc.id);
-      // "Perguntar antes de imprimir a NFC-e" da loja: a nota já existe; só o papel depende da resposta.
-      if (ask) this.d.ask!({ docId: doc.id, saleId: doc.sale_id, number: doc.number, contingency: doc.status === "contingency" });
-      else this.auto(this.printCopies(h, doc, p));
+      const answer = this.wanted.get(doc.id);
+      if (ask && answer === undefined) continue; // ainda sem resposta: sai quando o operador disser sim
+      this.wanted.delete(doc.id);
+      if (!this.claim(h, doc.id) || answer === false) continue;
+      this.auto(this.printCopies(h, doc, p));
     }
   }
 
@@ -88,13 +112,29 @@ export class PrintService {
     return Promise.all(runs).then(() => undefined);
   }
 
-  /** "Sim" ao "Imprimir a NFC-e?": as mesmas vias que sairiam sozinhas. */
-  async asked(h: Handle, docId: string): Promise<void> {
+  /**
+   * "Sim" ao "Imprimir a NFC-e?": as mesmas vias que sairiam sozinhas. Nota pronta sai agora (devolve true);
+   * ainda sendo emitida, sai sozinha quando ficar pronta (false).
+   */
+  async asked(h: Handle, docId: string): Promise<boolean> {
     const p = this.need();
-    const doc = h.raw.prepare("SELECT * FROM fiscal_documents WHERE id=? AND status IN ('authorized','contingency')").get(docId) as DocRow | undefined;
-    if (!doc) throw new DomainError("Esta nota não está mais disponível para imprimir.");
+    const doc = h.raw.prepare("SELECT * FROM fiscal_documents WHERE id=?").get(docId) as DocRow | undefined;
+    if (!doc || UNPRINTABLE.has(doc.status)) throw new DomainError(doc?.message ? `Esta nota não saiu: ${doc.message}` : "Esta nota não está mais disponível para imprimir.");
     this.soldHere(h, doc.sale_id);
+    if (doc.status !== "authorized" && doc.status !== "contingency") {
+      this.wanted.set(docId, true);
+      return false;
+    }
+    this.wanted.delete(docId);
+    this.claim(h, docId);
     await this.printCopies(h, doc, p);
+    return true;
+  }
+
+  /** "Não imprimir": a nota segue normalmente, só o papel não sai. */
+  declined(h: Handle, docId: string) {
+    this.wanted.set(docId, false);
+    this.afterFiscal(h);
   }
 
   /** Última venda deste terminal: DANFE se a nota existir, senão o cupom (2ª via). */

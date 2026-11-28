@@ -273,6 +273,25 @@ export class SessionService {
     return this.grants.issue(purpose, String(password));
   }
 
+  /** Espera a sincronização em andamento (login, retomada da sessão), sem falhar: quem lê os cadastros logo depois não pega a cópia de antes. */
+  async synced(): Promise<void> {
+    await this.syncing?.catch(() => undefined);
+  }
+
+  /**
+   * Só os cadastros (caixas e quem está com cada um), sem o catálogo: para abrir o caixa com o estado de agora.
+   * Sem rede ou sem resposta: vale a cópia guardada.
+   */
+  async refreshReference(): Promise<void> {
+    const id = this.identity, store = this.store;
+    if (!id || !store || this.mode !== "online") return;
+    const reference = await fetchReference(this.api, id.restaurantId, id.userId, this.d.installationId).catch((e: unknown) => {
+      if (e instanceof ApiError || e instanceof OfflineError) return undefined;
+      throw e;
+    });
+    if (reference && this.identity === id && this.store === store) saveReference(store, reference);
+  }
+
   /** Uma sincronização por vez. Também é o termômetro da conexão. */
   refreshCatalog(): Promise<CatalogState> {
     return (this.syncing ??= (async () => {
@@ -293,7 +312,12 @@ export class SessionService {
           throw e;
         }) : undefined;
         if (csc !== undefined && current()) await this.d.onCsc?.(id.restaurantId, csc).catch(() => undefined);
-        const reference = await fetchReference(this.api, id.restaurantId, id.userId).catch((e: unknown) => {
+        // Sem rede não se sabe nada; com resposta, guarda se o StarChef entregou o CSC (a F8 diz o porquê quando não).
+        if (kit?.configId && this.mode === "online" && current()) {
+          store.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('fiscal.csc.route',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at")
+            .run(csc === undefined ? "missing" : "ok", new Date().toISOString());
+        }
+        const reference = await fetchReference(this.api, id.restaurantId, id.userId, this.d.installationId).catch((e: unknown) => {
           if (e instanceof ApiError || e instanceof OfflineError) return undefined;
           throw e;
         });

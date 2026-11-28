@@ -13,10 +13,17 @@ export type Product = { id: string; code: string; ean: string; description: stri
   variations: { id: string; name: string; deltaCents: number }[]; addons: { id: string; name: string; priceCents: number }[]; allowsNotes: boolean };
 /** `counter` falso: não se vende no balcão. */
 export type ProductPage = { items: (Product & { counter: boolean })[]; total: number; categories: string[] };
+export type StationBusy = { operator: string; terminal: string; openedAt: string };
+/** Como o StarChef escreve o bloqueio (apps/payments/terminals.py, `occupied_message`). */
+export function busyMessage(station: string, b: StationBusy): string {
+  const at = new Date(b.openedAt), when = Number.isNaN(at.getTime()) ? "" : ` desde ${at.toLocaleDateString("pt-BR")} às ${at.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
+  return `O ${station} já está aberto por ${b.operator || "outro operador"}${b.terminal ? ` no terminal ${b.terminal}` : ""}${when}. Finalize a sessão ou solicite uma transferência gerencial.`;
+}
 export type Reference = {
   /** Taxa de serviço da loja, em centésimos de %. */
   feeBp?: number;
-  stations: { id: string; name: string }[];
+  /** `busy`: o turno aberto agora no StarChef por OUTRO terminal (o backend recusa abrir este caixa até ele ser finalizado). */
+  stations: { id: string; name: string; busy?: StationBusy | null }[];
   methods: { id: string; name: string; type: string; reference: boolean }[];
   printers: { id: string; name: string; connection: string; driver: string; endpoint: string; host: string; sectorId?: string | null; autoPrint?: boolean; port: number; baudRate: number; drawerPin: 2 | 5; drawerOnMs: number; drawerOffMs: number }[];
   scales: { id: string; name: string; port: string; protocol: string; baudRate: number }[];
@@ -64,8 +71,8 @@ export type FiscalStatusInfo = {
   ready: boolean; emitter: { ok: boolean; engine: string; message: string };
   kit: { environment: "1" | "2"; cnpj: string; legalName: string; uf: string; cscId: string; missing: string[]; backendSeries: number[]; contingency: boolean; fetchedAt: string } | null;
   certificate: { holder: string; until: string; expired: boolean } | null; csc: boolean;
-  /** Quem emite a nota da próxima venda, e o modo do cadastro fiscal do StarChef ("Usar o Comunicador neste terminal"). */
-  emission?: "terminal" | "cloud" | "none"; localMode?: "manual" | "cloud" | "contingency" | "always" | null;
+  /** Quem emite a nota da próxima venda ("Emitir pelo Comunicador local", decidido neste PDV). */
+  emission?: "terminal" | "cloud" | "none";
   /** Notas pedidas à nuvem (StarChef) no envio das vendas, as mais recentes. */
   cloud?: { saleNumber: number; state: string; number: string; message: string; at: string }[];
   enabled: boolean; series: number; nextNumber: number; cscId: string; documents: FiscalDoc[]; pending: number;
@@ -281,7 +288,9 @@ export interface StarchefBridge {
     /** DANFE NFC-e da venda (só com nota autorizada ou em contingência). */
     note(saleId: string): Promise<Result<null>>;
     /** Resposta "sim" ao "Imprimir a NFC-e?": imprime as vias da nota (duas em contingência). */
-    askedNote(docId: string): Promise<Result<null>>;
+    /** true = saiu agora; false = sai sozinho quando a nota ficar pronta. */
+    askedNote(docId: string): Promise<Result<boolean>>;
+    declinedNote(docId: string): Promise<Result<null>>;
     onAskNote(fn: (q: DanfeQuestion) => void): () => void;
     onError(fn: (message: string) => void): () => void;
   };
