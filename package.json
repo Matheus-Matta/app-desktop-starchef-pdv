@@ -1,7 +1,7 @@
 {
   "name": "starchef-desktop",
   "productName": "StarChef Desktop",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "StarChef Desktop: PDV offline-first com o Comunicador Fiscal local (Electron + React + TypeScript).",
   "main": "./out/main/boot.js",

@@ -209,6 +209,20 @@ test("loja que pergunta antes do DANFE: pergunta ao concluir a venda; sim sai qu
   r.svc.afterSale(r.h, "f");
   assert.equal(r.asks.some((q) => q.saleId === "f"), false);
 
+  // Loja sem recibo automático: a bloqueada pergunta com o motivo, e o sim imprime o cupom não fiscal.
+  await r.settle();
+  r.loja({ autoReceipt: false, askDanfe: true });
+  completeSale(r.h, sale("g"));
+  r.doc("g", "blocked");
+  r.h.raw.prepare("UPDATE fiscal_documents SET message='Sem perfil fiscal: cenoura.' WHERE id='d-g'").run();
+  const before = r.jobs.length;
+  r.svc.afterSale(r.h, "g");
+  await r.settle();
+  assert.equal(r.jobs.length, before, "nada sai sozinho");
+  assert.deepEqual(r.asks.filter((q) => q.saleId === "g").map((q) => q.problem), ["Sem perfil fiscal: cenoura."]);
+  assert.equal(await r.svc.asked(r.h, "d-g"), true);
+  assert.ok(r.jobs.at(-1)!.includes("NAO E DOCUMENTO FISCAL"));
+
   // terminal com o DANFE automático desligado: nem pergunta
   const t = rig({ autoDanfe: false });
   t.loja({ autoReceipt: true, askDanfe: true });

@@ -141,15 +141,22 @@ export function DanfeQuestionDialog({ blocked, say }: { blocked: boolean; say: (
   const print = () => {
     if (!q) return;
     next();
-    void window.starchef.printer.askedNote(q.docId).then((r) => say(r.ok ? "success" : "danger", !r.ok ? r.error : r.data ? "NFC-e enviada à impressora." : "A NFC-e sai na impressora assim que ficar pronta."));
+    void window.starchef.printer.askedNote(q.docId).then((r) => say(r.ok ? "success" : "danger", !r.ok ? r.error : q.problem ? "Cupom não fiscal enviado à impressora." : r.data ? "NFC-e enviada à impressora." : "A NFC-e sai na impressora assim que ficar pronta."));
   };
   return (
-    <Dialog open={!!q && !blocked} title="Imprimir a NFC-e?" onClose={skip} width={380}
+    <Dialog open={!!q && !blocked} title={q?.problem ? "NFC-e não emitida" : "Imprimir a NFC-e?"} onClose={skip} width={400}
       footer={<><Button variant="secondary" onClick={skip}>Não imprimir <Kbd>Esc</Kbd></Button>
-        <Button variant="primary" onClick={print}>Imprimir <Kbd>Enter</Kbd></Button></>}>
-      <p className="text-[13.5px] text-body">
-        NFC-e nº {q?.number}: o DANFE sai sozinho assim que a nota ficar pronta. Se não imprimir agora, Ctrl + P reimprime depois.
-      </p>
+        <Button variant="primary" onClick={print}>{q?.problem ? "Imprimir cupom" : "Imprimir"} <Kbd>Enter</Kbd></Button></>}>
+      {q?.problem ? (
+        <div className="flex flex-col gap-2 text-[13.5px] text-body">
+          <p role="alert" className="rounded-lg bg-warning-subtle px-3 py-2 font-semibold text-warning-text">{q.problem}</p>
+          <p>A venda foi gravada, mas a nota não pode ser emitida até o cadastro ser corrigido no StarChef (F8 › Nota fiscal mostra a nota bloqueada). Imprimir o cupom não fiscal para o cliente?</p>
+        </div>
+      ) : (
+        <p className="text-[13.5px] text-body">
+          NFC-e nº {q?.number}: o DANFE sai sozinho assim que a nota ficar pronta. Se não imprimir agora, Ctrl + P reimprime depois.
+        </p>
+      )}
     </Dialog>
   );
 }

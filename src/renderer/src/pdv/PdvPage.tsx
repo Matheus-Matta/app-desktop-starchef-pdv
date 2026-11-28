@@ -176,7 +176,16 @@ function MoreDialog({ open, onClose, onPick }: { open: boolean; onClose: () => v
 export default function PdvPage({ session, theme, onToggleTheme }: { session: SessionInfo; theme: "light" | "dark"; onToggleTheme: () => void }) {
   const pdv = usePdv(session.canDiscount);
   const { sale } = pdv;
-  const [dlg, setDlg] = useState<Dlg>(null);
+  const [dlg, setDlgState] = useState<Dlg>(null);
+  /**
+   * Todo diálogo aberto por cima do pagamento volta para ele ao fechar (como o CPF e o cliente): desconto com senha,
+   * quantidade, item, ajuda… Só as páginas (e o próprio pagamento) trocam de tela.
+   */
+  const setDlg = useCallback((next: Dlg | ((d: Dlg) => Dlg)) => setDlgState((cur) => {
+    const d = typeof next === "function" ? next(cur) : next;
+    if (cur === "pay" && d !== null && d !== "pay" && !PAGES.has(d)) ret.current = "pay";
+    return d;
+  }), []);
   const [view, setView] = useState<"sale" | "products">("sale");
   const isPage = PAGES.has(dlg);
   /** Sem caixa aberto a venda (e o que vende) fica bloqueada. */

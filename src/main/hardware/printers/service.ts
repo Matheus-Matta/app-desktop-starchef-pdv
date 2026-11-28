@@ -59,8 +59,12 @@ export class PrintService {
     if (auto && (!fiscal || fiscal.status === "blocked")) this.auto(this.job(this.receiptBytes(h, saleId, p, open, false), p));
     else if (open) this.auto(this.job(Uint8Array.from(drawerPulse(p)), p));
     // "Perguntar antes de imprimir a NFC-e": pergunta já, enquanto a nota é emitida, para o papel sair assim que ela ficar pronta.
-    const doc = h.raw.prepare("SELECT id, number, status FROM fiscal_documents WHERE sale_id=?").get(saleId) as { id: string; number: number; status: string } | undefined;
-    if (doc && this.asking(h) && !UNPRINTABLE.has(doc.status)) this.d.ask!({ docId: doc.id, saleId, number: doc.number, contingency: doc.status === "contingency" });
+    const doc = h.raw.prepare("SELECT id, number, status, message FROM fiscal_documents WHERE sale_id=?").get(saleId) as { id: string; number: number | null; status: string; message: string } | undefined;
+    if (!doc || !this.asking(h)) return;
+    if (!UNPRINTABLE.has(doc.status)) this.d.ask!({ docId: doc.id, saleId, number: doc.number, contingency: doc.status === "contingency" });
+    // Bloqueada já na venda (cadastro fiscal): não há nota nem contingência possível. Sem o cupom automático, a pergunta
+    // aparece com o motivo e o "sim" imprime o cupom não fiscal — o cliente não sai sem papel e o caixa fica sabendo.
+    else if (doc.status === "blocked" && !auto) this.d.ask!({ docId: doc.id, saleId, number: null, contingency: false, problem: doc.message || "Nota bloqueada." });
   }
 
   private asking(h: Handle) { return !!this.settings?.autoDanfe && !!this.d.ask && loadReference(h).printing?.askDanfe === true; }
@@ -119,6 +123,11 @@ export class PrintService {
   async asked(h: Handle, docId: string): Promise<boolean> {
     const p = this.need();
     const doc = h.raw.prepare("SELECT * FROM fiscal_documents WHERE id=?").get(docId) as DocRow | undefined;
+    if (doc?.status === "blocked") { // sem nota: o cupom não fiscal
+      this.soldHere(h, doc.sale_id);
+      await this.job(this.receiptBytes(h, doc.sale_id, p, false, false), p);
+      return true;
+    }
     if (!doc || UNPRINTABLE.has(doc.status)) throw new DomainError(doc?.message ? `Esta nota não saiu: ${doc.message}` : "Esta nota não está mais disponível para imprimir.");
     this.soldHere(h, doc.sale_id);
     if (doc.status !== "authorized" && doc.status !== "contingency") {

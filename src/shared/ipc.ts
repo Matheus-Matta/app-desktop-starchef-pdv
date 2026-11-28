@@ -33,7 +33,8 @@ export type Reference = {
   printing?: { autoReceipt: boolean; askDanfe: boolean };
 };
 /** NFC-e pronta esperando o "Imprimir a NFC-e?" da loja. */
-export type DanfeQuestion = { docId: string; saleId: string; number: number; contingency: boolean };
+/** `problem`: a nota foi bloqueada já na venda (motivo); o "sim" imprime o cupom NÃO fiscal no lugar do DANFE. */
+export type DanfeQuestion = { docId: string; saleId: string; number: number | null; contingency: boolean; problem?: string };
 export type Establishment = { tradeName: string; legalName: string; cnpj: string; ie: string; phone: string; address: string; city: string; state: string; zip: string };
 export type SyncItem = {
   id: string; type: string; status: "pending" | "sending" | "sent" | "failed" | "blocked"; attempts: number; reason: string | null; createdAt: string; lastAttemptAt: string | null;

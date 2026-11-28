@@ -176,14 +176,16 @@ test("jeito de instalar: desinstalador ao lado do .exe = instalado; /opt = .deb;
   assert.equal(detectKind("darwin", "/Applications/x", has([])), null);
 });
 
-test("troca de versão: instalador em silêncio; portátil espera o app fechar, troca as pastas e devolve a antiga se falhar", () => {
+test("troca de versão: instalador em silêncio; portátil do Windows copia por cima da MESMA pasta e devolve a anterior se falhar", () => {
   const win = plan("win-setup", { pid: 1, execPath: "C:\\a\\StarChef Desktop.exe", file: "C:\\u\\setup.exe", scriptDir: "C:\\u" });
   assert.deepEqual([win.command, win.args, win.script], ["C:\\u\\setup.exe", ["/S", "--force-run"], undefined]);
-  const z = plan("win-zip", { pid: 42, execPath: "D:\\pdv d'Ana\\StarChef Desktop.exe", file: "x.zip", newDir: "D:\\pdv d'Ana.new", scriptDir: "C:\\u" });
+  const z = plan("win-zip", { pid: 42, execPath: "D:\\pdv d'Ana\\StarChef Desktop.exe", file: "x.zip", newDir: "C:\\u\\nova-versao", scriptDir: "C:\\u" });
   assert.equal(z.command, "powershell.exe");
   assert.match(z.script!.text, /Wait-Process -Id 42/);
-  assert.ok(z.script!.text.includes("'D:\\pdv d''Ana'") && z.script!.text.includes("'D:\\pdv d''Ana.new'"), "aspas escapadas");
-  assert.match(z.script!.text, /Move-Item -LiteralPath \$old -Destination \$app/);
+  assert.ok(z.script!.text.includes("'D:\\pdv d''Ana'"), "aspas escapadas");
+  assert.ok(z.script!.text.includes("Set-Location -LiteralPath 'C:\\u'"), "fora da pasta do app");
+  assert.match(z.script!.text, /robocopy \$app \$bak \/MIR[\s\S]*robocopy \$new \$app \/MIR[\s\S]*robocopy \$bak \$app \/MIR/);
+  assert.doesNotMatch(z.script!.text, /Move-Item|\.old'|\.new'/, "nada de renomear a pasta do app nem criar outra ao lado");
   const l = plan("linux-zip", { pid: 7, execPath: "/home/a/pdv/starchef-desktop", file: "x.zip", newDir: "/home/a/pdv.new", scriptDir: "/tmp/u" });
   assert.deepEqual([l.command, l.args], ["/bin/sh", ["/tmp/u/trocar-versao.sh"]]);
   assert.match(l.script!.text, /kill -0 7[\s\S]*mv "\$app" "\$old"[\s\S]*mv "\$old" "\$app"/);
@@ -191,19 +193,23 @@ test("troca de versão: instalador em silêncio; portátil espera o app fechar, 
   assert.match(d.script!.text, /pkexec dpkg -i '\/u\/a'\\''b\.deb'/);
 });
 
-test("roteiro de troca do Windows funciona de verdade: troca as pastas e reabre", { skip: process.platform !== "win32" }, () => {
-  const base = mkdtempSync(join(tmpdir(), "starchef-troca-")), app = join(base, "pdv d'Ana"), novo = `${app}.new`, mark = join(base, "abriu.txt");
-  mkdirSync(app); mkdirSync(novo);
+test("roteiro de troca do Windows funciona de verdade: atualiza a MESMA pasta (mesmo sendo a pasta atual de outro processo) e reabre", { skip: process.platform !== "win32" }, () => {
+  const base = mkdtempSync(join(tmpdir(), "starchef-troca-")), app = join(base, "pdv d'Ana"), updates = join(base, "updates"), novo = join(updates, "nova-versao"), mark = join(base, "abriu.txt");
+  mkdirSync(join(app, "locales"), { recursive: true }); mkdirSync(novo, { recursive: true });
   writeFileSync(join(app, "versao.txt"), "velha");
+  writeFileSync(join(app, "locales", "saiu.pak"), "x");
   writeFileSync(join(novo, "versao.txt"), "nova");
   // "executável" de mentira: um .cmd que marca que foi aberto
   writeFileSync(join(novo, "abrir.cmd"), `@echo aberto> "${mark}"\r\n`);
-  const p = plan("win-zip", { pid: 999_999, execPath: join(app, "abrir.cmd"), file: "x.zip", newDir: novo, scriptDir: base });
+  const p = plan("win-zip", { pid: 999_999, execPath: join(app, "abrir.cmd"), file: "x.zip", newDir: novo, scriptDir: updates });
   writeFileSync(p.script!.file, p.script!.text.replace("Start-Sleep -Seconds 8", "Start-Sleep -Seconds 0"));
-  execFileSync(p.command, p.args.filter((a) => a !== "-WindowStyle" && a !== "Hidden"), { stdio: "ignore", timeout: 60_000 });
+  // pasta atual na pasta do app: o caso que deixava a versão nova ao lado ("pasta.new")
+  execFileSync(p.command, p.args.filter((a) => a !== "-WindowStyle" && a !== "Hidden"), { stdio: "ignore", timeout: 120_000, cwd: app });
   for (let i = 0; i < 50 && !existsSync(mark); i++) execFileSync("powershell.exe", ["-NoProfile", "-Command", "Start-Sleep -Milliseconds 100"]);
   assert.equal(readFileSync(join(app, "versao.txt"), "utf8"), "nova");
-  assert.equal(existsSync(novo), false);
+  assert.equal(existsSync(join(app, "locales", "saiu.pak")), false, "o que saiu da versão é apagado");
+  assert.deepEqual(readdirSync(base).sort(), ["abriu.txt", "pdv d'Ana", "updates"], "nenhuma pasta nova ao lado do app");
+  assert.equal(existsSync(novo) || existsSync(join(updates, "versao-anterior")), false, "limpa o que usou");
   assert.ok(existsSync(mark), "reabriu");
   rmSync(base, { recursive: true, force: true });
 });

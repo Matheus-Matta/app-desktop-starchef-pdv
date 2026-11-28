@@ -25,6 +25,8 @@ const PUBLIC_KEY = "";
 export function startUpdate(handle: Register, session: SessionService, window: () => BrowserWindow | null) {
   const dir = join(app.getPath("userData"), "updates"), guard = new UpdateGuard(dir);
   const kind = app.isPackaged ? detectKind(process.platform, process.execPath, existsSync) : null;
+  // Sobras da troca antiga do portátil (renomeava pastas): "<pasta>.new" e "<pasta>.old" ao lado do app.
+  if (kind === "win-zip") for (const s of [".new", ".old"]) rmSync(`${dirname(process.execPath)}${s}`, { recursive: true, force: true });
   const service = new UpdateService({ blocked: () => guard.blocked(), feed: FEED, publicKey: PUBLIC_KEY, version: app.getVersion(), dir, kind,
     onChange: () => { const w = window(); if (w && !w.isDestroyed()) w.webContents.send("update:change"); } });
   const busy = (): string | null => {
@@ -46,7 +48,8 @@ export function startUpdate(handle: Register, session: SessionService, window: (
     try {
       let newDir: string | undefined;
       if (ready.kind === "win-zip" || ready.kind === "linux-zip") {
-        newDir = `${dirname(process.execPath)}.new`;
+        // Portátil do Windows: a versão nova é extraída aqui dentro e copiada por cima da pasta do app (nada ao lado dela).
+        newDir = ready.kind === "win-zip" ? join(dir, "nova-versao") : `${dirname(process.execPath)}.new`;
         // sem isso o Electron trataria o app.asar do pacote como pasta
         process.noAsar = true;
         try {
@@ -54,16 +57,18 @@ export function startUpdate(handle: Register, session: SessionService, window: (
           extract(readFileSync(ready.file), newDir);
         } catch (e) {
           rmSync(newDir, { recursive: true, force: true });
-          throw new DomainError(/EACCES|EPERM/.test(String(e)) ? `Sem permissão para atualizar a pasta ${dirname(newDir)}. Use o instalador ou mova o app para uma pasta sua.` : e instanceof Error ? e.message : "Falha ao preparar a atualização.");
+          throw new DomainError(/EACCES|EPERM/.test(String(e)) ? `Sem permissão para atualizar a pasta ${dirname(process.execPath)}. Use o instalador ou mova o app para uma pasta sua.` : e instanceof Error ? e.message : "Falha ao preparar a atualização.");
         } finally {
           process.noAsar = false;
         }
         if (!existsSync(join(newDir, basename(process.execPath)))) throw new DomainError("O pacote da atualização não tem o executável do app.");
       }
       const p = plan(ready.kind, { pid: process.pid, execPath: process.execPath, file: ready.file, newDir, scriptDir: dir });
-      if (p.script) { mkdirSync(dir, { recursive: true }); writeFileSync(p.script.file, p.script.text, { mode: 0o700 }); }
+      mkdirSync(dir, { recursive: true });
+      if (p.script) writeFileSync(p.script.file, p.script.text, { mode: 0o700 });
       guard.begin(app.getVersion(), ready.version, await service.current());
-      spawn(p.command, p.args, { detached: true, stdio: "ignore", windowsHide: true }).unref();
+      // Fora da pasta do app: a pasta atual de um processo não pode ser trocada no Windows.
+      spawn(p.command, p.args, { detached: true, stdio: "ignore", windowsHide: true, cwd: dir }).unref();
     } catch (e) {
       const message = e instanceof Error ? e.message : "Falha na atualização.";
       service.failed(message);

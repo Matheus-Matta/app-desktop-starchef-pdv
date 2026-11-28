@@ -1,7 +1,8 @@
 /**
  * Como trocar a versão em cada jeito de instalar. Sem Electron: testável.
  *   win-setup  instalador NSIS em silêncio; ele mesmo reabre o app (--force-run)
- *   win-zip    zip portátil no Windows: extrai ao lado, e um script troca as pastas depois que o app fecha e reabre
+ *   win-zip    zip portátil no Windows: extrai na pasta de atualizações do app e, depois que ele fecha, copia por cima da
+ *              MESMA pasta (robocopy /MIR: substitui tudo e apaga o que saiu da versão). Atalhos e o caminho não mudam.
  *   linux-zip  o mesmo no Linux
  *   linux-deb  .deb: pede a senha do administrador (pkexec) para instalar e reabre
  */
@@ -32,18 +33,27 @@ export function plan(kind: UpdateKind, o: { pid: number; execPath: string; file:
   const app = path.dirname(o.execPath);
   if (kind === "win-setup") return { command: o.file, args: ["/S", "--force-run"] };
   if (kind === "win-zip") {
+    // Copiar por cima, e não renomear pastas: o Windows não renomeia a pasta que algum processo usa como pasta atual (o
+    // app aberto com dois cliques, o Explorer nela), e a troca falhava deixando a versão nova ao lado ("pasta.new").
+    const quiet = "/NFL /NDL /NJH /NJS /NP";
     const text = [
       "$ErrorActionPreference = 'SilentlyContinue'",
-      `$app = ${ps(app)}; $new = ${ps(o.newDir ?? "")}; $old = ${ps(`${app}.old`)}; $exe = ${ps(o.execPath)}`,
+      `$app = ${ps(app)}; $new = ${ps(o.newDir ?? "")}; $bak = ${ps(path.join(o.scriptDir, "versao-anterior"))}; $exe = ${ps(o.execPath)}`,
+      `Set-Location -LiteralPath ${ps(o.scriptDir)}`,
       `Wait-Process -Id ${o.pid} -Timeout 120`,
       "Start-Sleep -Milliseconds 800",
-      "Remove-Item -LiteralPath $old -Recurse -Force",
-      "$moved = $false",
+      // cópia da versão atual: se a nova não entrar inteira, ela volta e o caixa nunca fica sem app
+      `robocopy $app $bak /MIR /R:2 /W:1 ${quiet} | Out-Null`,
+      "$ok = $false",
+      "if ($LASTEXITCODE -lt 8) {",
       // processos filhos do Electron podem segurar arquivos por alguns segundos depois do principal
-      "for ($i = 0; $i -lt 30 -and -not $moved; $i++) { try { Move-Item -LiteralPath $app -Destination $old -ErrorAction Stop; $moved = $true } catch { Start-Sleep -Seconds 1 } }",
-      "if ($moved) { try { Move-Item -LiteralPath $new -Destination $app -ErrorAction Stop } catch { Move-Item -LiteralPath $old -Destination $app; $moved = $false } }",
-      "Start-Process -FilePath $exe",
-      "if ($moved) { Start-Sleep -Seconds 8; Remove-Item -LiteralPath $old -Recurse -Force }",
+      `  for ($i = 0; $i -lt 3 -and -not $ok; $i++) { robocopy $new $app /MIR /R:10 /W:1 ${quiet} | Out-Null; $ok = $LASTEXITCODE -lt 8; if (-not $ok) { Start-Sleep -Seconds 2 } }`,
+      `  if (-not $ok) { robocopy $bak $app /MIR /R:10 /W:1 ${quiet} | Out-Null }`,
+      "}",
+      "Start-Process -FilePath $exe -WorkingDirectory $app",
+      "Start-Sleep -Seconds 8",
+      "Remove-Item -LiteralPath $new -Recurse -Force",
+      "Remove-Item -LiteralPath $bak -Recurse -Force",
       "",
     ].join("\r\n");
     const file = path.join(o.scriptDir, "trocar-versao.ps1");
