@@ -93,6 +93,8 @@ export function startUpdate(handle: Register, session: SessionService, window: (
   // Ao abrir: busca já, com a tela de atualização; baixou sem nada em andamento, instala.
   void service.check({ blocking: true }).then(async () => {
     if (service.state.status !== "ready" || !service.state.blocking) return;
+    // A troca para esta versão já falhou aqui: instalar de novo ao abrir era o "abre e fecha". Fica no botão.
+    if (guard.swapFailed() === service.state.version) return service.failed(`A troca para a versão ${service.state.version} não terminou (arquivos do app em uso). Feche outras janelas do PDV e clique em Atualizar.`);
     await install().catch((e: unknown) => service.failed(e instanceof Error ? e.message : "Falha na atualização."));
   });
   // Depois, a cada 6 h, só baixa: instala quem clicar.

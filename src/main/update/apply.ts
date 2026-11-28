@@ -41,6 +41,12 @@ export function plan(kind: UpdateKind, o: { pid: number; execPath: string; file:
       `$app = ${ps(app)}; $new = ${ps(o.newDir ?? "")}; $bak = ${ps(path.join(o.scriptDir, "versao-anterior"))}; $exe = ${ps(o.execPath)}`,
       `Set-Location -LiteralPath ${ps(o.scriptDir)}`,
       `Wait-Process -Id ${o.pid} -Timeout 120`,
+      // Não só o principal: GPU, crashpad e outros filhos do Electron rodam da mesma pasta e prendem arquivos. Sem
+      // isto a cópia falhava, a versão antiga reabria e instalava de novo ao abrir — o "abre e fecha".
+      "$pasta = (Resolve-Path -LiteralPath $app).Path.TrimEnd('\\') + '\\'",
+      "$deApp = { Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($pasta, [StringComparison]::OrdinalIgnoreCase) } }",
+      "for ($i = 0; $i -lt 30 -and (& $deApp); $i++) { Start-Sleep -Seconds 1 }",
+      "& $deApp | Stop-Process -Force",
       "Start-Sleep -Milliseconds 800",
       // cópia da versão atual: se a nova não entrar inteira, ela volta e o caixa nunca fica sem app
       `robocopy $app $bak /MIR /R:2 /W:1 ${quiet} | Out-Null`,

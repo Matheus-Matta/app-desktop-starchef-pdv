@@ -22,6 +22,12 @@ export class UpdateGuard {
   constructor(dir: string) { this.dir = dir; }
   private get file() { return join(this.dir, "pendente.json"); }
   private get blockedFile() { return join(this.dir, "recusada.txt"); }
+  private get failedFile() { return join(this.dir, "troca-falhou.txt"); }
+  /**
+   * A troca para esta versão não terminou (abriu a anterior): ao abrir, ela NÃO é instalada de novo sozinha — era o
+   * "abre e fecha" sem fim. Fica no botão, com o aviso. Some quando outra troca começa ou a versão nova abre.
+   */
+  swapFailed(): string { try { return readFileSync(this.failedFile, "utf8").trim(); } catch { return ""; } }
   private write(path: string, text: string) {
     mkdirSync(this.dir, { recursive: true });
     writeFileSync(`${path}.tmp`, text);
@@ -33,7 +39,10 @@ export class UpdateGuard {
       return typeof p.to === "string" && Number.isSafeInteger(p.attempts) ? p : null;
     } catch { return null; }
   }
-  begin(from: string, to: string, previous: Pending["previous"]) { this.write(this.file, JSON.stringify({ from, to, previous, attempts: 0, migrated: false } satisfies Pending)); }
+  begin(from: string, to: string, previous: Pending["previous"]) {
+    rmSync(this.failedFile, { force: true });
+    this.write(this.file, JSON.stringify({ from, to, previous, attempts: 0, migrated: false } satisfies Pending));
+  }
   markMigrated() {
     const p = this.read();
     if (p) this.write(this.file, JSON.stringify({ ...p, migrated: true }));
@@ -47,9 +56,12 @@ export class UpdateGuard {
   boot(version: string): string | null {
     const p = this.read(), d = decide(p, version);
     if (d === "none") {
+      // Havia troca pendente e abriu outra versão: a troca não terminou.
+      if (p && p.from === version) this.write(this.failedFile, p.to);
       if (p) this.confirm();
       return null;
     }
+    rmSync(this.failedFile, { force: true }); // abriu a versão nova
     if (d === "count") {
       this.write(this.file, JSON.stringify({ ...p!, attempts: p!.attempts + 1 }));
       return null;

@@ -185,6 +185,19 @@ test("volta de versão: só depois de 3 aberturas falhas, com instalador íntegr
   rmSync(dir, { recursive: true, force: true });
 });
 
+test("troca que não terminou (abriu a anterior): fica anotada e não é reinstalada ao abrir; some quando a nova abre", () => {
+  const dir = mkdtempSync(join(tmpdir(), "starchef-guard-")), g = new UpdateGuard(dir);
+  g.begin("1.0.0", "2.0.0", null);
+  assert.equal(g.boot("1.0.0"), null);
+  assert.equal(g.swapFailed(), "2.0.0", "abriu a 1.0.0: a troca para a 2.0.0 falhou");
+  assert.equal(g.read(), null);
+  g.begin("1.0.0", "2.0.0", null);
+  assert.equal(g.swapFailed(), "", "nova tentativa (pelo botão) limpa o aviso");
+  g.boot("2.0.0");
+  assert.equal(g.swapFailed(), "", "a nova abriu");
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test("abrir o banco informa se migrou", () => {
   const dir = mkdtempSync(join(tmpdir(), "starchef-mv-")), path = join(dir, "x.sqlite");
   const a = open(path, MIGRATIONS.filter((m) => m.version <= 9));
