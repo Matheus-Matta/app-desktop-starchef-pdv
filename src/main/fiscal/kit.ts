@@ -94,15 +94,46 @@ export type Csc = { id: string; token: string };
  * (versão anterior) ou sem permissão: vale o guardado, e o comunicador usa o dele, se tiver.
  */
 export async function fetchCsc(api: ApiClient, configId: string): Promise<Csc | null | undefined> {
+  const r = await fetchTerminalFiscal(api, configId);
+  return r === undefined ? undefined : r.csc;
+}
+
+/**
+ * O CSC e a SÉRIE deste terminal, no mesmo pedido. A série é o StarChef que distribui (3.2.6): uma por instalação,
+ * diferente das da loja e dos outros PDVs — dois na mesma série emitiam os mesmos números (rejeição 613). `current`
+ * é a que este já usa: estando livre lá, continua com ela. `series` null = StarChef anterior (vale a digitada).
+ */
+export async function fetchTerminalFiscal(api: ApiClient, configId: string, current?: number): Promise<{ csc: Csc | null; series: number | null } | undefined> {
   if (!configId) return undefined;
   try {
-    const d = (await api.request("GET", `/fiscal/config/${configId}/desktop-csc/`)) as Record<string, unknown>;
-    const id = digits(d.csc_id), token = text(d.csc_token);
-    return id && token ? { id, token } : null;
+    const d = (await api.request("GET", `/fiscal/config/${configId}/desktop-csc/${current ? `?serie=${current}` : ""}`)) as Record<string, unknown>;
+    const id = digits(d.csc_id), token = text(d.csc_token), s = d.serie;
+    return { csc: id && token ? { id, token } : null, series: Number.isSafeInteger(s) && (s as number) >= 1 && (s as number) <= 889 ? (s as number) : null };
   } catch (e) {
     if (e instanceof ApiError && [400, 403, 404, 405].includes(e.status)) return undefined;
     throw e;
   }
+}
+
+/**
+ * Adota a série que o StarChef deu a este terminal: grava na configuração dele e abre a numeração dela (do 1, se nunca
+ * usada aqui). Guarda que veio do StarChef: a F8 a mostra sem deixar digitar.
+ */
+export function adoptSeries(h: Handle, environment: string, series: number) {
+  const row = h.raw.prepare("SELECT value FROM settings WHERE key='fiscal.terminal'").get() as { value: string } | undefined;
+  const t = row ? (JSON.parse(row.value) as { enabled: boolean; series: number; cscId: string }) : { enabled: false, series: 0, cscId: "" };
+  const set = h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at");
+  h.raw.transaction(() => {
+    if (t.series !== series) set.run("fiscal.terminal", JSON.stringify({ ...t, series }), nowIso());
+    h.raw.prepare("INSERT OR IGNORE INTO fiscal_sequences (environment,series,next_number) VALUES (?,?,1)").run(environment, series);
+    set.run("fiscal.series.server", String(series), nowIso());
+  })();
+}
+
+/** A série que o StarChef deu a este terminal (0 = nenhuma: StarChef anterior, vale a digitada). */
+export function serverSeries(h: Handle): number {
+  const row = h.raw.prepare("SELECT value FROM settings WHERE key='fiscal.series.server'").get() as { value: string } | undefined;
+  return Number(row?.value) || 0;
 }
 
 /** Quem emite a nota desta venda: o terminal, a nuvem (StarChef) ou ninguém (loja sem NFC-e no StarChef). */

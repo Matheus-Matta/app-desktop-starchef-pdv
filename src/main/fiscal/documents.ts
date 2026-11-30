@@ -45,10 +45,13 @@ export function createDocument(h: Handle, saleId: string, series: number, s: Sna
   return id;
 }
 
-/** O número desta nota foi inutilizado: ela recebe outro. */
-export function renumber(h: Handle, id: string) {
-  const d = getDoc(h, id)!, number = reserveNumber(h, d.environment, d.series);
-  h.raw.prepare("UPDATE fiscal_documents SET number=?, cnf=?, access_key=NULL, previous_key=NULL, updated_at=? WHERE id=?").run(number, newCnf(number), nowIso(), id);
+/**
+ * A nota recebe outro número: o dela foi inutilizado, ou já é de OUTRA nota na SEFAZ (outro terminal na mesma série).
+ * `series`: a série atual do terminal (trocada depois da recusa); sem ela, a da nota.
+ */
+export function renumber(h: Handle, id: string, series?: number) {
+  const d = getDoc(h, id)!, s = series ?? d.series, number = reserveNumber(h, d.environment, s);
+  h.raw.prepare("UPDATE fiscal_documents SET series=?, number=?, cnf=?, access_key=NULL, previous_key=NULL, updated_at=? WHERE id=?").run(s, number, newCnf(number), nowIso(), id);
 }
 
 /** Nota que nem chegou a ter número: o cadastro não permite. Fica visível na pendência da venda. */

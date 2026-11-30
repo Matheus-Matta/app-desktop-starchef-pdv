@@ -9,7 +9,8 @@ import { randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import type { CatalogState, LoginResult, SessionInfo } from "../../shared/ipc.ts";
 import type { Handle } from "../database/index.ts";
 import { audit, DomainError } from "../services/common.ts";
-import { type Csc, fetchCsc, fetchKit, saveKit } from "../fiscal/kit.ts";
+import { adoptSeries, type Csc, fetchKit, fetchTerminalFiscal, saveKit } from "../fiscal/kit.ts";
+import { syncCancelled } from "../fiscal/cancelled.ts";
 import { ApiClient, ApiError, type Fetch, OfflineError, SessionExpired, type Tokens } from "./api.ts";
 import { catalogState, syncCatalog } from "./catalog.ts";
 import { fetchReference, saveReference } from "./reference.ts";
@@ -97,7 +98,7 @@ export class SessionService {
   info(): SessionInfo | null {
     if (!this.identity || !this.store) return null;
     const { userId, username, name, accountName, restaurantId, restaurantName } = this.identity;
-    return { userId, name: name || username, accountName, restaurantId, restaurantName, canDiscount: this.canDiscount, isAdmin: this.isAdmin, cashPassword: !!this.vault.cashAuth?.[restaurantId], terminal: this.d.installationId.replace(/-/g, "").slice(-6).toUpperCase(), mode: this.mode, catalog: catalogState(this.store) };
+    return { userId, name: name || username, accountName, restaurantId, restaurantName, canDiscount: this.canDiscount, canEditProducts: this.can("menu.manage"), isAdmin: this.isAdmin, cashPassword: !!this.vault.cashAuth?.[restaurantId], terminal: this.d.installationId.replace(/-/g, "").slice(-6).toUpperCase(), mode: this.mode, catalog: catalogState(this.store) };
   }
 
   /** Ao abrir o app: retoma a sessão guardada, dentro da validade offline. */
@@ -307,11 +308,17 @@ export class SessionService {
         });
         if (kit !== undefined && current()) saveKit(store, kit);
         // O CSC vem por rota própria (é segredo): StarChef antigo, sem a rota, não muda o guardado.
-        const csc = kit?.configId ? await fetchCsc(this.api, kit.configId).catch((e: unknown) => {
+        // A série deste terminal vem no mesmo pedido (o StarChef distribui): adotada aqui, a numeração segue nela.
+        const mine = Number((JSON.parse((store.raw.prepare("SELECT value FROM settings WHERE key='fiscal.terminal'").get() as { value: string } | undefined)?.value ?? "{}") as { series?: unknown }).series) || 0;
+        const terminal = kit?.configId ? await fetchTerminalFiscal(this.api, kit.configId, mine).catch((e: unknown) => {
           if (e instanceof ApiError || e instanceof OfflineError) return undefined;
           throw e;
         }) : undefined;
-        if (csc !== undefined && current()) await this.d.onCsc?.(id.restaurantId, csc).catch(() => undefined);
+        const csc = terminal?.csc;
+        if (terminal !== undefined && current()) await this.d.onCsc?.(id.restaurantId, terminal.csc).catch(() => undefined);
+        if (terminal?.series && kit && current()) adoptSeries(store, kit.environment, terminal.series);
+        // Notas deste terminal canceladas no StarChef (web, outro PDV): uma consulta, só havendo nota autorizada aqui.
+        if (current()) await syncCancelled(this.api, store).catch(() => undefined);
         // Sem rede não se sabe nada; com resposta, guarda se o StarChef entregou o CSC (a F8 diz o porquê quando não).
         if (kit?.configId && this.mode === "online" && current()) {
           store.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('fiscal.csc.route',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at")

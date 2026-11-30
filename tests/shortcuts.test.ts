@@ -30,3 +30,10 @@ test("diálogo aberto fica com o teclado; em campo só função, Ctrl e o declar
     [true, false, false, true, true, false, true]);
   assert.ok(SHORTCUTS.every((x) => !enabled(x, { ...c, hasModal: true })));
 });
+
+test("pagamento: desconto no item, cupom, taxa de serviço e valores rápidos têm tecla, sem colidir com a venda", () => {
+  assert.deepEqual([resolve(ev("d", { c: true }), "payment")?.id, resolve(ev("b", { c: true }), "payment")?.id, resolve(ev("t", { c: true }), "payment")?.id],
+    ["discount", "coupon", "service-fee"]);
+  assert.deepEqual([keyOf("discount", "payment"), keyOf("coupon"), keyOf("service-fee"), keyOf("quick-value")], ["Ctrl + D", "Ctrl + B", "Ctrl + T", "Ctrl + 1–4"]);
+  assert.equal(resolve(ev("b", { c: true }), "order"), null, "Ctrl + B fora do pagamento não faz nada");
+});

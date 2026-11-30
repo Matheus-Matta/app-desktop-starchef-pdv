@@ -107,6 +107,8 @@ export default function Checkout({ sale, operator, onAdd, onRemove, onFee, onFin
   const key = { method, done, cents, typed, pinpad, choose, confirm, typeCents };
   const keys = useRef(key);
   keys.current = key;
+  /** Atalhos dos botões da tela (cupom, taxa, valores rápidos): preenchido abaixo, quando os valores existem. */
+  const more = useRef<{ quick: Cents[]; add: (v: Cents) => void; locked: boolean; fee: (() => void) | null }>({ quick: [], add: () => {}, locked: true, fee: null });
   useEffect(() => {
     let last = -400; // Enter segurado ou repetido não cobra duas vezes
     const onKey = (e: KeyboardEvent) => {
@@ -114,7 +116,22 @@ export default function Checkout({ sale, operator, onAdd, onRemove, onFee, onFin
       const k = keys.current, el = document.activeElement, own = el instanceof HTMLSelectElement || (el instanceof HTMLInputElement && el.type === "number"), text = isTextField(el);
       if (e.defaultPrevented || k.pinpad !== null || document.querySelector("[data-dialog]:not([data-page])")) return;
       if (m) { e.preventDefault(); if (!k.done) k.choose(m.id); return; }
+      const x = more.current;
+      // Ctrl + 1..4: os botões de valor (1 = valor exato).
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && /^[1-4]$/.test(e.key)) {
+        e.preventDefault();
+        const v = x.quick[Number(e.key) - 1];
+        if (v && !k.done && !e.repeat) x.add(v);
+        return;
+      }
       const id = resolve(e, "payment")?.id;
+      if (id === "coupon" || id === "service-fee") {
+        e.preventDefault();
+        if (x.locked) return; // com recebimento lançado, cupom e taxa ficam travados (como os botões)
+        if (id === "coupon") document.querySelector<HTMLInputElement>('[aria-label="Código do cupom"]')?.focus();
+        else x.fee?.();
+        return;
+      }
       if ((id === "next-payment-method" || id === "previous-payment-method") && !own) {
         e.preventDefault();
         const i = METHODS.findIndex((x) => x.id === k.method) + (id === "next-payment-method" ? 1 : -1);
@@ -141,6 +158,7 @@ export default function Checkout({ sale, operator, onAdd, onRemove, onFee, onFin
     for (const note of [500, 1000, 2000, 5000, 10_000, 20_000]) { const v = Math.ceil(t.remaining / note) * note; if (v > t.remaining) out.add(v); }
     return [...out].sort((a, b) => a - b).slice(0, 4);
   }, [t.remaining]);
+  more.current = { quick, add, locked: pinpad !== null || sale.payments.length > 0, fee: sale.fee ? () => onFee(!sale.fee!.on) : null };
 
   const tone = t.change > 0 ? "bg-brand-subtle border-brand-border [&_strong]:text-brand-text" : t.remaining > 0 ? "bg-warning-subtle border-transparent [&_strong]:text-warning-text" : "bg-success-subtle border-transparent [&_strong]:text-success-text";
   const service = sale.service;
@@ -180,7 +198,7 @@ export default function Checkout({ sale, operator, onAdd, onRemove, onFee, onFin
             {t.surcharges - t.fee > 0 && <Bill label="Acréscimo" value={`+ ${brl(t.surcharges - t.fee)}`} />}
             {sale.fee && (
               <div className="flex justify-between">
-                <dt><label className="flex items-center gap-2 text-muted"><input type="checkbox" aria-label="Taxa de serviço" checked={sale.fee.on} disabled={pinpad !== null || sale.payments.length > 0} onChange={(e) => onFee(e.target.checked)} /> Taxa de serviço {(sale.fee.bp / 100).toLocaleString("pt-BR")}%{!t.fee && " (retirada)"}</label></dt>
+                <dt><label className="flex items-center gap-2 text-muted"><input type="checkbox" aria-label="Taxa de serviço" checked={sale.fee.on} disabled={pinpad !== null || sale.payments.length > 0} onChange={(e) => onFee(e.target.checked)} /> Taxa de serviço {(sale.fee.bp / 100).toLocaleString("pt-BR")}%{!t.fee && " (retirada)"} <Kbd>{keyOf("service-fee")}</Kbd></label></dt>
                 <dd className="num font-semibold text-strong">{t.fee ? `+ ${brl(t.fee)}` : brl(0)}</dd>
               </div>
             )}
@@ -188,7 +206,7 @@ export default function Checkout({ sale, operator, onAdd, onRemove, onFee, onFin
               <dt className="text-[15px] font-bold text-strong">Total a pagar</dt><dd className="num text-[1.6rem] leading-none font-extrabold text-brand">{brl(t.total)}</dd>
             </div>
           </dl>
-          <div><Button variant="secondary" size="sm" icon="pi pi-percentage" disabled={pinpad !== null || sale.payments.length > 0} onClick={onDiscount}>Desconto no item</Button></div>
+          <div><Button variant="secondary" size="sm" icon="pi pi-percentage" disabled={pinpad !== null || sale.payments.length > 0} onClick={onDiscount}>Desconto no item <Kbd>{keyOf("discount", "payment")}</Kbd></Button></div>
         </div>
 
         <CouponBox sale={sale} locked={pinpad !== null || sale.payments.length > 0} onCoupon={onCoupon} />
@@ -219,16 +237,29 @@ export default function Checkout({ sale, operator, onAdd, onRemove, onFee, onFin
           </div>
         </div>
 
-        <div className="grid grid-cols-[1fr_auto] gap-2">
-          <label className="flex flex-col gap-1">
-            <span className="label">Forma de pagamento</span>
-            <select aria-label="Forma de pagamento" value={method} disabled={done || pinpad !== null} className="input" onChange={(e) => choose(e.target.value as S.PayMethod)}>
-              {METHODS.map((m) => <option key={m.id} value={m.id}>{METHOD_LABEL[m.id]}</option>)}
-            </select>
-          </label>
-          <label className="flex w-[92px] flex-col gap-1">
+        {/* As formas à vista, cada uma com a sua tecla (Alt + número; setas ↑ ↓ passam de uma a outra). */}
+        <div className="flex flex-col gap-1">
+          <span className="label flex items-baseline justify-between gap-2">Forma de pagamento<small className="text-[11px] font-normal text-muted">Alt + número · ↑ ↓</small></span>
+          <div role="radiogroup" aria-label="Forma de pagamento" className="grid grid-cols-[repeat(auto-fit,minmax(96px,1fr))] gap-1.5">
+            {METHODS.map((m) => {
+              const on = m.id === method;
+              return (
+                <button key={m.id} type="button" role="radio" aria-checked={on} tabIndex={-1} disabled={done || pinpad !== null} onClick={() => choose(m.id)}
+                  title={`${METHOD_LABEL[m.id]} (Alt + ${m.key})`}
+                  className={cx("flex h-11 items-center gap-1.5 rounded-lg border px-2 text-[13px] font-semibold transition-colors disabled:opacity-50 short:h-9",
+                    on ? "border-brand bg-brand-subtle text-brand-text" : "border-line bg-card text-strong hover:border-brand-border hover:bg-hover")}>
+                  <i className={cx(m.icon, "text-[14px]")} />
+                  <span className="min-w-0 flex-1 truncate text-left">{METHOD_LABEL[m.id]}</span>
+                  <Kbd>Alt + {m.key}</Kbd>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <div className="flex justify-end">
+          <label className="flex items-center gap-2">
             <span className="label">Dividir por</span>
-            <Input type="number" min={1} max={50} aria-label="Dividir por" className="num" value={people} disabled={done || pinpad !== null} onChange={(e) => { setTyped(false); setPeople(Math.min(50, Math.max(1, Math.floor(Number(e.target.value) || 1)))); }} />
+            <Input type="number" min={1} max={50} aria-label="Dividir por" className="num h-9 w-[72px]" value={people} disabled={done || pinpad !== null} onChange={(e) => { setTyped(false); setPeople(Math.min(50, Math.max(1, Math.floor(Number(e.target.value) || 1)))); }} />
           </label>
         </div>
         {!cash && !integrated && !done && (
@@ -251,7 +282,7 @@ export default function Checkout({ sale, operator, onAdd, onRemove, onFee, onFin
         {change > 0 && !done && <div className="flex items-center justify-between rounded-[10px] bg-success-subtle px-3 py-2 font-extrabold text-success-text short:py-1"><span>Troco</span><strong className="num text-[1.25rem]">{brl(change)}</strong></div>}
         {cash && !done && t.remaining > 0 && (
           <div className="grid grid-cols-4 gap-1.5">
-            {quick.map((v) => <button key={v} type="button" tabIndex={-1} onClick={() => add(v)} className="num h-[34px] rounded-lg border border-line bg-card text-[13px] font-bold text-strong hover:border-brand-border hover:bg-hover">{brl(v)}</button>)}
+            {quick.map((v, i) => <button key={v} type="button" tabIndex={-1} title={`Ctrl + ${i + 1}`} onClick={() => add(v)} className="num relative h-[34px] rounded-lg border border-line bg-card text-[13px] font-bold text-strong hover:border-brand-border hover:bg-hover">{brl(v)}<span className="absolute top-0.5 right-1 text-[9.5px] font-semibold text-muted">{i + 1}</span></button>)}
           </div>
         )}
         <div className="grid grid-cols-3 gap-1.5">
@@ -316,7 +347,7 @@ function CouponBox({ sale, locked, onCoupon }: { sale: S.Sale; locked: boolean; 
   const off = locked || busy;
   return (
     <div className="flex shrink-0 flex-col gap-2 rounded-[10px] border border-line-subtle bg-card px-3.5 py-2.5" aria-label="Cupom de desconto" role="group">
-      <div className="flex items-baseline justify-between"><span className="eyebrow">Cupom de desconto</span>{sale.coupon && <small className="num text-[12px] font-semibold text-success-text">{sale.coupon.code}{sale.coupon.name && ` · ${sale.coupon.name}`} · − {brl(sale.coupon.cents)}</small>}</div>
+      <div className="flex items-baseline justify-between"><span className="eyebrow">Cupom de desconto <Kbd>{keyOf("coupon")}</Kbd></span>{sale.coupon && <small className="num text-[12px] font-semibold text-success-text">{sale.coupon.code}{sale.coupon.name && ` · ${sale.coupon.name}`} · − {brl(sale.coupon.cents)}</small>}</div>
       <div className="flex items-start gap-1.5">
         <label className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-line-strong bg-sunken px-2.5 focus-within:border-brand">
           <i className="pi pi-ticket text-[13px] text-muted" />

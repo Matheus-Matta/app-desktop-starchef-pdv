@@ -336,3 +336,24 @@ test("reenvio da mesma venda não cria segunda nota", () => {
   r.sell("v1");
   assert.equal((r.h.raw.prepare("SELECT count(*) n FROM fiscal_documents").get() as { n: number }).n, 1);
 });
+
+test("número que já é de outra nota (613/539): pega o próximo e sai de novo, sem contingência; refazer vai para a série nova", async () => {
+  const TAKEN = ans(200, { situacao: "rejeitada", cstat: "613", motivo: "Chave de Acesso difere da existente em BD" });
+  const r = rig({ [E]: [TAKEN, ans(200, { situacao: "rejeitada", cstat: "539", motivo: "Duplicidade" }), OK] });
+  r.sell("v1");
+  await r.run();
+  const d = r.doc();
+  assert.deepEqual([d.status, d.series, d.number, d.tp_emis], ["authorized", 50, 9, "1"]);
+  assert.deepEqual(r.calls.map((c) => c.body.tp_emis), ["1", "1", "1"], "nunca em contingência: repetiria o número");
+  assert.notEqual(r.calls[0]!.body.ini, r.calls[2]!.body.ini);
+
+  // Refazer uma recusada antiga (sem a correção automática): número novo, na série que o terminal usa agora.
+  const old = rig({ [E]: [OK] });
+  old.sell("v1");
+  old.h.raw.prepare("UPDATE fiscal_documents SET status='rejected', message='613 Rejeicao: Chave de Acesso difere da existente em BD'").run();
+  setNextNumber(old.h, "2", 60, 1);
+  old.h.raw.prepare("UPDATE settings SET value=? WHERE key='fiscal.terminal'").run(JSON.stringify({ enabled: true, series: 60, cscId: "1" }));
+  old.svc.retry(old.h, old.doc().id, loadSale(old.h, "v1"), null);
+  await old.run();
+  assert.deepEqual([old.doc().status, old.doc().series, old.doc().number], ["authorized", 60, 1]);
+});

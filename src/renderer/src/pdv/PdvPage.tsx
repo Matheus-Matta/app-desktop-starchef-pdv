@@ -344,7 +344,8 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
     "new-sale": () => { show("sale"); if (sale.items.length > 0) setDlg("cancelSale"); },
     "pick-command": () => go("commands"),
     "read-clipboard": () => void window.starchef.barcode.readClipboard().then((r) => { if (r.ok && r.data) read(r.data); else pdv.say("warning", r.ok ? "O texto copiado não parece um código." : r.error); }, () => undefined),
-    discount,
+    // No pagamento, como o botão: só antes de lançar recebimentos (o diálogo volta para o pagamento ao fechar).
+    discount: () => (dlg === "pay" && sale.payments.length > 0 ? pdv.say("warning", "Retire os pagamentos lançados para dar desconto.") : discount()),
     surcharge: () => needItem("surcharge"),
     quantity: () => needItem("qty"),
     "item-options": () => editOptions(),
@@ -584,7 +585,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
           </section>
         </main>
 
-        {view === "products" && !isPage && <ProductsPanel input={search} stamp={session.catalog.at} text={lookup} setText={setLookup} step={category} onClose={() => show("sale")} />}
+        {view === "products" && !isPage && <ProductsPanel input={search} stamp={session.catalog.at} text={lookup} setText={setLookup} step={category} onClose={() => show("sale")} canEdit={session.canEditProducts} say={pdv.say} />}
         <CommandsDialog open={dlg === "commands" || dlg === "tables"} start={dlg === "tables" ? "tables" : "commands"} taken={taken} onClose={close} onCharge={(c, items) => {
           // tudo ou nada: metade da comanda na venda por engano seria pior que nenhuma
           return pdv.apply((s) => withFee(items.reduce((acc, i) => S.addItem(acc, { productId: i.productId, code: `C${c.number}`, description: i.description.slice(0, 180), unit: i.unit, unitCents: i.unitCents, qtyMilli: i.qtyMilli,

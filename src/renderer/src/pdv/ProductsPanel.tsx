@@ -1,18 +1,23 @@
-/** F7 — lista de produtos do catálogo local (desenho do STARRP): busca, categorias e tabela. Só para consultar: nada aqui entra na venda. */
+/**
+ * F7 — lista de produtos do catálogo local (desenho do STARRP): busca, categorias e tabela. Nada aqui entra na venda.
+ * Quem tem "Gerenciar cardápio" (`canEdit`) edita nome e preço pelo botão da linha (vai direto ao StarChef).
+ */
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
-import type { ProductPage } from "../../../shared/ipc.ts";
-import { brl } from "../../../shared/money.ts";
-import { cx, Empty, Table, Tag } from "../ui";
+import type { Product, ProductPage } from "../../../shared/ipc.ts";
+import { brl, parseMoney } from "../../../shared/money.ts";
+import { Button, cx, Dialog, Empty, Input, Kbd, Table, Tag } from "../ui";
 
 const PAGE = 100; // carrega mais ao rolar, até o último
 
-export default function ProductsPanel({ input, stamp, text, setText, step, onClose }: {
+export default function ProductsPanel({ input, stamp, text, setText, step, onClose, canEdit = false, say }: {
   input: RefObject<HTMLInputElement | null>;
   /** Muda quando o catálogo é baixado de novo. */
   stamp: string | null;
   text: string; setText: (text: string) => void; step: { n: number; delta: number }; onClose: () => void;
+  canEdit?: boolean; say?: (tone: "success" | "danger", message: string) => void;
 }) {
+  const [editing, setEditing] = useState<Product | null>(null);
   const [category, setCategory] = useState<string | null>(null);
   const [data, setData] = useState<ProductPage | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -69,7 +74,7 @@ export default function ProductsPanel({ input, stamp, text, setText, step, onClo
               {text || category ? "Tente outro nome, código ou categoria." : "Cadastre produtos no StarChef para vender aqui."}
             </Empty>
           ) : (
-            <Table cols={[["Código"], ["Cód. barras", "hidden 2xl:table-cell"], ["Produto"], ["Categoria", "hidden xl:table-cell"], ["Un"], ["Preço", "text-right"]]}>
+            <Table cols={[["Código"], ["Cód. barras", "hidden 2xl:table-cell"], ["Produto"], ["Categoria", "hidden xl:table-cell"], ["Un"], ["Preço", "text-right"], ...(canEdit ? [["", "w-0"] as [string, string]] : [])]}>
               {items.map((p) => (
                 <tr key={p.id} data-product={p.code} 
                   className={cx("hover:bg-hover", !p.counter && "text-subtle")}>
@@ -81,12 +86,58 @@ export default function ProductsPanel({ input, stamp, text, setText, step, onClo
                   <td className="num text-right font-bold whitespace-nowrap text-strong">
                     {p.requiresVariation && <small className="font-normal text-muted">a partir de </small>}{brl(p.unitCents + (p.requiresVariation && p.variations.length ? Math.min(...p.variations.map((v) => v.deltaCents)) : 0))}{p.unit === "KG" && <small className="font-normal text-muted"> / kg</small>}
                   </td>
+                  {canEdit && (
+                    <td className="text-right whitespace-nowrap">
+                      <Button size="sm" variant="ghost" icon="pi pi-pencil" aria-label={`Editar ${p.description}`} onClick={() => setEditing(p)}>Editar</Button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </Table>
           )}
       </div>
+      <EditProduct product={editing} onClose={() => setEditing(null)} onSaved={(p) => { setEditing(null); say?.("success", `${p.description} salvo no StarChef.`); void load(0); }} />
     </section>
+  );
+}
+
+/** Nome e preço de venda. Com promoção ativa no StarChef, o preço da venda continua o promocional. */
+function EditProduct({ product, onClose, onSaved }: { product: Product | null; onClose: () => void; onSaved: (p: Product) => void }) {
+  const [name, setName] = useState("");
+  const [price, setPrice] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!product) return;
+    setName(product.description);
+    setPrice((product.unitCents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 }));
+    setError(null);
+  }, [product]);
+  const save = async () => {
+    if (!product || busy) return;
+    const cents = parseMoney(price);
+    if (cents === null) return setError("Informe um preço válido.");
+    if (name.trim().length < 2) return setError("Informe o nome do produto.");
+    setBusy(true); setError(null);
+    const r = await window.starchef.catalog.update(product.id, { name: name.trim(), priceCents: cents }).catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
+    setBusy(false);
+    if (!r.ok) return setError(r.error);
+    onSaved(r.data);
+  };
+  const onEnter = (e: React.KeyboardEvent) => { if (e.key === "Enter") { e.preventDefault(); void save(); } };
+  return (
+    <Dialog open={product !== null} title="Editar produto" onClose={onClose} width={440}
+      footer={<><Button variant="secondary" onClick={onClose}>Voltar <Kbd>Esc</Kbd></Button>
+        <Button loading={busy} onClick={() => void save()}>Salvar no StarChef <Kbd>Enter</Kbd></Button></>}>
+      <div className="flex flex-col gap-3">
+        <p className="text-[12.5px] text-muted">Código {product?.code || "—"}{product?.ean ? ` · barras ${product.ean}` : ""}. Salva direto no StarChef e vale em todos os terminais na próxima sincronização.</p>
+        <label className="flex flex-col gap-1"><span className="label">Nome</span>
+          <Input autoFocus aria-label="Nome do produto" value={name} maxLength={180} autoComplete="off" onChange={(e) => { setName(e.target.value); setError(null); }} onKeyDown={onEnter} /></label>
+        <label className="flex flex-col gap-1"><span className="label">Preço de venda (R$){product?.unit === "KG" ? " por kg" : ""}</span>
+          <Input aria-label="Preço de venda" value={price} inputMode="decimal" autoComplete="off" className="num" onChange={(e) => { setPrice(e.target.value); setError(null); }} onKeyDown={onEnter} /></label>
+        {error && <p role="alert" className="text-[12.5px] font-semibold text-danger-text">{error}</p>}
+      </div>
+    </Dialog>
   );
 }
 

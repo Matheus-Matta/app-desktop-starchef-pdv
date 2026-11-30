@@ -14,7 +14,7 @@ import { tefApproval } from "../tef/service.ts";
 import * as V from "./voids.ts";
 import * as D from "./documents.ts";
 import { accessKey, buildIni, checkTotals, FiscalDocumentError, type Snapshot, snapshot, tzOffset } from "./ini.ts";
-import { cleanCnpj, type Csc, emissionFor, type FiscalKit, kitVersion, loadKit, missing } from "./kit.ts";
+import { cleanCnpj, type Csc, emissionFor, type FiscalKit, kitVersion, loadKit, missing, serverSeries } from "./kit.ts";
 
 export type TerminalFiscal = { enabled: boolean; series: number; cscId: string };
 type Deps = {
@@ -29,6 +29,10 @@ type Deps = {
 const CONTINGENCY_REASON = "Sem comunicacao com a SEFAZ no momento da venda";
 /** xJust da contingência quando a nota normal voltou com erro que não é de rede (rejeição, recusa do emissor). */
 const FAILURE_REASON = "Falha na autorizacao da NFC-e no momento da venda";
+/** Rejeições de número que já é de outra nota (539 duplicidade com chave diferente, 613 chave difere da existente). */
+const TAKEN = new Set(["539", "613"]);
+/** Números seguidos tentados sozinho antes de parar e pedir outra série. */
+const MAX_RENUMBER = 30;
 /**
  * Erro de schema que o comunicador (1c97370) devolve como "sem_comunicacao": a mensagem traz "http://www.portalfiscal…" e
  * o classificador dele confunde com rede. Sem isto, erro de cadastro viraria contingência.
@@ -61,7 +65,8 @@ export class FiscalService {
   /** Grava certificado, senha e CSC no comunicador (que confere senha, validade e CNPJ) e a série deste terminal. */
   async configure(h: Handle, input: FiscalSetup, pfx: Buffer | null, operatorId: string | null): Promise<void> {
     const kit = this.kit(h);
-    const { series, nextNumber } = input;
+    // A série dada pelo StarChef (3.2.6) vale sobre a digitada: é a que nenhum outro PDV usa.
+    const series = serverSeries(h) || input.series, { nextNumber } = input;
     if (!Number.isSafeInteger(series) || series < 1 || series > 889) throw new DomainError("Série inválida: use de 1 a 889.");
     if (kit.backendSeries.includes(series)) throw new DomainError(`A série ${series} já é usada pelo StarChef (loja ou nuvem). Escolha outra só para este terminal.`);
     if (!Number.isSafeInteger(nextNumber) || nextNumber < 1 || nextNumber > 999_999_999) throw new DomainError("Próximo número inválido.");
@@ -118,7 +123,7 @@ export class FiscalService {
       cloud: (h.raw.prepare("SELECT number n, cloud_fiscal c FROM sales WHERE cloud_fiscal IS NOT NULL ORDER BY completed_at DESC LIMIT 20").all() as { n: number; c: string }[])
         .map((r) => { const c = JSON.parse(r.c) as Record<string, string>; return { saleNumber: r.n, state: c.state ?? "", number: c.number ?? "", message: c.message ?? "", at: c.at ?? "" }; }),
       emission: emissionFor(kit, t.enabled),
-      enabled: t.enabled, series: t.series, nextNumber: next ?? 1, cscId: t.cscId, documents: D.recent(h), pending: D.pendingCount(h), sefaz: this.sefaz, kitVersion: kitVersion(h), contingencyDue: due ? new Date(Date.parse(due) + 86_400_000).toISOString() : null,
+      enabled: t.enabled, series: t.series, seriesFromServer: serverSeries(h) > 0, nextNumber: next ?? 1, cscId: t.cscId, documents: D.recent(h), pending: D.pendingCount(h), sefaz: this.sefaz, kitVersion: kitVersion(h), contingencyDue: due ? new Date(Date.parse(due) + 86_400_000).toISOString() : null,
     };
   }
 
@@ -277,6 +282,15 @@ export class FiscalService {
       return D.update(h, doc.id, { ...common, status: "contingency", tp_emis: "9", xml, qrcode: str(a.data.qrcode) || null, previous_key: doc.previous_key, contingency_at: this.now().toISOString(), message: "Emitida em contingência: transmitir em até 24 h.",
         next_attempt_at: new Date(this.now().getTime() + 60_000).toISOString() }, true);
     }
+    // O número já é de OUTRA nota na SEFAZ (outro terminal na mesma série, ou banco novo neste): contingência no mesmo
+    // número seria recusada igual. A nota pega o próximo número e sai de novo, já — até `MAX_RENUMBER` vezes.
+    if (situation === "rejeitada" && TAKEN.has(str(a.data.cstat)) && doc.attempts < MAX_RENUMBER) {
+      const old = `${doc.series}/${doc.number}`;
+      D.renumber(h, doc.id);
+      this.again = true;
+      return D.update(h, doc.id, { status: "pending", tp_emis: "1", attempts: doc.attempts + 1, next_attempt_at: null,
+        message: `O número ${old} já era de outra nota na SEFAZ (outro terminal com a mesma série?): emitida com o próximo número. Dê a cada PDV uma série só dele (F8 › Nota fiscal).` }, true);
+    }
     // Rejeitada não usa o número: a contingência sai com ele. Denegada usa (o número fica da SEFAZ): não há como repetir.
     if (situation === "rejeitada" && tpEmis === "1") {
       const fell = this.fallback(h, doc, doc.access_key, FAILURE_REASON);
@@ -402,6 +416,9 @@ export class FiscalService {
         D.createDocument(h, doc.sale_id, t.series, s);
       } else {
         if (voided === "done") D.renumber(h, id);
+        // Recusada porque o número já é de outra nota: refazer com o MESMO número dava a mesma recusa para sempre.
+        // Vai com o próximo da série atual do terminal (trocada na F8 depois do conflito, se for o caso).
+        else if (doc.status === "rejected" && TAKEN.has(doc.message.slice(0, 3))) D.renumber(h, id, t.series);
         if (s.environment !== doc.environment) throw new DomainError("O ambiente fiscal mudou: esta nota não pode ser refeita.");
         D.update(h, id, { status: "pending", tp_emis: "1", snapshot: JSON.stringify(s), kit_version: kitVersion(h)?.version ?? null, message: "", attempts: 0, next_attempt_at: null });
       }

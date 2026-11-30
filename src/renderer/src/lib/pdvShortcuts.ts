@@ -25,7 +25,8 @@ export type ActionId =
   | "payment" | "send-to-kitchen" | "print-receipt" | "new-sale" | "pick-command" | "read-clipboard" | "confirm"
   | "discount" | "surcharge" | "sale-customer" | "quantity" | "item-options" | "document" | "park" | "recover"
   | "move-selection-up" | "move-selection-down" | "increase-quantity" | "decrease-quantity" | "remove-item"
-  | "category-next" | "category-previous" | "payment-key-help" | "payment-direct" | "next-payment-method" | "previous-payment-method";
+  | "category-next" | "category-previous" | "payment-key-help" | "payment-direct" | "next-payment-method" | "previous-payment-method"
+  | "coupon" | "service-fee" | "quick-value";
 
 export type Trigger = { key: string; control?: boolean; shift?: boolean; alt?: boolean; label?: string };
 export type Shortcut = {
@@ -70,7 +71,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "new-sale", label: "Nova venda", description: "Começa uma venda. Com itens lançados, pede confirmação para descartar.", trigger: ctrl("n"), guardsRepeat: true, group: "Venda" },
   { id: "pick-command", label: "Informar comanda", description: "Abre as comandas para digitar o número à mão.", trigger: ctrl("i"), group: "Venda" },
   { id: "surcharge", label: "Acréscimo no item", description: "Acréscimo em reais no item selecionado.", trigger: ctrl("d", true), screens: order, requiresOrder: true, group: "Venda" },
-  { id: "discount", label: "Desconto no item", description: "Desconto em reais no item selecionado. Exige permissão.", trigger: ctrl("d"), screens: order, requiresOrder: true, group: "Venda" },
+  { id: "discount", label: "Desconto no item", description: "Desconto em reais no item selecionado. Exige permissão. No pagamento, antes de lançar os recebimentos.", trigger: ctrl("d"), screens: ["order", "payment"], requiresOrder: true, group: "Venda" },
   { id: "sale-customer", label: "Cliente da venda", description: "Escolhe ou cadastra o cliente da venda (balcão, retirada ou entrega).", trigger: ctrl("k"), screens: ["order", "payment"], group: "Venda" },
   { id: "document", label: "CPF/CNPJ na nota", description: "Informa o documento do consumidor.", trigger: ctrl("u"), screens: ["order", "payment"], group: "Venda" },
   { id: "recover", label: "Retomar venda guardada", description: "Abre a lista das vendas guardadas neste terminal.", trigger: ctrl("g", true), screens: order, group: "Venda" },
@@ -94,6 +95,9 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "next-payment-method", label: "Próxima forma de pagamento", description: "Seleciona a forma seguinte, mesmo com o cursor no valor.", trigger: { key: "ArrowDown", label: "Seta ↓" }, screens: payment, insideTextField: true, group: "Pagamento" },
   { id: "previous-payment-method", label: "Forma de pagamento anterior", description: "Seleciona a forma anterior, mesmo com o cursor no valor.", trigger: { key: "ArrowUp", label: "Seta ↑" }, screens: payment, insideTextField: true, group: "Pagamento" },
   { id: "payment-direct", label: "Escolher a forma direto", description: "1 dinheiro, 2 PIX, 3 crédito, 4 débito, 5 voucher.", trigger: { key: "1", alt: true, label: "1–5" }, screens: payment, documentedOnly: true, group: "Pagamento" },
+  { id: "coupon", label: "Cupom de desconto", description: "Leva o cursor ao código do cupom; Enter aplica. Antes de lançar os recebimentos.", trigger: ctrl("b"), screens: payment, insideTextField: true, group: "Pagamento" },
+  { id: "service-fee", label: "Taxa de serviço", description: "Inclui ou retira a taxa de serviço da venda (só com taxa na venda e antes dos recebimentos).", trigger: ctrl("t"), screens: payment, insideTextField: true, group: "Pagamento" },
+  { id: "quick-value", label: "Valor rápido", description: "Os botões de valor: 1 é o valor exato, os outros as notas acima dele. Registra na forma escolhida.", trigger: { key: "1", control: true, label: "1–4" }, screens: payment, documentedOnly: true, group: "Pagamento" },
 ];
 
 export const keysLabel = (t: Trigger) => [t.control && "Ctrl", t.shift && "Shift", t.alt && "Alt", t.label ?? t.key].filter(Boolean).join(" + ");

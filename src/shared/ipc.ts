@@ -43,6 +43,7 @@ export type SyncItem = {
 export type CatalogState = { products: number; at: string | null };
 export type SessionInfo = {
   userId: string; name: string; accountName: string; restaurantId: string; restaurantName: string; canDiscount: boolean;
+  /** "Gerenciar cardápio" (`menu.manage`): edita nome e preço do produto pelo PDV. */ canEditProducts: boolean;
   /** Administrador: vê o valor da gaveta. */ isAdmin: boolean;
   /** A loja tem senha do restaurante: quem não é gerente a digita para cancelar item ou venda. */ cashPassword: boolean; /** Código curto deste terminal. */ terminal: string;
   /** expired = o servidor recusou a sessão; a venda aberta continua, mas é preciso entrar de novo. */
@@ -76,7 +77,7 @@ export type FiscalStatusInfo = {
   emission?: "terminal" | "cloud" | "none";
   /** Notas pedidas à nuvem (StarChef) no envio das vendas, as mais recentes. */
   cloud?: { saleNumber: number; state: string; number: string; message: string; at: string }[];
-  enabled: boolean; series: number; nextNumber: number; cscId: string; documents: FiscalDoc[]; pending: number;
+  enabled: boolean; series: number; /** A série foi dada pelo StarChef: a F8 não deixa digitar. */ seriesFromServer?: boolean; nextNumber: number; cscId: string; documents: FiscalDoc[]; pending: number;
   /** Serviço da SEFAZ, consultado de tempos em tempos. */
   sefaz: { state: "unknown" | "online" | "offline"; message: string };
   /** Prazo da contingência mais antiga ainda não transmitida. */
@@ -158,6 +159,8 @@ export interface StarchefBridge {
     search(text: string): Promise<Result<Product[]>>;
     list(q: { text: string; category: string | null; offset: number; limit: number }): Promise<Result<ProductPage>>;
     sync(): Promise<Result<CatalogState>>;
+    /** Nome e preço de venda (centavos), direto no StarChef. Precisa de rede e de "Gerenciar cardápio". */
+    update(id: string, input: { name: string; priceCents: number }): Promise<Result<Product>>;
   };
   sales: {
     loadDrafts(): Promise<Result<Drafts>>;

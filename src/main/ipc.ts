@@ -5,7 +5,7 @@ import type { Handle } from "./database/index.ts";
 import type { Sale } from "../shared/sale.ts";
 import { loadReference } from "./backend/reference.ts";
 import type { CommercialSync } from "./sync/commercial.ts";
-import { findProduct, getProduct, listProducts, searchProducts } from "./backend/catalog.ts";
+import { findProduct, getProduct, listProducts, searchProducts, updateProduct } from "./backend/catalog.ts";
 import { PrinterError } from "./hardware/printers/transport.ts";
 import { ScaleError } from "./hardware/scales/manager.ts";
 import { cancelSale, type NoteCanceller, recentSales, saleDetail } from "./services/cancel.ts";
@@ -52,10 +52,16 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
   handle("session:choose", (id: string) => resultAsync(() => session.choose(id)));
   handle("session:logout", () => resultAsync(async () => { await session.logout(); return null; }));
   handle("catalog:find", (code: string) => result(() => findProduct(db(), code)));
-  handle("catalog:get", (id: string) => result(() => getProduct(db(), id)));
+  handle("catalog:get", (id: string) => result(() => getProduct(db(), id, true)));
   handle("catalog:list", (q: Parameters<typeof listProducts>[1]) => result(() => listProducts(db(), q ?? {})));
   handle("catalog:search", (text: string) => result(() => searchProducts(db(), text)));
   handle("catalog:sync", () => resultAsync(() => session.refreshCatalog()));
+  handle("catalog:update", (id: unknown, input: { name?: unknown; priceCents?: unknown }) => resultAsync(async () => {
+    session.need("editar produtos", "menu.manage");
+    const c = session.context();
+    if (!c || session.info()?.mode !== "online") throw new DomainError("Editar produto precisa de conexão com o StarChef.");
+    return updateProduct(c.api, c.h, String(id ?? ""), input ?? {});
+  }));
   handle("sales:load-drafts", () => result(() => sales.loadDrafts(db())));
   handle("sales:save-drafts", (drafts: { current: unknown; suspended: unknown[] }) =>
     result(() => { sales.saveDrafts(db(), { current: drafts?.current ?? null, suspended: drafts?.suspended }); return null; }));

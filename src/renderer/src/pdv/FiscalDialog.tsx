@@ -158,9 +158,11 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
               <label className="flex-1">Senha do certificado<Input type="password" autoComplete="off" aria-label="Senha do certificado" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
             </div>
             <p className="col-span-2 text-[12px] text-muted">O certificado e a senha vão para o Comunicador Fiscal e ficam só nele. O CSC{kit.cscId ? ` (ID ${kit.cscId})` : ""} vem do cadastro fiscal do StarChef e vai junto em cada nota.</p>
-            <label>Série deste terminal<Input aria-label="Série" value={series} inputMode="numeric" onChange={(e) => setSeries(e.target.value)} /></label>
+            <label>Série deste terminal<Input aria-label="Série" value={series} inputMode="numeric" disabled={info?.seriesFromServer} title={info?.seriesFromServer ? "Dada pelo StarChef: só deste PDV" : undefined} onChange={(e) => setSeries(e.target.value)} /></label>
             <label>Próximo número<Input aria-label="Próximo número" value={next} inputMode="numeric" onChange={(e) => setNext(e.target.value)} /></label>
-            <p className="col-span-2 text-[12px] text-muted">A série precisa ser só deste terminal. O StarChef já usa: {kit.backendSeries.join(", ")}.</p>
+            <p className="col-span-2 text-[12px] text-muted">{info?.seriesFromServer
+              ? "Série dada pelo StarChef: só este PDV a usa, então dois terminais nunca repetem número."
+              : `A série precisa ser só deste terminal. O StarChef já usa: ${kit.backendSeries.join(", ")}.`}</p>
             <label className="col-span-2 flex items-center gap-2"><input type="checkbox" aria-label="Emitir pelo Comunicador local" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> Emitir pelo Comunicador local (este PDV emite a NFC-e das suas vendas, contingência inclusive; desligado, a nuvem emite)</label>
           </div>
         </>

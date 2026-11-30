@@ -102,8 +102,9 @@ export function findProduct(h: Handle, code: string): Product | null {
   return null;
 }
 
-export function getProduct(h: Handle, id: string): Product | null {
-  const r = h.raw.prepare("SELECT * FROM products WHERE id = ?").get(String(id)) as DbRow | undefined;
+/** `counterOnly`: o caixa só lança o que é vendido no balcão; a comanda (mesa) ainda acha os outros. */
+export function getProduct(h: Handle, id: string, counterOnly = false): Product | null {
+  const r = h.raw.prepare(`SELECT * FROM products WHERE id = ?${counterOnly ? " AND counter = 1" : ""}`).get(String(id)) as DbRow | undefined;
   return r ? toProduct(r) : null;
 }
 
@@ -121,16 +122,34 @@ export function searchProducts(h: Handle, text: string): Product[] {
     .all(...args, term, term, prefix) as DbRow[]).map(toProduct);
 }
 
-/** Lista de produtos por página, todos os do catálogo, com as categorias. */
+/** Lista de produtos por página, só os vendáveis no balcão (os outros ficam sincronizados, mas não aparecem), com as categorias. */
 export function listProducts(h: Handle, q: { text?: unknown; category?: unknown; offset?: unknown; limit?: unknown }): ProductPage {
   const m = matching(q.text), args: string[] = [...m.args];
-  let where = m.where;
+  let where = `${m.where} AND counter = 1`;
   if (typeof q.category === "string") { where += " AND category = ?"; args.push(q.category); }
   const offset = Number.isSafeInteger(q.offset) && (q.offset as number) > 0 ? (q.offset as number) : 0;
   const limit = Number.isSafeInteger(q.limit) ? Math.min(200, Math.max(1, q.limit as number)) : 60;
   return {
     items: (h.raw.prepare(`SELECT * FROM products WHERE ${where} ORDER BY search, id LIMIT ? OFFSET ?`).all(...args, limit, offset) as (DbRow & { counter: number })[]).map((r) => ({ ...toProduct(r), counter: r.counter === 1 })),
     total: (h.raw.prepare(`SELECT count(*) n FROM products WHERE ${where}`).get(...args) as { n: number }).n,
-    categories: (h.raw.prepare("SELECT DISTINCT category c FROM products WHERE category <> '' ORDER BY category").all() as { c: string }[]).map((r) => r.c),
+    categories: (h.raw.prepare("SELECT DISTINCT category c FROM products WHERE category <> '' AND counter = 1 ORDER BY category").all() as { c: string }[]).map((r) => r.c),
   };
+}
+
+/**
+ * Edição simples no PDV (nome e preço de venda), para quem tem "Gerenciar cardápio" (`menu.manage`). Vai direto ao
+ * StarChef (PATCH /menu/products/{id}/) e só depois troca a cópia local, com o que ele devolveu: com promoção ativa,
+ * o preço que vale na venda continua o promocional.
+ */
+export async function updateProduct(api: ApiClient, h: Handle, id: string, input: { name?: unknown; priceCents?: unknown }): Promise<Product> {
+  const name = typeof input.name === "string" ? input.name.replace(/\s+/g, " ").trim() : "";
+  const cents = input.priceCents;
+  if (name.length < 2 || name.length > 180) throw new DomainError("Informe o nome do produto (2 a 180 letras).");
+  if (!Number.isSafeInteger(cents) || (cents as number) < 0 || (cents as number) > 99_999_999) throw new DomainError("Preço inválido.");
+  const local = h.raw.prepare("SELECT code, ean FROM products WHERE id=?").get(String(id)) as { code: string; ean: string } | undefined;
+  if (!local) throw new DomainError("Produto não encontrado neste terminal.");
+  const d = (await api.request("PATCH", `/menu/products/${encodeURIComponent(String(id))}/`, { name, sale_price: ((cents as number) / 100).toFixed(2) }, undefined)) as Record<string, unknown>;
+  const now = decimalToCents(d.current_price) ?? (cents as number), saved = typeof d.name === "string" && d.name.trim() ? d.name.trim().slice(0, 180) : name;
+  h.raw.prepare("UPDATE products SET name=?, unit_cents=?, search=?, synced_at=? WHERE id=?").run(saved, now, fold(`${saved} ${local.code} ${local.ean}`), nowIso(), String(id));
+  return getProduct(h, String(id))!;
 }
