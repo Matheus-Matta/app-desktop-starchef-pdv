@@ -9,7 +9,7 @@ import { keyOf } from "../lib/pdvShortcuts.ts";
 import { OptionsDialog } from "./OptionsDialog.tsx";
 import { WeighDialog } from "./WeighDialog.tsx";
 
-type Props = { open: boolean; start: "commands" | "tables"; taken: ReadonlySet<string>; onCharge: (command: Command, items: CommandItem[]) => string | null; onClose: () => void };
+type Props = { open: boolean; /** Falso: a loja cancela sem senha. */ needPassword?: boolean; start: "commands" | "tables"; taken: ReadonlySet<string>; onCharge: (command: Command, items: CommandItem[]) => string | null; onClose: () => void };
 /** Mesa 2 antes da 10. */
 const byNumber = (t: StoreTable[]) => [...t].sort((a, b) => a.number.localeCompare(b.number, "pt-BR", { numeric: true }));
 type Answer<T> = { ok: true; data: T } | { ok: false; error: string };
@@ -62,7 +62,7 @@ function TableCard({ m, onOpen, children }: { m: StoreTable; onOpen: (commandId:
   );
 }
 
-export function CommandsDialog({ open, start, taken, onCharge, onClose }: Props) {
+export function CommandsDialog({ open, needPassword = true, start, taken, onCharge, onClose }: Props) {
   const [tab, setTab] = useState<"commands" | "tables">("commands");
   const [list, setList] = useState<Command[]>([]);
   const [show, setShow] = useState<"all" | "busy" | "free">("all");
@@ -217,9 +217,9 @@ export function CommandsDialog({ open, start, taken, onCharge, onClose }: Props)
               ))}
             </Table></div>
             {voiding && (
-              <div className="mt-2 grid grid-cols-[2fr_1fr_auto] gap-2">
+              <div className={cx("mt-2 grid gap-2", needPassword ? "grid-cols-[2fr_1fr_auto]" : "grid-cols-[1fr_auto]")}>
                 <Input autoFocus aria-label="Motivo" placeholder={`Motivo (obrigatório): ${voiding.description}`} value={auth.reason} onChange={(e) => setAuth({ ...auth, reason: e.target.value })} />
-                <Input aria-label="Senha do restaurante" type="password" placeholder="Senha do restaurante" autoComplete="off" value={auth.cashPassword} onChange={(e) => setAuth({ ...auth, cashPassword: e.target.value })} />
+                {needPassword && <Input aria-label="Senha do restaurante" type="password" placeholder="Senha do restaurante" autoComplete="off" value={auth.cashPassword} onChange={(e) => setAuth({ ...auth, cashPassword: e.target.value })} />}
                 <Button variant="danger" onClick={() => { const i = voiding; setVoiding(null); void act(window.starchef.commands.voidItem(current.command.id, i.id, auth), "Item cancelado."); setAuth({ reason: "", cashPassword: "" }); }}>Cancelar item</Button>
               </div>
             )}

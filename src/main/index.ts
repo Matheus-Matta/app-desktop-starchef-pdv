@@ -215,7 +215,7 @@ if (!app.requestSingleInstanceLock()) {
     void warmVault();
     let store: string | null = null;
     operator = new SessionService({
-      apiUrl: () => getConfig().apiUrl, installationId: installationId(), vault, openStore, onLocalServer: saveLocalServer,
+      apiUrl: () => getConfig().apiUrl, installationId: installationId(), vault, openStore, onLocalServer: saveLocalServer, live: true,
       onCsc: (restaurant, csc) => (csc ? sealed.set(`fiscal.csc:${restaurant}`, JSON.stringify(csc)) : sealed.drop(`fiscal.csc:${restaurant}`)),
       onChange: (info) => {
         if (info && store !== info.restaurantId) {

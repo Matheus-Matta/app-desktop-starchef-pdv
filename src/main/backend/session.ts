@@ -13,6 +13,7 @@ import { adoptSeries, type Csc, fetchKit, fetchTerminalFiscal, saveKit } from ".
 import { syncCancelled } from "../fiscal/cancelled.ts";
 import { ApiClient, ApiError, type Fetch, OfflineError, SessionExpired, type Tokens } from "./api.ts";
 import { catalogState, syncCatalog } from "./catalog.ts";
+import { CatalogLive, pdvSocketUrl, type SocketFactory } from "./realtime.ts";
 import { fetchReference, saveReference } from "./reference.ts";
 import { cashProof, Grants, type Purpose, verifyDjangoHash } from "../security/approval.ts";
 
@@ -32,6 +33,8 @@ export type SessionDeps = {
   /** CSC do cadastro fiscal da loja, para ir em cada pedido ao comunicador (null = o StarChef não tem). */
   onCsc?: (restaurantId: string, csc: Csc | null) => Promise<void>;
   now?: () => number; fetch?: Fetch; syncEveryMs?: number;
+  /** Catálogo ao vivo pelo canal do PDV. Desligado nos testes que não o pedem. */
+  live?: boolean | SocketFactory;
 };
 
 export const OFFLINE_DAYS = 7;
@@ -52,6 +55,8 @@ export class SessionService {
   private pending: { user: Record<string, unknown>; tokens: Tokens; login: string; password: string; options: Map<string, string> } | null = null;
   private timer: NodeJS.Timeout | null = null;
   private syncing: Promise<CatalogState> | null = null;
+  private products: Promise<void> | null = null;
+  private live: CatalogLive | null = null;
   private tries = { n: 0, until: 0 };
   private approvalTries = { n: 0, until: 0 };
   readonly grants: Grants;
@@ -90,6 +95,10 @@ export class SessionService {
   get operatorName(): string { return this.identity ? this.identity.name || this.identity.username : ""; }
   /** Cancelar item ou venda em andamento: quem não é gerente digita a senha, se a loja tiver uma. */
   get needsPassword(): boolean { return !this.canDiscount && !!this.identity && !!this.vault.cashAuth?.[this.identity.restaurantId]; }
+  /** "Cancelar item e pedido sem senha", da loja no StarChef (`/pdv/config/`). Guardado: vale sem rede, como da última vez. */
+  get cancelFree(): boolean {
+    return (this.store?.raw.prepare("SELECT value FROM settings WHERE key='store.cancel_without_password'").get() as { value: string } | undefined)?.value === "1";
+  }
   need(what: string, ...codes: string[]) { if (!this.can(...codes)) throw new DomainError(`Seu usuário não tem permissão para ${what}.`); }
   /** Contexto para as filas, ou null fora de sessão. */
   context() { return this.identity && this.store ? { h: this.store, api: this.api, operatorId: this.identity.userId, restaurantId: this.identity.restaurantId } : null; }
@@ -98,7 +107,7 @@ export class SessionService {
   info(): SessionInfo | null {
     if (!this.identity || !this.store) return null;
     const { userId, username, name, accountName, restaurantId, restaurantName } = this.identity;
-    return { userId, name: name || username, accountName, restaurantId, restaurantName, canDiscount: this.canDiscount, canEditProducts: this.can("menu.manage"), isAdmin: this.isAdmin, cashPassword: !!this.vault.cashAuth?.[restaurantId], terminal: this.d.installationId.replace(/-/g, "").slice(-6).toUpperCase(), mode: this.mode, catalog: catalogState(this.store) };
+    return { userId, name: name || username, accountName, restaurantId, restaurantName, canDiscount: this.canDiscount, canEditProducts: this.can("menu.manage"), isAdmin: this.isAdmin, cashPassword: !!this.vault.cashAuth?.[restaurantId], terminal: this.d.installationId.replace(/-/g, "").slice(-6).toUpperCase(), cancelFree: this.cancelFree, mode: this.mode, catalog: catalogState(this.store) };
   }
 
   /** Ao abrir o app: retoma a sessão guardada, dentro da validade offline. */
@@ -133,7 +142,41 @@ export class SessionService {
     if (this.timer) clearInterval(this.timer);
     this.timer = setInterval(() => void this.refreshCatalog().catch(() => undefined), this.d.syncEveryMs ?? 5 * 60_000);
     this.timer.unref?.(); // não segura o processo aberto
+    this.startLive(identity);
     this.d.onChange(this.info());
+  }
+
+  /** Preço, produto ou promoção salvo no StarChef chega aqui em segundos (o canal só avisa; quem lê é `refreshProducts`). */
+  private startLive(identity: Identity) {
+    this.live?.stop();
+    this.live = null;
+    if (!this.d.live) return;
+    this.live = new CatalogLive({
+      url: () => pdvSocketUrl(this.d.apiUrl(), identity.restaurantId),
+      token: async (renew) => (this.identity === identity && this.sameServer() ? this.api.accessToken(renew) : null),
+      refresh: () => this.refreshProducts(),
+      ...(typeof this.d.live === "function" ? { socket: this.d.live } : {}),
+    });
+    this.live.start();
+  }
+
+  /** Só o catálogo, sem kit fiscal nem cadastros: é o que o aviso do canal muda. Espera a sincronização completa em curso. */
+  refreshProducts(): Promise<void> {
+    return (this.products ??= (async () => {
+      await this.syncing?.catch(() => undefined);
+      const id = this.identity, store = this.store;
+      if (!id || !store) return;
+      try {
+        await syncCatalog(this.api, store, id.restaurantId);
+        if (this.identity === id && this.store === store) {
+          this.mode = "online";
+          this.d.onChange(this.info());
+        }
+      } catch (e) {
+        if (this.identity === id && e instanceof OfflineError) this.setMode("offline");
+        throw e;
+      }
+    })().finally(() => { this.products = null; }));
   }
 
   private setMode(mode: SessionInfo["mode"]) {
@@ -335,7 +378,12 @@ export class SessionService {
           throw e;
         })) as Record<string, unknown> | null;
         // administrador sem loja no perfil recebe restaurant nulo: não diz nada sobre esta
-        if (pdv?.restaurant === id.restaurantId && current()) this.d.onLocalServer?.(str(pdv.ip_server_local));
+        if (pdv?.restaurant === id.restaurantId && current()) {
+          this.d.onLocalServer?.(str(pdv.ip_server_local));
+          // StarChef anterior (sem o campo): pede senha, como sempre.
+          store.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('store.cancel_without_password',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at")
+            .run(pdv.cancel_without_password === true ? "1" : "0", new Date().toISOString());
+        }
         if (current()) {
           await this.persist({ ...this.vault, offline: this.vault.offline.map((c) => (c.userId === id.userId && c.restaurantId === id.restaurantId ? { ...c, lastOnlineAt: this.now() } : c)) });
           this.mode = "online";
@@ -369,6 +417,8 @@ export class SessionService {
   }
 
   closeStore() {
+    this.live?.stop();
+    this.live = null;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.store?.raw.close();

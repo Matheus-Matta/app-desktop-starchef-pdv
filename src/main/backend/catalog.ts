@@ -3,7 +3,7 @@
  * Busca igual à do PDV Flutter v3 (`code_lookup_service.dart`): `ean` exato e, na falta, `internal_code` exato.
  * É sempre a lista inteira: o preço muda sozinho com tabela de desconto, sem mexer em `updated_at`.
  */
-import type { CatalogState, Product, ProductPage } from "../../shared/ipc.ts";
+import type { CatalogState, Product, ProductEdit, ProductPage } from "../../shared/ipc.ts";
 import type { Handle } from "../database/index.ts";
 import { DomainError, nowIso } from "../services/common.ts";
 import type { ApiClient } from "./api.ts";
@@ -136,20 +136,41 @@ export function listProducts(h: Handle, q: { text?: unknown; category?: unknown;
   };
 }
 
+
+/** Lê o cadastro de agora no StarChef (não a cópia local: nela o preço já vem com a promoção aplicada). Sem rede: erro. */
+export async function loadProductEdit(api: ApiClient, id: string): Promise<ProductEdit> {
+  const d = (await api.request("GET", `/menu/products/${encodeURIComponent(String(id))}/`)) as Record<string, unknown>;
+  const price = decimalToCents(d.sale_price);
+  if (typeof d.name !== "string" || price === null) throw new DomainError("Resposta inesperada do StarChef.");
+  return { name: d.name, priceCents: price, promoCents: d.promotional_price == null ? null : decimalToCents(d.promotional_price),
+    code: String(d.internal_code ?? ""), ean: String(d.ean ?? ""), counter: d.available_for_counter !== false, active: d.is_active !== false };
+}
+
 /**
- * Edição simples no PDV (nome e preço de venda), para quem tem "Gerenciar cardápio" (`menu.manage`). Vai direto ao
- * StarChef (PATCH /menu/products/{id}/) e só depois troca a cópia local, com o que ele devolveu: com promoção ativa,
- * o preço que vale na venda continua o promocional.
+ * Edição simples no PDV, para quem tem "Gerenciar cardápio" (`menu.manage`): nome, preço, preço promocional, códigos,
+ * balcão e ativo. Vai direto ao StarChef (PATCH /menu/products/{id}/) e só depois troca a cópia local, com o que ele
+ * devolveu (o preço que vale é o que ele calcula). Desativado ou fora do balcão some da lista daqui.
  */
-export async function updateProduct(api: ApiClient, h: Handle, id: string, input: { name?: unknown; priceCents?: unknown }): Promise<Product> {
+export async function updateProduct(api: ApiClient, h: Handle, restaurantId: string, id: string, input: Partial<Record<keyof ProductEdit, unknown>>): Promise<Product | null> {
   const name = typeof input.name === "string" ? input.name.replace(/\s+/g, " ").trim() : "";
-  const cents = input.priceCents;
+  const money = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= 99_999_999;
   if (name.length < 2 || name.length > 180) throw new DomainError("Informe o nome do produto (2 a 180 letras).");
-  if (!Number.isSafeInteger(cents) || (cents as number) < 0 || (cents as number) > 99_999_999) throw new DomainError("Preço inválido.");
-  const local = h.raw.prepare("SELECT code, ean FROM products WHERE id=?").get(String(id)) as { code: string; ean: string } | undefined;
-  if (!local) throw new DomainError("Produto não encontrado neste terminal.");
-  const d = (await api.request("PATCH", `/menu/products/${encodeURIComponent(String(id))}/`, { name, sale_price: ((cents as number) / 100).toFixed(2) }, undefined)) as Record<string, unknown>;
-  const now = decimalToCents(d.current_price) ?? (cents as number), saved = typeof d.name === "string" && d.name.trim() ? d.name.trim().slice(0, 180) : name;
-  h.raw.prepare("UPDATE products SET name=?, unit_cents=?, search=?, synced_at=? WHERE id=?").run(saved, now, fold(`${saved} ${local.code} ${local.ean}`), nowIso(), String(id));
-  return getProduct(h, String(id))!;
+  if (!money(input.priceCents)) throw new DomainError("Preço inválido.");
+  const price = input.priceCents as number, promo = input.promoCents ?? null;
+  if (promo !== null && (!money(promo) || (promo as number) <= 0)) throw new DomainError("Preço promocional inválido.");
+  if (promo !== null && (promo as number) >= price) throw new DomainError("O preço promocional precisa ser menor que o preço de venda.");
+  const code = typeof input.code === "string" ? input.code.trim().slice(0, 64) : "", ean = typeof input.ean === "string" ? input.ean.replace(/\s+/g, "") : "";
+  // A regra fina (dígito verificador, repetido) é do StarChef: a recusa dele volta como mensagem no diálogo.
+  if (ean && !/^\d{1,32}$/.test(ean)) throw new DomainError("Código de barras: só números (até 32).");
+  if (!h.raw.prepare("SELECT 1 FROM products WHERE id=?").get(String(id))) throw new DomainError("Produto não encontrado neste terminal.");
+  const reais = (c: number) => (c / 100).toFixed(2);
+  const d = await api.request("PATCH", `/menu/products/${encodeURIComponent(String(id))}/`, { name, sale_price: reais(price), promotional_price: promo === null ? null : reais(promo as number),
+    internal_code: code, ean, available_for_counter: input.counter !== false, is_active: input.active !== false }, undefined);
+  const row = toRow(d, restaurantId), at = nowIso();
+  h.raw.transaction(() => {
+    h.raw.prepare("DELETE FROM products WHERE id=?").run(String(id));
+    if (row) h.raw.prepare("INSERT INTO products (id, code, ean, name, search, unit, unit_cents, category, requires_variation, counter, fiscal_profile_id, options, sector_id, sector_name, synced_at) VALUES (@id,@code,@ean,@name,@search,@unit,@cents,@category,@variation,@counter,@profile,@options,@sector,@sectorName,@at)")
+      .run({ ...row, search: fold(`${row.name} ${row.code} ${row.ean}`), at });
+  })();
+  return row ? getProduct(h, row.id) : null;
 }

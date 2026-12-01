@@ -585,8 +585,8 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
           </section>
         </main>
 
-        {view === "products" && !isPage && <ProductsPanel input={search} stamp={session.catalog.at} text={lookup} setText={setLookup} step={category} onClose={() => show("sale")} canEdit={session.canEditProducts} say={pdv.say} />}
-        <CommandsDialog open={dlg === "commands" || dlg === "tables"} start={dlg === "tables" ? "tables" : "commands"} taken={taken} onClose={close} onCharge={(c, items) => {
+        {view === "products" && !isPage && <ProductsPanel input={search} stamp={session.catalog.at} text={lookup} setText={setLookup} step={category} onClose={() => show("sale")} canEdit={session.canEditProducts} online={session.mode === "online"} say={pdv.say} />}
+        <CommandsDialog open={dlg === "commands" || dlg === "tables"} needPassword={!session.cancelFree} start={dlg === "tables" ? "tables" : "commands"} taken={taken} onClose={close} onCharge={(c, items) => {
           // tudo ou nada: metade da comanda na venda por engano seria pior que nenhuma
           return pdv.apply((s) => withFee(items.reduce((acc, i) => S.addItem(acc, { productId: i.productId, code: `C${c.number}`, description: i.description.slice(0, 180), unit: i.unit, unitCents: i.unitCents, qtyMilli: i.qtyMilli,
             command: { id: c.id, itemId: i.id, label: c.number.slice(0, 40) } }, crypto.randomUUID()), s)), `Comanda ${c.number} incluída na venda.`);
@@ -595,9 +595,9 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
           onReceipt={() => editing.sale && void window.starchef.printer.receipt(editing.sale.id).then((r) => { setEditError(r.ok ? null : r.error); if (r.ok) pdv.say("success", "Recibo enviado à impressora."); })}
           onNote={() => editing.sale && void window.starchef.printer.note(editing.sale.id).then((r) => { setEditError(r.ok ? null : r.error); if (r.ok) pdv.say("success", "NFC-e enviada à impressora."); })}
           onCancel={() => editing.sale && setCancelling(editing.sale)} />}
-        <CancelOrderDialog sale={cancelling} onClose={() => setCancelling(null)} onDone={(m) => { pdv.say("success", m); setEditing(null); void pdv.refresh(); }} />
+        <CancelOrderDialog sale={cancelling} needPassword={!session.cancelFree} onClose={() => setCancelling(null)} onDone={(m) => { pdv.say("success", m); setEditing(null); void pdv.refresh(); }} />
         <ServiceDialog open={dlg === "service"} service={sale.service ?? null} onClose={close} onPick={(x) => pdv.apply((s) => S.setService(s, x), x ? "Cliente definido." : "Cliente retirado.")} />
-        <OrdersDialog open={dlg === "orders"} onClose={close} onDone={(m) => { pdv.say("success", m); void pdv.refresh(); }}
+        <OrdersDialog open={dlg === "orders"} needPassword={!session.cancelFree} onClose={close} onDone={(m) => { pdv.say("success", m); void pdv.refresh(); }}
           onEdit={(order, s) => { ret.current = null; setDlg(null); setView("sale"); setEditError(null); setEditing({ order, sale: s }); }} />
         <KitchenDialog open={dlg === "kitchen"} onClose={close} />
         <ReportDialog open={dlg === "report"} onClose={close} />
@@ -644,7 +644,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
       <HelpDialog open={dlg === "help"} screen={helpScreen.current} hasOrder={t.count > 0} lastCode={lastCode} onClose={close} />
       <SearchDialog open={dlg === "search"} onClose={close} onPick={(p) => void setTimeout(() => pick(p))} />
       <RecoverDialog open={dlg === "recover"} parked={pdv.parked} onPick={pdv.recover} onClose={close} />
-      <ApprovalDialog open={dlg === "cancelSale"} title="Cancelar venda" purpose="cancel-sale" reason password={!session.canDiscount && session.cashPassword} danger confirmLabel="Cancelar venda" onClose={close}
+      <ApprovalDialog open={dlg === "cancelSale"} title="Cancelar venda" purpose="cancel-sale" reason password={!session.canDiscount && session.cashPassword && !session.cancelFree} danger confirmLabel="Cancelar venda" onClose={close}
         message={<>Descartar os {t.count} {t.count === 1 ? "item" : "itens"} e os pagamentos desta venda ({brl(t.total)})?</>}
         onApproved={async (grant, reason) => {
           if (sale.payments.some((p) => p.tefId)) return "Remova antes o pagamento TEF (na tela de pagamento): ele precisa ser desfeito.";
@@ -653,7 +653,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
           pdv.discard();
           return null;
         }} />
-      <ApprovalDialog open={dlg === "cancelItem"} title={`Cancelar item ${target?.seq ?? ""}`} purpose="cancel-item" detail={target?.description} reason password={!session.canDiscount && session.cashPassword} danger confirmLabel="Cancelar item" onClose={close}
+      <ApprovalDialog open={dlg === "cancelItem"} title={`Cancelar item ${target?.seq ?? ""}`} purpose="cancel-item" detail={target?.description} reason password={!session.canDiscount && session.cashPassword && !session.cancelFree} danger confirmLabel="Cancelar item" onClose={close}
         message={target && <><strong className="text-strong">{target.description}</strong> — {formatQty(target.qtyMilli, target.unit)}{target.unit === "KG" ? " kg" : " ×"} {brl(S.netOf(target))}</>}
         onApproved={async (grant, reason) => {
           const item = target;

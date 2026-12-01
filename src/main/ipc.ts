@@ -5,7 +5,7 @@ import type { Handle } from "./database/index.ts";
 import type { Sale } from "../shared/sale.ts";
 import { loadReference } from "./backend/reference.ts";
 import type { CommercialSync } from "./sync/commercial.ts";
-import { findProduct, getProduct, listProducts, searchProducts, updateProduct } from "./backend/catalog.ts";
+import { findProduct, getProduct, listProducts, loadProductEdit, searchProducts, updateProduct } from "./backend/catalog.ts";
 import { PrinterError } from "./hardware/printers/transport.ts";
 import { ScaleError } from "./hardware/scales/manager.ts";
 import { cancelSale, type NoteCanceller, recentSales, saleDetail } from "./services/cancel.ts";
@@ -17,6 +17,7 @@ import { report } from "./services/reports.ts";
 import { parseOptions } from "../shared/sale.ts";
 import * as cash from "./services/cash.ts";
 import { audit, DomainError } from "./services/common.ts";
+import { ApiError, OfflineError } from "./backend/api.ts";
 import * as sales from "./services/sales.ts";
 
 export type Register = (channel: string, fn: (...args: never[]) => unknown) => void;
@@ -56,11 +57,18 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
   handle("catalog:list", (q: Parameters<typeof listProducts>[1]) => result(() => listProducts(db(), q ?? {})));
   handle("catalog:search", (text: string) => result(() => searchProducts(db(), text)));
   handle("catalog:sync", () => resultAsync(() => session.refreshCatalog()));
-  handle("catalog:update", (id: unknown, input: { name?: unknown; priceCents?: unknown }) => resultAsync(async () => {
+  // Editar produto: só com o StarChef respondendo (é lá que o cadastro muda). Sem rede, nem abre.
+  const editing = () => {
     session.need("editar produtos", "menu.manage");
     const c = session.context();
-    if (!c || session.info()?.mode !== "online") throw new DomainError("Editar produto precisa de conexão com o StarChef.");
-    return updateProduct(c.api, c.h, String(id ?? ""), input ?? {});
+    if (!c || session.info()?.mode !== "online") throw new DomainError("Editar produto precisa de conexão com o StarChef. Sem rede, não dá para editar.");
+    return c;
+  };
+  const offline = (e: unknown): never => { throw e instanceof OfflineError ? new DomainError("Sem conexão com o StarChef: não dá para editar agora.") : e instanceof ApiError ? new DomainError(e.message) : e; };
+  handle("catalog:edit-load", (id: unknown) => resultAsync(() => loadProductEdit(editing().api, String(id ?? "")).catch(offline)));
+  handle("catalog:update", (id: unknown, input: Record<string, unknown>) => resultAsync(async () => {
+    const c = editing();
+    return updateProduct(c.api, c.h, c.restaurantId, String(id ?? ""), input ?? {}).catch(offline);
   }));
   handle("sales:load-drafts", () => result(() => sales.loadDrafts(db())));
   handle("sales:save-drafts", (drafts: { current: unknown; suspended: unknown[] }) =>
@@ -97,13 +105,13 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
   handle("sales:discarded", (saleId: unknown, reason: unknown, grant: unknown) => result(() => {
     const why = typeof reason === "string" ? reason.replace(/\s+/g, " ").trim().slice(0, 200) : "";
     if (why.length < 3) throw new DomainError("Informe o motivo do cancelamento.");
-    if (session.needsPassword && !session.grants.take(grant, "cancel-sale")) throw new DomainError("Cancelar a venda precisa da senha do restaurante.");
+    if (session.needsPassword && !session.cancelFree && !session.grants.take(grant, "cancel-sale")) throw new DomainError("Cancelar a venda precisa da senha do restaurante.");
     audit(db().db, "sale.discarded", "sale", typeof saleId === "string" ? saleId.slice(0, 64) : null, why, who());
     return null;
   }));
   handle("sales:item-cancel", (grant: unknown) => result(() => {
     db();
-    if (session.needsPassword && !session.grants.take(grant, "cancel-item")) throw new DomainError("Cancelar item precisa da senha do restaurante.");
+    if (session.needsPassword && !session.cancelFree && !session.grants.take(grant, "cancel-item")) throw new DomainError("Cancelar item precisa da senha do restaurante.");
     return null;
   }));
   handle("sales:detail", (id: unknown) => result(() => saleDetail(db(), id)));
@@ -112,11 +120,14 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
     const c = session.context();
     if (!c) throw new DomainError("Entre no sistema para continuar.");
     const text = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
-    const cashPassword = text(input?.cashPassword, 200);
-    if (!cashPassword) throw new DomainError("Informe a senha do restaurante.");
-    // A senha de agora no StarChef: uma senha trocada lá não pode cancelar a nota aqui e ser recusada depois.
-    if (!(await session.refreshCashAuth())) throw new DomainError("Não deu para conferir a senha do restaurante no StarChef agora. Tente de novo.");
-    session.grants.take(await session.approve(cashPassword, "cancel-order", text(input?.saleId, 64)), "cancel-order");
+    // A loja cancela sem senha: o StarChef autoriza pelo próprio operador. Senão, a senha de agora no StarChef: uma senha
+    // trocada lá não pode cancelar a nota aqui e ser recusada depois.
+    const cashPassword = session.cancelFree ? "" : text(input?.cashPassword, 200);
+    if (!session.cancelFree) {
+      if (!cashPassword) throw new DomainError("Informe a senha do restaurante.");
+      if (!(await session.refreshCashAuth())) throw new DomainError("Não deu para conferir a senha do restaurante no StarChef agora. Tente de novo.");
+      session.grants.take(await session.approve(cashPassword, "cancel-order", text(input?.saleId, 64)), "cancel-order");
+    }
     await cancelSale({ ...c, simulated: hooks.sync.simulated }, { saleId: text(input?.saleId, 64), reason: text(input?.reason, 300), cashPassword }, hooks.cancelNote);
     return null;
   }));

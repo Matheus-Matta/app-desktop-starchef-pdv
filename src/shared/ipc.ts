@@ -12,6 +12,8 @@ export const DEFAULT_CONFIG: AppConfig = { theme: "light", apiUrl: "https://api.
 export type Product = { id: string; code: string; ean: string; description: string; unit: Unit; unitCents: number; category: string; requiresVariation: boolean;
   variations: { id: string; name: string; deltaCents: number }[]; addons: { id: string; name: string; priceCents: number }[]; allowsNotes: boolean };
 /** `counter` falso: não se vende no balcão. */
+/** O que o PDV edita do produto (centavos). `promoCents` null: sem preço promocional. */
+export type ProductEdit = { name: string; priceCents: number; promoCents: number | null; code: string; ean: string; counter: boolean; active: boolean };
 export type ProductPage = { items: (Product & { counter: boolean })[]; total: number; categories: string[] };
 export type StationBusy = { operator: string; terminal: string; openedAt: string };
 /** Como o StarChef escreve o bloqueio (apps/payments/terminals.py, `occupied_message`). */
@@ -46,6 +48,7 @@ export type SessionInfo = {
   /** "Gerenciar cardápio" (`menu.manage`): edita nome e preço do produto pelo PDV. */ canEditProducts: boolean;
   /** Administrador: vê o valor da gaveta. */ isAdmin: boolean;
   /** A loja tem senha do restaurante: quem não é gerente a digita para cancelar item ou venda. */ cashPassword: boolean; /** Código curto deste terminal. */ terminal: string;
+  /** A loja ligou "Cancelar item e pedido sem senha" no StarChef: cancelar pede só o motivo, para qualquer usuário. */ cancelFree: boolean;
   /** expired = o servidor recusou a sessão; a venda aberta continua, mas é preciso entrar de novo. */
   mode: "online" | "offline" | "expired"; catalog: CatalogState;
 };
@@ -128,7 +131,7 @@ export type TefInfo = { provider: string | null; methods: string[]; pending: num
 export type TefPayment = { tefId: string; reference: string };
 export type SaleSummary = { id: string; number: number; totalCents: number; at: string; cancelled: boolean; cashOpen: boolean; sent: boolean; note: FiscalStatus | null };
 /** Autorização só pela senha do restaurante (a "senha de ações do caixa" do StarChef). */
-export type CancelInput = { saleId: string; reason: string; cashPassword: string };
+export type CancelInput = { saleId: string; reason: string; /** Vazia quando a loja cancela sem senha. */ cashPassword: string };
 export type CashDetail = { movements: { id: string; kind: "supply" | "withdrawal"; amountCents: number; reason: string; at: string; sent: boolean; approved: boolean }[]; sales: number; salesCents: number;
   /** Abertura com diferença esperando autorização no StarChef. */ openingPending: boolean;
   history: { id: string; openedAt: string; closedAt: string | null; openingCents: number; countedCents: number | null; differenceCents: number | null; status: string; /** abertura deste turno ainda espera autorização no StarChef */ openingPending?: boolean; /** fechamento com diferença esperando autorização */ closingPending?: boolean }[] };
@@ -159,8 +162,10 @@ export interface StarchefBridge {
     search(text: string): Promise<Result<Product[]>>;
     list(q: { text: string; category: string | null; offset: number; limit: number }): Promise<Result<ProductPage>>;
     sync(): Promise<Result<CatalogState>>;
-    /** Nome e preço de venda (centavos), direto no StarChef. Precisa de rede e de "Gerenciar cardápio". */
-    update(id: string, input: { name: string; priceCents: number }): Promise<Result<Product>>;
+    /** O cadastro de agora no StarChef, para editar. Precisa de rede e de "Gerenciar cardápio". */
+    editLoad(id: string): Promise<Result<ProductEdit>>;
+    /** Salva direto no StarChef. null: o produto saiu da lista daqui (desativado ou fora do balcão). */
+    update(id: string, input: ProductEdit): Promise<Result<Product | null>>;
   };
   sales: {
     loadDrafts(): Promise<Result<Drafts>>;

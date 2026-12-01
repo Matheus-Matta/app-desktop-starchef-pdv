@@ -13,20 +13,38 @@ test("código digitado: o exato primeiro, depois os que começam com ele, depois
   assert.deepEqual(searchProducts(h, "2").map((p) => p.code)[0], "21");
 });
 
-test("editar produto: nome e preço vão ao StarChef; a cópia local fica com o que ele devolveu (promoção continua valendo)", async () => {
-  const { updateProduct } = await import("../src/main/backend/catalog.ts");
+test("editar produto: lê o cadastro no StarChef, salva lá e a cópia local fica com o que ele devolveu", async () => {
+  const { loadProductEdit, updateProduct } = await import("../src/main/backend/catalog.ts");
   const h = open(":memory:");
-  h.raw.prepare("INSERT INTO products (id,code,ean,name,search,unit,unit_cents,category,requires_variation,counter,synced_at,options,sector_id,sector_name) VALUES ('p','10','789','Cenoura','cenoura 10 789','KG',500,'',0,1,'t','{\"variations\":[],\"addons\":[],\"notes\":true}',NULL,'')").run();
+  h.raw.prepare("INSERT INTO products (id,code,ean,name,search,unit,unit_cents,category,requires_variation,counter,synced_at,options,sector_id,sector_name) VALUES ('p','10','789','Cenoura','cenoura 10 789','KG',449,'',0,1,'t','{\"variations\":[],\"addons\":[],\"notes\":true}',NULL,'')").run();
   const sent: { m: string; path: string; body: unknown }[] = [];
-  const api = { request: async (m: string, path: string, body: unknown) => { sent.push({ m, path, body }); return { name: "Cenoura orgânica", current_price: "6.49" }; } } as unknown as import("../src/main/backend/api.ts").ApiClient;
-  const p = await updateProduct(api, h, "p", { name: "  Cenoura   orgânica ", priceCents: 699 });
-  assert.deepEqual(sent, [{ m: "PATCH", path: "/menu/products/p/", body: { name: "Cenoura orgânica", sale_price: "6.99" } }]);
-  assert.deepEqual([p.description, p.unitCents], ["Cenoura orgânica", 649], "com promoção, o preço da venda é o que o StarChef diz");
+  const back = (over: Record<string, unknown> = {}) => ({ id: "p", name: "Cenoura orgânica", restaurant: "R", restaurants: ["R"], internal_code: "11", ean: "7891000000017", current_price: "5.99", sale_price: "6.99", promotional_price: "5.99", is_active: true, available_for_counter: true, ...over });
+  let reply = back();
+  const api = { request: async (m: string, path: string, body: unknown) => { sent.push({ m, path, body }); return m === "GET" ? back({ name: "Cenoura", sale_price: "6.99", promotional_price: "4.49", internal_code: "10", ean: "789" }) : reply; } } as unknown as import("../src/main/backend/api.ts").ApiClient;
+
+  assert.deepEqual(await loadProductEdit(api, "p"), { name: "Cenoura", priceCents: 699, promoCents: 449, code: "10", ean: "789", counter: true, active: true },
+    "o preço de venda vem do cadastro, não o da venda (que já tem a promoção)");
+  const edit = { name: "  Cenoura   orgânica ", priceCents: 699, promoCents: 599, code: " 11 ", ean: "7891000000017", counter: true, active: true };
+  const p = await updateProduct(api, h, "R", "p", edit);
+  assert.deepEqual(sent.at(-1), { m: "PATCH", path: "/menu/products/p/", body: { name: "Cenoura orgânica", sale_price: "6.99", promotional_price: "5.99", internal_code: "11", ean: "7891000000017", available_for_counter: true, is_active: true } });
+  assert.deepEqual([p!.description, p!.unitCents, p!.code, p!.ean], ["Cenoura orgânica", 599, "11", "7891000000017"]);
   assert.deepEqual(searchProducts(h, "organica").map((x) => x.id), ["p"], "a busca acha pelo nome novo");
-  await assert.rejects(updateProduct(api, h, "p", { name: "x", priceCents: 100 }), /nome/);
-  await assert.rejects(updateProduct(api, h, "p", { name: "Cenoura", priceCents: -1 }), /Preço/);
-  await assert.rejects(updateProduct(api, h, "nao-existe", { name: "Cenoura", priceCents: 100 }), /não encontrado/);
-  assert.equal(sent.length, 1, "nada inválido sai daqui");
+
+  await updateProduct(api, h, "R", "p", { ...edit, promoCents: null });
+  assert.equal((sent.at(-1)!.body as { promotional_price: unknown }).promotional_price, null, "vazio tira a promoção");
+
+  reply = back({ is_active: false });
+  assert.equal(await updateProduct(api, h, "R", "p", { ...edit, active: false }), null, "desativado sai daqui");
+  assert.deepEqual(searchProducts(h, "cenoura"), []);
+
+  const before = sent.length;
+  h.raw.prepare("INSERT INTO products (id,code,ean,name,search,unit,unit_cents,category,requires_variation,counter,synced_at,options,sector_id,sector_name) VALUES ('q','1','','X','x','UN',100,'',0,1,'t','{\"variations\":[],\"addons\":[],\"notes\":true}',NULL,'')").run();
+  await assert.rejects(updateProduct(api, h, "R", "q", { ...edit, name: "x" }), /nome/);
+  await assert.rejects(updateProduct(api, h, "R", "q", { ...edit, priceCents: -1 }), /Preço/);
+  await assert.rejects(updateProduct(api, h, "R", "q", { ...edit, promoCents: 699 }), /menor que o preço/);
+  await assert.rejects(updateProduct(api, h, "R", "q", { ...edit, ean: "12ab" }), /barras/);
+  await assert.rejects(updateProduct(api, h, "R", "nao-existe", edit), /não encontrado/);
+  assert.equal(sent.length, before, "nada inválido sai daqui");
 });
 
 test("produto fora do balcão: fica sincronizado, mas não aparece na lista nem entra na venda", async () => {

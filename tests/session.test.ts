@@ -144,6 +144,16 @@ test("servidor da loja: só sugestão, e só para a loja desta sessão", async (
   assert.deepEqual(seen, ["http://192.168.0.9/api/v1"]);
 });
 
+test("cancelar sem senha: vem da loja no StarChef; StarChef antigo (sem o campo) continua pedindo", async () => {
+  const r = rig();
+  r.b.pdv = { restaurant: R1, cancel_without_password: true };
+  const s = r.make();
+  assert.equal((await ok(s)).cancelFree, true);
+  r.b.pdv = { restaurant: R1 };
+  await s.refreshCatalog();
+  assert.equal(s.info()!.cancelFree, false);
+});
+
 test("trocou de servidor: o token do anterior nunca é enviado ao novo", async () => {
   const r = rig();
   await ok(r.make());

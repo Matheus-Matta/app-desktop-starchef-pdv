@@ -62,8 +62,8 @@ export async function cancelSale(c: CancelContext, input: CancelInput, cancelNot
 async function run({ h, api, operatorId, simulated }: CancelContext, input: CancelInput, cancelNote: NoteCanceller) {
   const reason = String(input.reason ?? "").replace(/\s+/g, " ").trim();
   if (reason.length < 15 || reason.length > 255) throw new DomainError("Escreva o motivo com 15 a 255 caracteres (exigência da SEFAZ).");
-  // Só a senha do restaurante autoriza. Conferida pela sessão (com o hash recém-baixado) antes de chegar aqui; o StarChef confere de novo.
-  if (!input.cashPassword) throw new DomainError("Informe a senha do restaurante.");
+  // Senha do restaurante conferida pela sessão (com o hash recém-baixado) antes de chegar aqui; o StarChef confere de novo.
+  // Sem senha: a loja cancela sem senha, e é o StarChef quem decide (recusa se a opção foi desligada lá).
   const sale = h.raw.prepare("SELECT s.number, s.status, s.terminal_id t, c.status cash FROM sales s JOIN cash_sessions c ON c.id = s.cash_session_id WHERE s.id=?").get(input.saleId) as { number: number; status: string; t: string; cash: string } | undefined;
   if (!sale || sale.t !== terminalId(h.db as unknown as Q)) throw new DomainError("Venda não encontrada neste terminal.");
   if (sale.status === "cancelled") throw new DomainError("Esta venda já está cancelada.");
@@ -76,7 +76,7 @@ async function run({ h, api, operatorId, simulated }: CancelContext, input: Canc
   if (doc && ["pending", "sending", "uncertain", "contingency"].includes(doc.status)) throw new DomainError("A nota desta venda ainda não tem resposta da SEFAZ. Aguarde a autorização para cancelar.");
 
   // ANTES da SEFAZ: nota cancelada com venda de pé é o pior resultado possível.
-  const by = "senha do restaurante";
+  const by = input.cashPassword ? "senha do restaurante" : "operador (loja sem senha)";
   audit(h.db as unknown as Q, "sale.cancel.authorized", "sale", input.saleId, `por ${by}`.slice(0, 120), operatorId);
 
   if (doc?.status === "authorized") {
@@ -95,7 +95,7 @@ async function run({ h, api, operatorId, simulated }: CancelContext, input: Canc
   if (doc?.status === "cancelled" && !simulated) {
     await online(api.request("POST", "/invoices/register/", { order: input.saleId, cancelamento: { chave: doc.access_key, protocolo: doc.cancel_protocol, justificativa: doc.cancel_reason } }));
   }
-  await online(api.request("POST", `/orders/${input.saleId}/cancel/`, { reason, cash_password: input.cashPassword, print_on_terminal: true }));
+  await online(api.request("POST", `/orders/${input.saleId}/cancel/`, { reason, ...(input.cashPassword ? { cash_password: input.cashPassword } : {}), print_on_terminal: true }));
   if (!h.raw.open) return;
   h.raw.transaction(() => {
     h.raw.prepare("UPDATE sales SET status='cancelled', cancelled_at=?, cancel_reason=? WHERE id=?").run(nowIso(), reason, input.saleId);

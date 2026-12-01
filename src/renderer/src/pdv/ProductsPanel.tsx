@@ -1,21 +1,21 @@
 /**
  * F7 — lista de produtos do catálogo local (desenho do STARRP): busca, categorias e tabela. Nada aqui entra na venda.
- * Quem tem "Gerenciar cardápio" (`canEdit`) edita nome e preço pelo botão da linha (vai direto ao StarChef).
+ * Quem tem "Gerenciar cardápio" (`canEdit`) edita o básico do produto pelo botão da linha (direto no StarChef, só com rede).
  */
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
-import type { Product, ProductPage } from "../../../shared/ipc.ts";
+import type { Product, ProductEdit, ProductPage } from "../../../shared/ipc.ts";
 import { brl, parseMoney } from "../../../shared/money.ts";
 import { Button, cx, Dialog, Empty, Input, Kbd, Table, Tag } from "../ui";
 
 const PAGE = 100; // carrega mais ao rolar, até o último
 
-export default function ProductsPanel({ input, stamp, text, setText, step, onClose, canEdit = false, say }: {
+export default function ProductsPanel({ input, stamp, text, setText, step, onClose, canEdit = false, online = true, say }: {
   input: RefObject<HTMLInputElement | null>;
   /** Muda quando o catálogo é baixado de novo. */
   stamp: string | null;
   text: string; setText: (text: string) => void; step: { n: number; delta: number }; onClose: () => void;
-  canEdit?: boolean; say?: (tone: "success" | "danger", message: string) => void;
+  canEdit?: boolean; online?: boolean; say?: (tone: "success" | "danger", message: string) => void;
 }) {
   const [editing, setEditing] = useState<Product | null>(null);
   const [category, setCategory] = useState<string | null>(null);
@@ -88,7 +88,7 @@ export default function ProductsPanel({ input, stamp, text, setText, step, onClo
                   </td>
                   {canEdit && (
                     <td className="text-right whitespace-nowrap">
-                      <Button size="sm" variant="ghost" icon="pi pi-pencil" aria-label={`Editar ${p.description}`} onClick={() => setEditing(p)}>Editar</Button>
+                      <Button size="sm" variant="ghost" icon="pi pi-pencil" aria-label={`Editar ${p.description}`} disabled={!online} title={online ? undefined : "Sem conexão com o StarChef: editar precisa de rede."} onClick={() => setEditing(p)}>Editar</Button>
                     </td>
                   )}
                 </tr>
@@ -96,45 +96,73 @@ export default function ProductsPanel({ input, stamp, text, setText, step, onClo
             </Table>
           )}
       </div>
-      <EditProduct product={editing} onClose={() => setEditing(null)} onSaved={(p) => { setEditing(null); say?.("success", `${p.description} salvo no StarChef.`); void load(0); }} />
+      <EditProduct product={editing} onClose={() => setEditing(null)} onSaved={(name, kept) => { setEditing(null); say?.("success", kept ? `${name} salvo no StarChef.` : `${name} salvo no StarChef. Desativado ou fora do balcão: saiu da lista.`); void load(0); }} />
     </section>
   );
 }
 
-/** Nome e preço de venda. Com promoção ativa no StarChef, o preço da venda continua o promocional. */
-function EditProduct({ product, onClose, onSaved }: { product: Product | null; onClose: () => void; onSaved: (p: Product) => void }) {
-  const [name, setName] = useState("");
-  const [price, setPrice] = useState("");
+const money = (c: number | null) => (c === null ? "" : (c / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 }));
+type Form = Omit<ProductEdit, "priceCents" | "promoCents"> & { price: string; promo: string };
+
+/** O básico do cadastro, lido do StarChef ao abrir (a cópia local já tem a promoção aplicada no preço). Só com rede. */
+function EditProduct({ product, onClose, onSaved }: { product: Product | null; onClose: () => void; onSaved: (name: string, kept: boolean) => void }) {
+  const [form, setForm] = useState<Form | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
+    setForm(null); setError(null);
     if (!product) return;
-    setName(product.description);
-    setPrice((product.unitCents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2 }));
-    setError(null);
+    let live = true;
+    void window.starchef.catalog.editLoad(product.id).catch(() => ({ ok: false as const, error: "Processo principal sem resposta." })).then((r) => {
+      if (!live) return;
+      if (!r.ok) return setError(r.error);
+      const { priceCents, promoCents, ...rest } = r.data;
+      setForm({ ...rest, price: money(priceCents), promo: money(promoCents) });
+    });
+    return () => { live = false; };
   }, [product]);
+  const set = (patch: Partial<Form>) => { setForm((f) => (f ? { ...f, ...patch } : f)); setError(null); };
   const save = async () => {
-    if (!product || busy) return;
-    const cents = parseMoney(price);
-    if (cents === null) return setError("Informe um preço válido.");
-    if (name.trim().length < 2) return setError("Informe o nome do produto.");
+    if (!product || !form || busy) return;
+    const priceCents = parseMoney(form.price), promoCents = form.promo.trim() ? parseMoney(form.promo) : null;
+    if (priceCents === null) return setError("Informe um preço de venda válido.");
+    if (form.promo.trim() && promoCents === null) return setError("Preço promocional inválido (deixe vazio para não ter).");
+    if (promoCents !== null && promoCents >= priceCents) return setError("O preço promocional precisa ser menor que o preço de venda.");
+    if (form.name.trim().length < 2) return setError("Informe o nome do produto.");
     setBusy(true); setError(null);
-    const r = await window.starchef.catalog.update(product.id, { name: name.trim(), priceCents: cents }).catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
+    const r = await window.starchef.catalog.update(product.id, { name: form.name.trim(), priceCents, promoCents, code: form.code, ean: form.ean, counter: form.counter, active: form.active })
+      .catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
     setBusy(false);
     if (!r.ok) return setError(r.error);
-    onSaved(r.data);
+    onSaved(r.data?.description ?? form.name.trim(), r.data !== null);
   };
   const onEnter = (e: React.KeyboardEvent) => { if (e.key === "Enter") { e.preventDefault(); void save(); } };
+  const field = (label: string, key: "name" | "price" | "promo" | "code" | "ean", extra: Partial<React.ComponentProps<typeof Input>> = {}) => (
+    <label className="flex flex-col gap-1"><span className="label">{label}</span>
+      <Input aria-label={label} value={form?.[key] ?? ""} autoComplete="off" disabled={!form} onChange={(e) => set({ [key]: e.target.value })} onKeyDown={onEnter} {...extra} /></label>
+  );
+  const check = (label: string, key: "counter" | "active", hint: string) => (
+    <label className="flex items-start gap-2 text-[13px]"><input type="checkbox" aria-label={label} className="mt-0.5" checked={form?.[key] ?? false} disabled={!form} onChange={(e) => set({ [key]: e.target.checked })} />
+      <span><span className="font-semibold text-strong">{label}</span><br /><small className="text-[12px] text-muted">{hint}</small></span></label>
+  );
+  const kg = product?.unit === "KG" ? " por kg" : "";
   return (
-    <Dialog open={product !== null} title="Editar produto" onClose={onClose} width={440}
+    <Dialog open={product !== null} title={`Editar produto${product ? ` — ${product.description}` : ""}`} onClose={onClose} width={520}
       footer={<><Button variant="secondary" onClick={onClose}>Voltar <Kbd>Esc</Kbd></Button>
-        <Button loading={busy} onClick={() => void save()}>Salvar no StarChef <Kbd>Enter</Kbd></Button></>}>
+        <Button loading={busy} disabled={!form} onClick={() => void save()}>Salvar no StarChef <Kbd>Enter</Kbd></Button></>}>
       <div className="flex flex-col gap-3">
-        <p className="text-[12.5px] text-muted">Código {product?.code || "—"}{product?.ean ? ` · barras ${product.ean}` : ""}. Salva direto no StarChef e vale em todos os terminais na próxima sincronização.</p>
-        <label className="flex flex-col gap-1"><span className="label">Nome</span>
-          <Input autoFocus aria-label="Nome do produto" value={name} maxLength={180} autoComplete="off" onChange={(e) => { setName(e.target.value); setError(null); }} onKeyDown={onEnter} /></label>
-        <label className="flex flex-col gap-1"><span className="label">Preço de venda (R$){product?.unit === "KG" ? " por kg" : ""}</span>
-          <Input aria-label="Preço de venda" value={price} inputMode="decimal" autoComplete="off" className="num" onChange={(e) => { setPrice(e.target.value); setError(null); }} onKeyDown={onEnter} /></label>
+        <p className="text-[12.5px] text-muted">{form ? "Salva direto no StarChef e chega aos outros terminais em segundos." : error ? "" : "Lendo o cadastro no StarChef…"}</p>
+        {field("Nome", "name", { autoFocus: true, maxLength: 180 })}
+        <div className="grid grid-cols-2 gap-3">
+          {field(`Preço de venda (R$)${kg}`, "price", { inputMode: "decimal", className: "num" })}
+          {field(`Preço promocional (R$)${kg}`, "promo", { inputMode: "decimal", className: "num", placeholder: "Sem promoção" })}
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          {field("Código interno", "code", { maxLength: 64 })}
+          {field("Código de barras", "ean", { inputMode: "numeric", maxLength: 32 })}
+        </div>
+        {check("Disponível no balcão", "counter", "Desmarcado, sai da lista do PDV (a mesa e o garçom continuam vendo).")}
+        {check("Ativo", "active", "Desmarcado, o produto sai de todas as vendas.")}
         {error && <p role="alert" className="text-[12.5px] font-semibold text-danger-text">{error}</p>}
       </div>
     </Dialog>

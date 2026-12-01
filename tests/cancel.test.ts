@@ -129,7 +129,6 @@ test("recusas antes de qualquer chamada", async () => {
   }
   const r = rig();
   await assert.rejects(r.go({ reason: "curto" }), /15 a 255/);
-  await assert.rejects(r.go({ cashPassword: "" }), /senha do restaurante/);
   await assert.rejects(r.go({ saleId: "x" }), /não encontrada/);
   r.h.raw.prepare("UPDATE sync_outbox SET status='blocked' WHERE event_type='sale.completed'").run();
   await assert.rejects(r.go(), /não chegou ao StarChef/);
@@ -137,4 +136,14 @@ test("recusas antes de qualquer chamada", async () => {
   closeCash(r.h, { countedCents: 1, operatorId: "u" });
   await assert.rejects(r.go(), /já foi fechado/);
   assert.equal(r.steps.length, 0);
+});
+
+test("loja que cancela sem senha: o pedido vai sem cash_password e o StarChef autoriza pelo operador", async () => {
+  const r = rig(null);
+  await r.go({ cashPassword: "" });
+  assert.deepEqual(r.steps, ["/orders/ID/cancel/"]);
+  assert.equal("cash_password" in r.bodies.at(-1)!, false);
+  assert.deepEqual(r.state(), ["cancelled", undefined]);
+  const log = r.h.raw.prepare("SELECT detail FROM audit_logs WHERE action='sale.cancelled'").get() as { detail: string };
+  assert.match(log.detail, /loja sem senha/);
 });

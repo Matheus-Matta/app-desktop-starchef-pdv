@@ -32,6 +32,7 @@ const bridge: StarchefBridge = {
     search: (text) => ipcRenderer.invoke("catalog:search", text),
     list: (q) => ipcRenderer.invoke("catalog:list", q),
     sync: () => ipcRenderer.invoke("catalog:sync"),
+    editLoad: (id) => ipcRenderer.invoke("catalog:edit-load", id),
     update: (id, input) => ipcRenderer.invoke("catalog:update", id, input),
   },
   sales: {

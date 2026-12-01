@@ -237,29 +237,17 @@ export default function Checkout({ sale, operator, onAdd, onRemove, onFee, onFin
           </div>
         </div>
 
-        {/* As formas à vista, cada uma com a sua tecla (Alt + número; setas ↑ ↓ passam de uma a outra). */}
-        <div className="flex flex-col gap-1">
-          <span className="label flex items-baseline justify-between gap-2">Forma de pagamento<small className="text-[11px] font-normal text-muted">Alt + número · ↑ ↓</small></span>
-          <div role="radiogroup" aria-label="Forma de pagamento" className="grid grid-cols-[repeat(auto-fit,minmax(96px,1fr))] gap-1.5">
-            {METHODS.map((m) => {
-              const on = m.id === method;
-              return (
-                <button key={m.id} type="button" role="radio" aria-checked={on} tabIndex={-1} disabled={done || pinpad !== null} onClick={() => choose(m.id)}
-                  title={`${METHOD_LABEL[m.id]} (Alt + ${m.key})`}
-                  className={cx("flex h-11 items-center gap-1.5 rounded-lg border px-2 text-[13px] font-semibold transition-colors disabled:opacity-50 short:h-9",
-                    on ? "border-brand bg-brand-subtle text-brand-text" : "border-line bg-card text-strong hover:border-brand-border hover:bg-hover")}>
-                  <i className={cx(m.icon, "text-[14px]")} />
-                  <span className="min-w-0 flex-1 truncate text-left">{METHOD_LABEL[m.id]}</span>
-                  <Kbd>Alt + {m.key}</Kbd>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-        <div className="flex justify-end">
-          <label className="flex items-center gap-2">
+        {/* A tecla de cada forma (Alt + número) vai no próprio texto da opção. */}
+        <div className="grid grid-cols-[1fr_auto] gap-2">
+          <label className="flex flex-col gap-1">
+            <span className="label flex items-baseline justify-between gap-2">Forma de pagamento<small className="text-[11px] font-normal text-muted">Alt + número</small></span>
+            <select aria-label="Forma de pagamento" value={method} disabled={done || pinpad !== null} className="input" onChange={(e) => choose(e.target.value as S.PayMethod)}>
+              {METHODS.map((m) => <option key={m.id} value={m.id}>{`${METHOD_LABEL[m.id]}   (Alt + ${m.key})`}</option>)}
+            </select>
+          </label>
+          <label className="flex w-[92px] flex-col gap-1">
             <span className="label">Dividir por</span>
-            <Input type="number" min={1} max={50} aria-label="Dividir por" className="num h-9 w-[72px]" value={people} disabled={done || pinpad !== null} onChange={(e) => { setTyped(false); setPeople(Math.min(50, Math.max(1, Math.floor(Number(e.target.value) || 1)))); }} />
+            <Input type="number" min={1} max={50} aria-label="Dividir por" className="num" value={people} disabled={done || pinpad !== null} onChange={(e) => { setTyped(false); setPeople(Math.min(50, Math.max(1, Math.floor(Number(e.target.value) || 1)))); }} />
           </label>
         </div>
         {!cash && !integrated && !done && (

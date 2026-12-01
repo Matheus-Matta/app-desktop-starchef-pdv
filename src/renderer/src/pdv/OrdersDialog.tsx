@@ -14,7 +14,7 @@ const localDay = (iso: string) => { const d = new Date(iso); return `${d.getFull
 /** `sale`: feita neste terminal (o pedido no StarChef tem o mesmo id). `local`: ainda não veio na lista do StarChef. */
 type Row = OrderSummary & { sale?: SaleSummary; local?: boolean };
 
-export function OrdersDialog({ open, onDone, onEdit, onClose }: { open: boolean; onDone: (message: string) => void; onEdit: (order: OrderDetail, sale: SaleSummary | undefined) => void; onClose: () => void }) {
+export function OrdersDialog({ open, needPassword = true, onDone, onEdit, onClose }: { open: boolean; needPassword?: boolean; onDone: (message: string) => void; onEdit: (order: OrderDetail, sale: SaleSummary | undefined) => void; onClose: () => void }) {
   const [sales, setSales] = useState<SaleSummary[]>([]);
   const [target, setTarget] = useState<SaleSummary | null>(null);
   const [list, setList] = useState<OrderSummary[]>([]);
@@ -79,7 +79,7 @@ export function OrdersDialog({ open, onDone, onEdit, onClose }: { open: boolean;
   };
   const back = useCallback(() => { setDetail(null); setError(null); }, []);
   const cancelled = (m: string) => { onDone(m); setDetail(null); void load(); };
-  const cancelDialog = <CancelOrderDialog sale={target} onDone={cancelled} onClose={() => setTarget(null)} />;
+  const cancelDialog = <CancelOrderDialog sale={target} needPassword={needPassword} onDone={cancelled} onClose={() => setTarget(null)} />;
   if (open && detail) return (
     <>
       <OrderView order={detail} sale={mine} error={error} onReceipt={() => mine && void print("receipt", mine.id)} onNote={() => mine && void print("note", mine.id)}

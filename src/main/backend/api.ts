@@ -129,6 +129,12 @@ export class ApiClient {
     }
   }
 
+  /** O token para o canal em tempo real (que não passa por `request`). `renew`: o servidor recusou o atual. Sem sessão: null. */
+  async accessToken(renew = false): Promise<string | null> {
+    if (!this.tokens) return null;
+    return renew ? (await this.refresh()).access : this.tokens.access;
+  }
+
   async logout(): Promise<void> {
     const t = this.tokens;
     this.tokens = null;
