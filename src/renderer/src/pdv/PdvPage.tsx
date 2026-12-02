@@ -200,6 +200,9 @@ function MoreDialog({ open, onClose, onPick, onCatalog }: { open: boolean; onClo
 export default function PdvPage({ session, theme, onToggleTheme }: { session: SessionInfo; theme: "light" | "dark"; onToggleTheme: () => void }) {
   const pdv = usePdv(session.canDiscount);
   const { sale } = pdv;
+  // Catálogo relido: a venda aberta acompanha o preço de agora (e avisa).
+  const { reprice } = pdv;
+  useEffect(() => { if (session.catalog.at) void reprice(); }, [session.catalog.at, reprice]);
   const [dlg, setDlgState] = useState<Dlg>(null);
   /**
    * Todo diálogo aberto por cima do pagamento volta para ele ao fechar (como o CPF e o cliente): desconto com senha,

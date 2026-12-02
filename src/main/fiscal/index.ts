@@ -140,6 +140,8 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     return null;
   }));
   handle("fiscal:retry", (id: string) => resultAsync(async () => {
+    // Refazer depois de corrigir o produto ou o perfil no StarChef: baixa o cadastro de agora antes (sem rede, vale o guardado).
+    if (session.info()?.mode === "online") await session.refreshCatalog().catch(() => undefined);
     const h = session.handle(), doc = getDoc(h, String(id));
     service.retry(h, String(id), doc ? loadSale(h, doc.sale_id) : null, session.operatorId);
     kick();

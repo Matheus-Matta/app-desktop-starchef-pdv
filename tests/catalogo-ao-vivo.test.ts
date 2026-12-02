@@ -85,3 +85,27 @@ test("o WebSocket de verdade (o do Electron) leva o token no cabeçalho do hands
   live.stop();
   server.close();
 });
+
+test("perfil fiscal ou loja mudou: relê tudo (kit da nota); pedido ou comanda mudou: avisa as telas uma vez por rajada", async () => {
+  const { made, socket } = fakes();
+  const read: string[] = [];
+  let orders = 0;
+  const live = new CatalogLive({ url: () => "wss://h/ws/pdv/r/", token: async () => "T", refresh: async () => { read.push("produtos"); }, refreshAll: async () => { read.push("tudo"); },
+    orders: () => { orders++; }, socket, quietMs: 20, pingMs: 10_000 });
+  live.start();
+  await wait(5);
+  const s = made[0]!;
+  s.onopen!();
+  say(s, "model.updated", "invoices.fiscalprofile");
+  say(s, "model.updated", "menu.product");
+  await wait(40);
+  assert.deepEqual(read, ["tudo"], "a releitura completa já traz os produtos");
+  say(s, "model.updated", "menu.product");
+  await wait(40);
+  assert.deepEqual(read, ["tudo", "produtos"]);
+  for (const r of ["orders.order", "orders.orderitem", "orders.order", "restaurants.command"]) say(s, "model.updated", r);
+  await wait(400);
+  assert.equal(orders, 1);
+  assert.deepEqual(read, ["tudo", "produtos"], "pedido não relê o catálogo");
+  live.stop();
+});

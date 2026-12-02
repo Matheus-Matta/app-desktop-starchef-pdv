@@ -216,6 +216,7 @@ if (!app.requestSingleInstanceLock()) {
     let store: string | null = null;
     operator = new SessionService({
       apiUrl: () => getConfig().apiUrl, installationId: installationId(), vault, openStore, onLocalServer: saveLocalServer, live: true,
+      onOrders: () => { if (win && !win.isDestroyed()) win.webContents.send("orders:change"); },
       onCsc: (restaurant, csc) => (csc ? sealed.set(`fiscal.csc:${restaurant}`, JSON.stringify(csc)) : sealed.drop(`fiscal.csc:${restaurant}`)),
       onChange: (info) => {
         if (info && store !== info.restaurantId) {

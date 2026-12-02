@@ -47,18 +47,19 @@ test("forma de pagamento: tipo, subtipo no nome e sem exigir referência", () =>
   assert.equal(methodFor({ ...REF, methods: [{ id: "c", name: "Crédito", type: "card", reference: false }] }, "debit"), null);
 });
 
-test("caixa, venda, sangria e fechamento vão em ordem, com chave idempotente e UUIDs daqui", async () => {
+test("caixa, venda, sangria e fechamento: o caixa em ordem (a venda em paralelo), com chave idempotente e UUIDs daqui", async () => {
   const r = rig();
   r.cash();
   r.sell();
   addMovement(r.h, { kind: "withdrawal", amountCents: 500, reason: "troco", operatorId: "u1" });
   closeCash(r.h, { countedCents: 10800, operatorId: "u1" });
   await r.run();
-  assert.deepEqual(r.calls.map((c) => c.path), ["/cash-register/open/", "/orders/submit/", "/cash-register/rc1/withdrawal/", "/cash-register/rc1/close/"]);
+  // pista do caixa em ordem; a venda espera a abertura e vai na mesma passada, antes do fechamento
+  assert.deepEqual(r.calls.map((c) => c.path), ["/cash-register/open/", "/cash-register/rc1/withdrawal/", "/orders/submit/", "/cash-register/rc1/close/"]);
   assert.ok(r.status().every((s) => s.endsWith(":sent")));
   assert.deepEqual(r.calls[0]!.body, { cash_station: "st", opening_amount: "100.00" });
-  for (const i of [0, 2, 3]) assert.match(r.calls[i]!.key!, /^[0-9a-f-]{36}$/);
-  const b = r.calls[1]!.body as { id: string; items: unknown[]; payments: Record<string, unknown>[]; close: unknown; expected_total: string; order_type: string };
+  for (const i of [0, 1, 3]) assert.match(r.calls[i]!.key!, /^[0-9a-f-]{36}$/);
+  const b = r.calls[2]!.body as { id: string; items: unknown[]; payments: Record<string, unknown>[]; close: unknown; expected_total: string; order_type: string };
   assert.deepEqual([b.id, b.order_type, b.expected_total, b.items, b.close], ["v1", "counter", "13.00", [{ id: "v1i", product: "p", quantity: "2" }], { discount: "0.00", service_fee_enabled: false }]);
   assert.deepEqual([b.payments[0]!.id, b.payments[0]!.amount, b.payments[0]!.payment_method, b.payments[0]!.cash_register], ["v1p", "20.00", "m-cash", "rc1"]);
   assert.deepEqual(r.calls[3]!.body, { actual_amount: "108.00" });
@@ -131,6 +132,7 @@ test("500 numa operação não impede as seguintes; 503 para a fila", async () =
   for (const [code, sent] of [[500, true], [503, false]] as const) {
     const r = rig();
     r.cash();
+    await r.run();
     r.sell("v1");
     r.sell("v2");
     r.b.fail = (c) => (c.body?.id === "v1" ? new OfflineError("x", code) : null);
@@ -139,15 +141,22 @@ test("500 numa operação não impede as seguintes; 503 para a fila", async () =
   }
 });
 
-test("fechamento espera todas as vendas do caixa, inclusive a bloqueada", async () => {
+test("fechamento espera as vendas que ainda vão; a recusada não trava o caixa", async () => {
   const r = rig();
   r.cash();
-  r.sell();
+  r.sell("v1");
+  r.sell("v2");
   closeCash(r.h, { countedCents: 11300, operatorId: "u1" });
-  r.b.fail = (c) => (c.path === "/orders/submit/" ? new ApiError(400, "preço mudou") : null);
+  // v2 ainda no caminho (500): o fechamento espera
+  r.b.fail = (c) => (c.body?.id === "v1" ? new ApiError(400, "preço mudou") : c.body?.id === "v2" ? new OfflineError("x", 500) : null);
   await r.run();
-  assert.deepEqual(r.status(), ["cash.opened:sent", "sale.completed:blocked", "cash.closed:pending"]);
+  assert.deepEqual(r.status(), ["cash.opened:sent", "sale.completed:blocked", "sale.completed:failed", "cash.closed:pending"]);
+  assert.match(r.sync.list(r.h).find((i) => i.type === "cash.closed")!.reason!, /Fechamento espera \d operação/);
   assert.ok(!r.calls.some((c) => c.path.endsWith("/close/")));
+  // v2 chegou: o caixa fecha mesmo com a v1 recusada, que fica para o operador reenviar
+  r.b.fail = (c) => (c.body?.id === "v1" ? new ApiError(400, "preço mudou") : null);
+  await r.run(1e9);
+  assert.deepEqual(r.status(), ["cash.opened:sent", "sale.completed:blocked", "sale.completed:sent", "cash.closed:sent"]);
 });
 
 test("abertura que espera gerente: as vendas aguardam, sem bloquear, e seguem depois da aprovação", async () => {
@@ -251,4 +260,61 @@ test("desconto sem gerente é recusado na hora da venda, não depois", () => {
   const s = addPayment(setDiscount(addItem(newSale("v"), { productId: "p", code: "1", description: "C", unit: "UN", unitCents: 650 }, "i"), "i", 50), "cash", 600, "p");
   assert.throws(() => completeSale(r.h, s, "u1", undefined, false), /gerente/);
   assert.equal(completeSale(r.h, s, "u1", undefined, true).number, 1);
+});
+
+test("Enviar agora: fura a vez na fila dela, tenta já (até a recusada) e não pula o que o caixa precisa", async () => {
+  const r = rig();
+  r.cash();
+  await r.run();
+  r.sell("v1");
+  r.sell("v2");
+  r.sell("v3");
+  r.b.fail = (c) => (c.path === "/orders/submit/" ? new OfflineError("x", 503) : null); // sem rede para vendas
+  await r.run();
+  const id = (sale: string) => (r.h.raw.prepare("SELECT id FROM sync_outbox WHERE entity_id=?").get(sale) as { id: string }).id;
+  r.sync.prioritize(r.h, id("v3"), "u1");
+  r.sync.prioritize(r.h, id("v2"), "u1");
+  assert.deepEqual(r.sync.list(r.h).filter((i) => i.priority).length, 2);
+  r.b.fail = null;
+  const before = r.calls.length;
+  await r.run(); // sem esperar o intervalo: as pedidas vão já, a última pedida primeiro
+  assert.deepEqual(r.calls.slice(before).map((c) => c.body.id), ["v2", "v3"]);
+  assert.ok(!r.sync.list(r.h).some((i) => i.priority), "enviada não fica com a marca");
+  assert.throws(() => r.sync.prioritize(r.h, id("v2"), "u1"), /não está esperando/);
+});
+
+test("Refazer a venda recusada porque o produto mudou: cadastro de agora, mesmo valor cobrado (diferença vira acréscimo ou desconto)", async () => {
+  const r = rig();
+  r.cash();
+  await r.run();
+  const product = (id: string, name: string, unit: string, cents: number) => r.h.raw.prepare("INSERT OR REPLACE INTO products (id,code,ean,name,search,unit,unit_cents,category,requires_variation,counter,synced_at,options,sector_id,sector_name) VALUES (?,?,'',?,?,?,?,'',0,1,'t','{\"variations\":[],\"addons\":[],\"notes\":true}',NULL,'')").run(id, id, name, name, unit, cents);
+  let s = addItem(newSale("v1"), { productId: "m", code: "m", description: "Morango", unit: "KG", unitCents: 3000, qtyMilli: 350 }, "i1");
+  s = addItem(s, { productId: "p", code: "1", description: "Cola", unit: "UN", unitCents: 650, qtyMilli: 2000 }, "i2");
+  completeSale(r.h, addPayment(s, "cash", 2350, "pg"), "u1"); // 10,50 + 13,00
+  r.b.fail = (c) => (c.path === "/orders/submit/" ? new ApiError(400, "Produto 'morango' e vendido por unidade e nao aceita peso.") : null);
+  await r.run();
+  const id = (r.h.raw.prepare("SELECT id FROM sync_outbox WHERE entity_id='v1'").get() as { id: string }).id;
+  assert.throws(() => r.sync.redo(r.h, id, "u1"), /não está mais no cadastro/, "produto fora do cadastro daqui");
+  product("m", "Morango", "UN", 600);
+  product("p", "Cola", "UN", 700);
+  const text = r.sync.redo(r.h, id, "u1");
+  assert.match(text, /Morango: 0.35 kg → 1 un; Morango: R\$ 30,00 → R\$ 6,00; Cola: R\$ 6,50 → R\$ 7,00; acréscimo de R\$ 3,50/);
+  r.b.fail = null;
+  await r.run();
+  const body = r.calls.at(-1)!.body as { items: Record<string, unknown>[]; close: Record<string, unknown>; expected_total: string };
+  assert.deepEqual(body.items.map((i) => [i.product, i.quantity, i.weight_kg]), [["m", "1", undefined], ["p", "2", undefined]]);
+  assert.deepEqual([body.expected_total, body.close.service_fee, body.close.discount], ["23.50", "3.50", "0.00"], "o StarChef registra o que o cliente pagou");
+  assert.ok(r.status().every((x) => x.endsWith(":sent")));
+  assert.throws(() => r.sync.redo(r.h, id, "u1"), /Só a venda recusada/);
+
+  // ficou mais caro: a diferença vai como desconto
+  completeSale(r.h, addPayment(addItem(newSale("v2"), { productId: "p", code: "1", description: "Cola", unit: "UN", unitCents: 650 }, "j"), "cash", 650, "pg2"), "u1");
+  r.b.fail = (c) => (c.path === "/orders/submit/" ? new ApiError(409, "O total mudou") : null);
+  await r.run();
+  const id2 = (r.h.raw.prepare("SELECT id FROM sync_outbox WHERE entity_id='v2'").get() as { id: string }).id;
+  assert.match(r.sync.redo(r.h, id2, "u1"), /desconto de R\$ 0,50/);
+  r.b.fail = null;
+  await r.run();
+  const b2 = r.calls.at(-1)!.body as { close: Record<string, unknown>; expected_total: string };
+  assert.deepEqual([b2.expected_total, b2.close.discount], ["6.50", "0.50"]);
 });

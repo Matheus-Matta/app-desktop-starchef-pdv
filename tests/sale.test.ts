@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { lineTotal, parseMoney, parseQty } from "../src/shared/money.ts";
 import {
-  addItem, addPayment, canFinalize, cancelItem, configure, newSale, NO_OPTIONS, parseSale, removePayment, setOptions, setDiscount, setQuantity, totals, validDocument,
+  addItem, addPayment, canFinalize, cancelItem, configure, newSale, NO_OPTIONS, parseSale, removePayment, reprice, setOptions, setDiscount, setQuantity, totals, validDocument,
 } from "../src/shared/sale.ts";
 
 const cola = { productId: "p1", code: "7891", description: "Refrigerante", unit: "UN" as const, unitCents: 650 };
@@ -108,4 +108,23 @@ test("variação e adicionais: preço, descrição e troca num item já lançado
   assert.deepEqual(parseSale(JSON.parse(JSON.stringify(s))).items[0]!.options, NO_OPTIONS);
   assert.throws(() => parseSale({ ...s, items: [{ ...s.items[0], options: { variationIds: [1], addonIds: [] } }] }), /opções/);
   assert.throws(() => setOptions(s, "a", { options: NO_OPTIONS, description: "x", unitCents: -1 }), RangeError);
+});
+
+test("cadastro mudou com a venda aberta: preço de agora (com as escolhas), aviso do que não dá para trocar; com pagamento só avisa", () => {
+  const entry = (unitCents: number, unit: "UN" | "KG" = "UN") => ({ description: "x", unitCents, unit, variations: [{ id: "g", name: "Grande", deltaCents: 200 }], addons: [] });
+  let s = addItem(newSale("v"), { productId: "a", code: "1", description: "Suco (Grande)", unit: "UN", unitCents: 700, qtyMilli: 2000, options: { variationIds: ["g"], addonIds: [], note: "" } }, "i1");
+  s = addItem(s, { productId: "b", code: "2", description: "Morango", unit: "KG", unitCents: 3000, qtyMilli: 350 }, "i2");
+  s = addItem(s, { productId: "c", code: "3", description: "Água", unit: "UN", unitCents: 300 }, "i3");
+  s = setDiscount(s, "i1", 1400);
+  const cat: Record<string, ReturnType<typeof entry> | null> = { a: entry(400), b: entry(1500, "UN"), c: null };
+  const r = reprice(s, (id) => cat[id]);
+  assert.equal(r.sale.items[0]!.unitCents, 600, "preço novo + variação");
+  assert.equal(r.sale.items[0]!.discountCents, 1200, "desconto não passa do item");
+  assert.equal(r.sale.items[1]!.unitCents, 3000, "virou unidade: não troca sozinho");
+  assert.deepEqual(r.changes, ["Suco (Grande): R$ 7,00 → R$ 6,00.", "Morango agora é vendido por unidade: cancele e lance de novo.", "Água saiu do cadastro: cancele o item."]);
+  assert.deepEqual(reprice(s, () => undefined), { sale: s, changes: [] }, "sem resposta do catálogo: nada muda");
+  const paid = addPayment(s, "cash", 100, "p");
+  const locked = reprice(paid, (id) => cat[id]);
+  assert.equal(locked.sale, paid);
+  assert.match(locked.changes[0]!, /remova os pagamentos/);
 });

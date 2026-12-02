@@ -41,6 +41,8 @@ export type Establishment = { tradeName: string; legalName: string; cnpj: string
 export type SyncItem = {
   id: string; type: string; status: "pending" | "sending" | "sent" | "failed" | "blocked"; attempts: number; reason: string | null; createdAt: string; lastAttemptAt: string | null;
   operatorId: string | null; saleNumber: number | null; totalCents: number | null;
+  /** Pedida com "Enviar agora": fura a vez na fila. */
+  priority: boolean;
 };
 export type CatalogState = { products: number; at: string | null };
 export type SessionInfo = {
@@ -237,6 +239,8 @@ export interface StarchefBridge {
     /** saved: só a cópia deste terminal, sem esperar o servidor. */
     list(input: { text?: string; day?: string; pending?: boolean; saved?: boolean }): Promise<Result<OrderList>>;
     get(id: string): Promise<Result<OrderDetail>>;
+    /** Pedido ou comanda mudou no StarChef (canal ao vivo): a tela aberta relê. */
+    onChange(fn: () => void): () => void;
   };
   /** Visor do cliente (segundo monitor). */
   display: {
@@ -329,6 +333,10 @@ export interface StarchefBridge {
     counts(): Promise<Result<{ pending: number; blocked: number }>>;
     list(): Promise<Result<SyncItem[]>>;
     retry(id: string): Promise<Result<null>>;
+    /** Venda recusada porque o produto mudou: refaz com o cadastro de agora mantendo o valor cobrado. Devolve o que mudou. */
+    redo(id: string): Promise<Result<string>>;
+    /** Fura a vez: vai antes das outras da mesma fila, já. */
+    prioritize(id: string): Promise<Result<null>>;
     /** Só lançamento de comanda recusado pelo StarChef. */
     discard(id: string): Promise<Result<null>>;
     now(): Promise<Result<null>>;

@@ -215,6 +215,24 @@ export function usePdv(canDiscount: boolean) {
 
   const setBarcode = useCallback((b: typeof BARCODE_DEFAULTS) => { barcode.current = b; }, []);
 
+  /**
+   * Cadastro relido (canal ao vivo, botão, relógio): a venda aberta pega o preço de agora e o operador é avisado do que
+   * mudou. Sem isso o StarChef recusava a venda depois ("O total mudou", "não aceita peso").
+   */
+  const reprice = useCallback(async () => {
+    const ids = [...new Set(ref.current.sale.items.filter((i) => !i.cancelled && !i.command && i.productId).map((i) => i.productId!))];
+    if (!ids.length) return;
+    const found = new Map<string, S.CatalogEntry>();
+    for (const id of ids) {
+      const r = await window.starchef.catalog.get(id).catch(() => null);
+      if (r?.ok) found.set(id, r.data);
+    }
+    const { sale, changes } = S.reprice(ref.current.sale, (id) => found.get(id));
+    if (!changes.length) return;
+    if (sale !== ref.current.sale) commit({ ...ref.current, sale });
+    say("warning", `Cadastro mudou no StarChef: ${changes.join(" ")}`.slice(0, 400));
+  }, [commit, say]);
+
   /** Reabre as escolhas de um item lançado. */
   const productOf = useCallback(async (item: S.SaleItem): Promise<Product | null> => {
     const r = item.productId ? await window.starchef.catalog.get(item.productId).catch(() => null) : null;
@@ -222,5 +240,5 @@ export function usePdv(canDiscount: boolean) {
     return r?.ok ? r.data : null;
   }, [say]);
 
-  return { productOf, setBarcode, sale: state.sale, parked: state.parked, ready, cash, pending, openings, feedback, selected, setSelected, say, refresh, apply, undo, add, submitCode, park, recover, discard, finish };
+  return { reprice, productOf, setBarcode, sale: state.sale, parked: state.parked, ready, cash, pending, openings, feedback, selected, setSelected, say, refresh, apply, undo, add, submitCode, park, recover, discard, finish };
 }

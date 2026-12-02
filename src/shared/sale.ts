@@ -188,6 +188,34 @@ export function setOptions(sale: Sale, id: string, o: { options: ItemOptions; de
   });
 }
 
+/** O que o cadastro de agora diz do produto de um item: null = saiu do cadastro (desativado, apagado). */
+export type CatalogEntry = (Configurable & { unit: Unit }) | null;
+
+/**
+ * Cadastro mudou no StarChef com a venda aberta: o item fica com o preço de agora (o StarChef recalcula ao receber e
+ * recusaria a venda pelo total velho). O que não dá para trocar sozinho (unidade virou peso, produto saiu) só é avisado.
+ * Com pagamento lançado nada muda: só o aviso. Item de comanda segue o StarChef. Devolve a venda e as mensagens.
+ */
+export function reprice(sale: Sale, lookup: (productId: string) => CatalogEntry | undefined): { sale: Sale; changes: string[] } {
+  const changes: string[] = [];
+  const brl = (c: Cents) => `R$ ${(c / 100).toFixed(2).replace(".", ",")}`;
+  const locked = sale.payments.length > 0;
+  const items = sale.items.map((i) => {
+    if (i.cancelled || i.command || !i.productId) return i;
+    const p = lookup(i.productId);
+    if (p === undefined) return i; // não consultado
+    if (p === null) { changes.push(`${i.description} saiu do cadastro: cancele o item.`); return i; }
+    if (p.unit !== i.unit) { changes.push(`${i.description} agora é vendido ${p.unit === "KG" ? "por peso" : "por unidade"}: cancele e lance de novo.`); return i; }
+    const unitCents = configure(p, i.options ?? NO_OPTIONS).unitCents;
+    if (unitCents === i.unitCents) return i;
+    changes.push(`${i.description}: ${brl(i.unitCents)} → ${brl(unitCents)}${locked ? " (remova os pagamentos para atualizar)" : ""}.`);
+    if (locked) return i;
+    const next = { ...i, unitCents };
+    return { ...next, discountCents: Math.min(next.discountCents, grossOf(next)) };
+  });
+  return { sale: locked ? sale : { ...sale, items }, changes };
+}
+
 export function setDiscount(sale: Sale, id: string, discountCents: Cents): Sale {
   return mapItem(sale, id, (i) => {
     if (!Number.isInteger(discountCents) || discountCents < 0 || discountCents > grossOf(i)) throw new RangeError("Desconto inválido.");

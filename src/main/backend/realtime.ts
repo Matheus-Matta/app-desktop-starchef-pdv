@@ -10,6 +10,10 @@ export const CATALOG_RESOURCES = new Set([
   "menu.product", "menu.productvariation", "menu.productaddon", "menu.productcategory",
   "promotions.promotion", "promotions.promotionproduct", "promotions.discounttable",
 ]);
+/** Perfil fiscal, cadastro fiscal ou opções da loja: relê tudo (kit da nota, série, /pdv/config/), não só os produtos. */
+export const STORE_RESOURCES = new Set(["invoices.fiscalprofile", "invoices.fiscalconfig", "restaurants.restaurant"]);
+/** Pedido, comanda e mesa mudaram (outro PDV, o StarChef, o garçom): as telas abertas relêem. Nada é baixado aqui. */
+export const ORDER_RESOURCES = new Set(["orders.order", "orders.orderitem", "restaurants.command", "restaurants.commanditem", "restaurants.table"]);
 
 /** https://host/api/v1 → wss://host/ws/pdv/<loja>/ (o canal fica na origem da API). */
 export function pdvSocketUrl(apiUrl: string, restaurantId: string): string {
@@ -30,6 +34,10 @@ export type LiveDeps = {
   token: (renew: boolean) => Promise<string | null>;
   /** Releitura do catálogo; o canal espera ela acabar antes da próxima. */
   refresh: () => Promise<unknown>;
+  /** Releitura completa (kit fiscal, opções da loja). Sem ela, vale `refresh`. */
+  refreshAll?: () => Promise<unknown>;
+  /** Pedidos ou comandas mudaram: só avisa as telas. */
+  orders?: () => void;
   socket?: SocketFactory;
   /** Espera para juntar a rajada e o intervalo do ping. */
   quietMs?: number; pingMs?: number;
@@ -49,6 +57,8 @@ export class CatalogLive {
   private running: Promise<void> | null = null;
   private again = false;
   private renew = false;
+  private full = false;
+  private ordersTimer: NodeJS.Timeout | null = null;
   private connectedOnce = false;
   private readonly d: LiveDeps;
 
@@ -63,8 +73,8 @@ export class CatalogLive {
 
   stop() {
     this.stopped = true;
-    for (const t of [this.retry, this.ping, this.quiet]) if (t) clearTimeout(t);
-    this.retry = this.ping = this.quiet = null;
+    for (const t of [this.retry, this.ping, this.quiet, this.ordersTimer]) if (t) clearTimeout(t);
+    this.retry = this.ping = this.quiet = this.ordersTimer = null;
     const ws = this.ws;
     this.ws = null;
     if (ws) { ws.onclose = ws.onmessage = ws.onerror = ws.onopen = null; try { ws.close(); } catch { /* já fechado */ } }
@@ -91,7 +101,11 @@ export class CatalogLive {
     ws.onmessage = (e) => {
       let m: { event?: unknown; payload?: { resource?: unknown } };
       try { m = JSON.parse(String(e.data)) as typeof m; } catch { return; }
-      if (typeof m.event === "string" && m.event.startsWith("model.") && CATALOG_RESOURCES.has(String(m.payload?.resource ?? ""))) this.changed();
+      if (typeof m.event !== "string" || !m.event.startsWith("model.")) return;
+      const resource = String(m.payload?.resource ?? "");
+      if (CATALOG_RESOURCES.has(resource)) this.changed();
+      else if (STORE_RESOURCES.has(resource)) this.changed(true);
+      else if (ORDER_RESOURCES.has(resource)) this.ordersChanged();
     };
     ws.onerror = () => undefined; // o onclose vem logo depois
     ws.onclose = (e) => {
@@ -112,20 +126,30 @@ export class CatalogLive {
     this.retry.unref?.();
   }
 
+  /** Rajada de pedidos (uma venda salva o pedido várias vezes) vira um aviso só, logo. */
+  private ordersChanged() {
+    if (this.stopped || !this.d.orders || this.ordersTimer) return;
+    this.ordersTimer = setTimeout(() => { this.ordersTimer = null; this.d.orders?.(); }, 300);
+    this.ordersTimer.unref?.();
+  }
+
   /** Junta a rajada; se uma releitura está em curso, faz mais uma ao fim dela (o aviso pode ser posterior ao que ela leu). */
-  private changed() {
+  private changed(full = false) {
     if (this.stopped) return;
+    if (full) this.full = true;
     if (this.running) { this.again = true; return; }
     if (this.quiet) clearTimeout(this.quiet);
     this.quiet = setTimeout(() => {
       this.quiet = null;
       this.running = (async () => {
-        try { await this.d.refresh(); } catch { /* a próxima tentativa (aviso ou relógio) resolve */ }
+        const all = this.full && !!this.d.refreshAll;
+        this.full = false;
+        try { await (all ? this.d.refreshAll!() : this.d.refresh()); } catch { /* a próxima tentativa (aviso ou relógio) resolve */ }
       })().finally(() => {
         this.running = null;
         if (this.again) { this.again = false; this.changed(); }
       });
-    }, this.d.quietMs ?? 1500);
+    }, this.d.quietMs ?? 600);
     this.quiet.unref?.();
   }
 }

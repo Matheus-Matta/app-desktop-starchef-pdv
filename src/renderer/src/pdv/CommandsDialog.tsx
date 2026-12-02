@@ -117,6 +117,9 @@ export function CommandsDialog({ open, needPassword = true, start, taken, onChar
     if (start === "tables") void loadTables(); else void loadList();
   }, [open, start, loadList, loadTables]);
 
+  // Comanda lançada ou cobrada em outro lugar: a lista ou o mapa de mesas relê na hora (a comanda aberta fica como está).
+  useEffect(() => (open && !current ? window.starchef.orders.onChange(() => void (tab === "tables" ? loadTables() : loadList())) : undefined), [open, current, tab, loadList, loadTables]);
+
   const find = async () => {
     const c = await call(window.starchef.commands.find(text));
     if (c) { setText(""); await openCommand(c.id); }

@@ -396,4 +396,12 @@ ALTER TABLE sales ADD COLUMN coupon_cents INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sales ADD COLUMN cloud_fiscal TEXT;
 `,
   },
+  {
+    version: 19,
+    name: "fila-com-prioridade",
+    sql: `
+-- "Enviar agora" na fila: maior vai primeiro na sua pista; 0 = ordem normal
+ALTER TABLE sync_outbox ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;
+`,
+  },
 ];

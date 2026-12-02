@@ -38,6 +38,18 @@ export function SyncDialog({ open, operatorId, onClose }: { open: boolean; opera
     if (!r.ok) setError(r.error);
     load();
   };
+  const [note, setNote] = useState<string | null>(null);
+  const redo = async (id: string) => {
+    const r = await window.starchef.sync.redo(id).catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
+    setError(r.ok ? null : r.error);
+    setNote(r.ok ? r.data : null);
+    load();
+  };
+  const prioritize = async (id: string) => {
+    const r = await window.starchef.sync.prioritize(id).catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
+    if (!r.ok) setError(r.error);
+    load();
+  };
   const open_ = items.filter((i) => i.status !== "sent").length;
   return (
     <Dialog open={open} title={`Envio ao StarChef${open_ ? ` (${open_} pendente${open_ > 1 ? "s" : ""})` : ""}`} onClose={onClose} width={760} page={{ hint: "O que já foi e o que falta enviar.", full: true }}
@@ -49,12 +61,18 @@ export function SyncDialog({ open, operatorId, onClose }: { open: boolean; opera
               <tr key={i.id} className="hover:bg-hover" data-sync={i.status}>
                 <td className="num whitespace-nowrap">{new Date(i.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</td>
                 <td className="font-semibold text-strong">{TYPE[i.type] ?? i.type}{i.saleNumber ? ` ${i.saleNumber}` : ""}</td>
-                <td><Tag tone={STATUS[i.status][1]}>{STATUS[i.status][0]}</Tag></td>
+                <td className="whitespace-nowrap"><Tag tone={STATUS[i.status][1]}>{STATUS[i.status][0]}</Tag>{i.priority && <Tag spaced tone="brand">Prioridade</Tag>}</td>
                 <td className="text-muted">{i.status !== "sent" && i.operatorId !== operatorId && !i.type.startsWith("command.") ? "Será enviada quando o operador que a fez entrar." : i.reason ?? ""}</td>
                 <td className="num text-right font-semibold whitespace-nowrap text-strong">{i.totalCents !== null && brl(i.totalCents)}</td>
                 <td className="text-right whitespace-nowrap">
                   {i.status === "blocked" && i.type === "command.items" && <Button variant="ghost" size="sm" title="O StarChef recusou: este item não existe na comanda" onClick={() => void discard(i.id)}>Descartar</Button>}
+                  {i.status === "blocked" && i.type === "sale.completed" && i.operatorId === operatorId && (
+                    <Button variant="ghost" size="sm" title="Produto mudou no StarChef: refaz com o cadastro de agora, mantendo o valor cobrado (a diferença vira desconto ou acréscimo)" onClick={() => void redo(i.id)}>Refazer</Button>
+                  )}
                   {(i.status === "blocked" || i.status === "failed") && <Button variant="ghost" size="sm" onClick={() => void retry(i.id)}>Reenviar</Button>}
+                  {i.status !== "sent" && i.status !== "sending" && (i.operatorId === operatorId || i.type.startsWith("command.")) && (
+                    <Button variant="ghost" size="sm" icon="pi pi-angle-double-up" title="Fura a vez: vai antes das outras da mesma fila, já" onClick={() => void prioritize(i.id)}>Enviar agora</Button>
+                  )}
                 </td>
               </tr>
             ))}
@@ -62,7 +80,8 @@ export function SyncDialog({ open, operatorId, onClose }: { open: boolean; opera
         </div>
       )}
       {error && <p role="alert" className="shrink-0 px-3 pt-2 text-[12.5px] font-semibold text-danger-text">{error}</p>}
-      <p className="shrink-0 border-t border-line-subtle p-3 text-[12px] text-muted">Reenviar nunca duplica: cada venda e recebimento leva a mesma identificação em toda tentativa.</p>
+      {note && !error && <p role="status" className="shrink-0 px-3 pt-2 text-[12.5px] font-semibold text-success-text">{note}</p>}
+      <p className="shrink-0 border-t border-line-subtle p-3 text-[12px] text-muted">Reenviar nunca duplica: cada venda e recebimento leva a mesma identificação em toda tentativa. Duas filas andam juntas: a do caixa (em ordem) e a dos pedidos; venda recusada não trava o fechamento. "Enviar agora" fura a vez na fila dela.</p>
     </Dialog>
   );
 }

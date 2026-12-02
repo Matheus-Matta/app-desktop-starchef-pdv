@@ -229,6 +229,14 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
   handle("sync:counts", () => result(() => hooks.sync.counts(db())));
   handle("sync:list", () => result(() => hooks.sync.list(db())));
   handle("sync:retry", (id: string) => thenPush(result(() => { hooks.sync.retry(db(), String(id), who()); return null; })));
+  // Refazer a venda recusada: com rede, baixa o cadastro de agora antes (o motivo da recusa é o cadastro ter mudado).
+  handle("sync:redo", (id: string) => resultAsync(async () => {
+    if (session.info()?.mode === "online") await session.refreshCatalog().catch(() => undefined);
+    const text = hooks.sync.redo(db(), String(id), who());
+    push();
+    return text;
+  }));
+  handle("sync:prioritize", (id: string) => thenPush(result(() => { hooks.sync.prioritize(db(), String(id), who()); return null; })));
   handle("sync:discard", (id: string) => thenPush(result(() => { hooks.sync.discard(db(), String(id), who()); return null; })));
   handle("sync:now", () => resultAsync(async () => { await hooks.sync.run(); return null; }));
 }

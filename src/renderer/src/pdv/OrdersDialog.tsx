@@ -54,6 +54,8 @@ export function OrdersDialog({ open, needPassword = true, onDone, onEdit, onClos
     const t = setTimeout(() => void load(), 300);
     return () => clearTimeout(t);
   }, [open, load]);
+  // Pedido novo ou mudado no StarChef (outro PDV, garçom): a lista relê na hora.
+  useEffect(() => (open ? window.starchef.orders.onChange(() => void load()) : undefined), [open, load]);
   const rows = useMemo<Row[]>(() => {
     const mine = new Map(sales.map((s) => [s.id, s])), known = new Set(list.map((o) => o.id));
     const extra: Row[] = pending ? [] : sales.filter((s) => !known.has(s.id) && (!day || localDay(s.at) === day) && (!text.trim() || fold(`venda ${s.number}`).includes(fold(text.trim()))))

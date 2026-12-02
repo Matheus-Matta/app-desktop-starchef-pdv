@@ -33,6 +33,8 @@ export type SessionDeps = {
   /** CSC do cadastro fiscal da loja, para ir em cada pedido ao comunicador (null = o StarChef não tem). */
   onCsc?: (restaurantId: string, csc: Csc | null) => Promise<void>;
   now?: () => number; fetch?: Fetch; syncEveryMs?: number;
+  /** Pedidos ou comandas mudaram no StarChef (aviso do canal ao vivo). */
+  onOrders?: () => void;
   /** Catálogo ao vivo pelo canal do PDV. Desligado nos testes que não o pedem. */
   live?: boolean | SocketFactory;
 };
@@ -155,6 +157,8 @@ export class SessionService {
       url: () => pdvSocketUrl(this.d.apiUrl(), identity.restaurantId),
       token: async (renew) => (this.identity === identity && this.sameServer() ? this.api.accessToken(renew) : null),
       refresh: () => this.refreshProducts(),
+      refreshAll: () => this.refreshCatalog(),
+      orders: () => this.d.onOrders?.(),
       ...(typeof this.d.live === "function" ? { socket: this.d.live } : {}),
     });
     this.live.start();

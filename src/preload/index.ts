@@ -88,6 +88,7 @@ const bridge: StarchefBridge = {
   orders: {
     list: (input) => ipcRenderer.invoke("orders:list", input),
     get: (id) => ipcRenderer.invoke("orders:get", id),
+    onChange: (fn) => on("orders:change", fn),
   },
   display: {
     info: () => ipcRenderer.invoke("display:info"),
@@ -160,6 +161,8 @@ const bridge: StarchefBridge = {
     counts: () => ipcRenderer.invoke("sync:counts"),
     list: () => ipcRenderer.invoke("sync:list"),
     retry: (id) => ipcRenderer.invoke("sync:retry", id),
+    prioritize: (id) => ipcRenderer.invoke("sync:prioritize", id),
+    redo: (id) => ipcRenderer.invoke("sync:redo", id),
     discard: (id) => ipcRenderer.invoke("sync:discard", id),
     now: () => ipcRenderer.invoke("sync:now"),
     onChange: (fn) => on("sync:change", fn),

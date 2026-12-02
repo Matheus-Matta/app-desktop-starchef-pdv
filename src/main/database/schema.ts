@@ -61,7 +61,7 @@ export const syncOutbox = sqliteTable("sync_outbox", {
   storeId: text("store_id"), terminalId: text("terminal_id").notNull(), operatorId: text("operator_id"), payload: text("payload").notNull(),
   status: text("status", { enum: ["pending", "sending", "sent", "failed", "blocked"] }).notNull(), attempts: integer("attempts").notNull(),
   lastAttemptAt: text("last_attempt_at"), nextAttemptAt: text("next_attempt_at"), failureReason: text("failure_reason"),
-  createdAt: text("created_at").notNull(),
+  createdAt: text("created_at").notNull(), priority: integer("priority").notNull().default(0),
 });
 
 export const auditLogs = sqliteTable("audit_logs", {
