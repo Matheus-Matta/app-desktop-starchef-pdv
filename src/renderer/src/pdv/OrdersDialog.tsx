@@ -6,6 +6,7 @@ import { brl } from "../../../shared/money.ts";
 import { Button, Dialog, Empty, Input, selecting, Table, Tag } from "../ui";
 import { CancelOrderDialog } from "./CancelOrder.tsx";
 import { NOTE, PAY, TYPE } from "./orderLabels.ts";
+import { printNote } from "./printNote.ts";
 import OrderView from "./OrderView.tsx";
 
 
@@ -82,7 +83,7 @@ export function OrdersDialog({ open, needPassword = true, onDone, onEdit, onClos
   const cancelDialog = <CancelOrderDialog sale={target} needPassword={needPassword} onDone={cancelled} onClose={() => setTarget(null)} />;
   if (open && detail) return (
     <>
-      <OrderView order={detail} sale={mine} error={error} onReceipt={() => mine && void print("receipt", mine.id)} onNote={() => mine && void print("note", mine.id)}
+      <OrderView order={detail} sale={mine} error={error} onReceipt={() => mine && void print("receipt", mine.id)} onNote={async () => { if (!mine) return; const r = await printNote(mine); setError(r.ok ? null : r.error); if (r.ok) onDone(r.data); }}
         onEdit={() => onEdit(detail, mine)} onCancel={() => { if (mine) { setTarget(mine); setError(null); } }} onBack={back} />
       {cancelDialog}
     </>

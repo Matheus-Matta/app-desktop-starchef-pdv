@@ -15,6 +15,10 @@ import { launchBody } from "../services/commands.ts";
 import type { Handle } from "../database/index.ts";
 import { audit, DomainError, nowIso, type Q } from "../services/common.ts";
 
+/** Nota sem DANFE válido: a situação vai ao StarChef como registro (`recusa`). */
+const UNISSUED = new Set(["rejected", "blocked", "pending", "sending", "uncertain"]);
+const STATUS_TEXT: Record<string, string> = { rejected: "Nota recusada.", blocked: "Nota bloqueada.", pending: "Nota na fila do terminal.", sending: "Nota sendo enviada.", uncertain: "Nota conferindo na SEFAZ." };
+
 export const SUPPORTED = ["cash.opened", "cash.withdrawal", "cash.supply", "cash.closed", "cash.approval", "sale.completed", "fiscal_document.updated", "command.items", "command.kitchen"] as const;
 const IN = SUPPORTED.map((t) => `'${t}'`).join(",");
 
@@ -314,7 +318,8 @@ export class CommercialSync {
     const seq = d && (h.raw.prepare("SELECT max(seq) s FROM sync_outbox WHERE event_type='fiscal_document.updated' AND entity_id=?").get(d.id) as { s: number | null }).s;
     if (!d || !seq) return null;
     if ((d.status === "authorized" || d.status === "contingency") && d.xml) return { docId: d.id, seq, body: { xml: d.xml } };
-    if (d.status === "rejected" || d.status === "blocked") return { docId: d.id, seq, body: { recusa: { situacao: d.status, motivo: d.message || "Nota recusada.", chave: d.access_key ?? "", serie: d.series, numero: d.number } } };
+    // Sem nota válida (recusada, bloqueada, na fila com erro): vai a situação, para a retaguarda ver o erro.
+    if (UNISSUED.has(d.status)) return { docId: d.id, seq, body: { recusa: { situacao: d.status, motivo: d.message || STATUS_TEXT[d.status], chave: d.access_key ?? "", serie: d.series, numero: d.number } } };
     return null;
   }
 
@@ -337,7 +342,7 @@ export class CommercialSync {
   /** A NFC-e pronta (POST /invoices/register/): o StarChef guarda, nunca emite. Vale o estado de AGORA da nota. */
   private async invoice(h: Handle, api: ApiClient, row: Row) {
     const d = h.raw.prepare("SELECT sale_id, status, xml FROM fiscal_documents WHERE id=?").get(row.entity_id) as { sale_id: string; status: string; xml: string | null } | undefined;
-    if (d?.status === "rejected" || d?.status === "blocked") return this.refusal(api, d.sale_id, row);
+    if (d && UNISSUED.has(d.status)) return this.refusal(h, api, d.sale_id, row);
     if (!d || (d.status !== "authorized" && d.status !== "contingency")) return; // cancelada é registrada no próprio cancelamento
     if (this.d.simulated?.()) return; // SEFAZ simulada não é nota
     const sale = h.raw.prepare("SELECT status s FROM sync_outbox WHERE event_type='sale.completed' AND entity_id=?").get(d.sale_id) as { s: string } | undefined;
@@ -351,13 +356,21 @@ export class CommercialSync {
     }
   }
 
-  /** Motivo da recusa, para a retaguarda saber por que a venda está sem nota. É só aviso: servidor que não conhece não trava a fila. */
-  private async refusal(api: ApiClient, saleId: string, row: Row) {
+  /**
+   * Situação da nota que não saiu (recusada, bloqueada, na fila com erro), para a retaguarda ver o erro. É só registro:
+   * qualquer recusa do StarChef (inclusive erro do servidor) é engolida e a fila segue. Só a falta de rede tenta de novo.
+   */
+  private async refusal(h: Handle, api: ApiClient, saleId: string, row: Row) {
     if (this.d.simulated?.()) return;
     const p = JSON.parse(row.payload) as Record<string, unknown>;
-    if (p.status !== "rejected" && p.status !== "blocked") return;
-    await api.request("POST", "/invoices/register/", { order: saleId, recusa: { situacao: p.status, motivo: str(p.message), chave: str(p.accessKey), serie: p.series, numero: p.number } }, undefined).catch((e: unknown) => {
-      if (!(e instanceof ApiError) || ![400, 404, 405, 409].includes(e.status)) throw e;
+    const status = str(p.status);
+    if (!UNISSUED.has(status)) return;
+    // A venda ainda vai: o registro espera por ela (ou segue junto dela). Venda recusada lá: não há pedido para anotar.
+    const sale = h.raw.prepare("SELECT status s FROM sync_outbox WHERE event_type='sale.completed' AND entity_id=?").get(saleId) as { s: string } | undefined;
+    if (sale && sale.s !== "sent" && sale.s !== "blocked") throw new Hold("A situação da nota espera a venda chegar ao StarChef.");
+    if (sale?.s === "blocked") return;
+    await api.request("POST", "/invoices/register/", { order: saleId, recusa: { situacao: status, motivo: str(p.message) || STATUS_TEXT[status], chave: str(p.accessKey), serie: p.series, numero: p.number } }, undefined).catch((e: unknown) => {
+      if (!(e instanceof ApiError)) throw e;
     });
   }
 

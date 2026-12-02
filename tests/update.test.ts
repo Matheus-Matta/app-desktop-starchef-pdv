@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { deflateRawSync } from "node:zlib";
 
-import { detectKind, plan } from "../src/main/update/apply.ts";
+import { detectKind, LOG, plan } from "../src/main/update/apply.ts";
+import { UpdateGuard } from "../src/main/update/guard.ts";
 import { newer, readManifest, UpdateService } from "../src/main/update/service.ts";
 import { entries, extract } from "../src/main/update/unzip.ts";
 import type { UpdateKind } from "../src/shared/ipc.ts";
@@ -176,32 +177,39 @@ test("jeito de instalar: desinstalador ao lado do .exe = instalado; /opt = .deb;
   assert.equal(detectKind("darwin", "/Applications/x", has([])), null);
 });
 
-test("troca de versão: instalador em silêncio; portátil do Windows copia por cima da MESMA pasta e devolve a anterior se falhar", () => {
-  const win = plan("win-setup", { pid: 1, execPath: "C:\\a\\StarChef Desktop.exe", file: "C:\\u\\setup.exe", scriptDir: "C:\\u" });
-  assert.deepEqual([win.command, win.args, win.script], ["C:\\u\\setup.exe", ["/S", "--force-run"], undefined]);
-  const z = plan("win-zip", { pid: 42, execPath: "D:\\pdv d'Ana\\StarChef Desktop.exe", file: "x.zip", newDir: "C:\\u\\nova-versao", scriptDir: "C:\\u" });
+test("troca de versão: instalador em silêncio na MESMA pasta; portátil do Windows copia por cima da MESMA pasta e devolve a anterior se falhar", () => {
+  const win = plan("win-setup", { pid: 1, execPath: "C:\\a\\StarChef Desktop.exe", file: "C:\\u\\setup.exe", scriptDir: "C:\\u", version: "0.2.0" });
+  assert.equal(win.command, "powershell.exe");
+  assert.ok(win.script!.text.startsWith("\uFEFF"), "com BOM: acento no caminho");
+  assert.match(win.script!.text, /Wait-Process -Id 1[\s\S]*\$setup = 'C:\\u\\setup\.exe'[\s\S]*'\/S', '--updated', '\/currentuser', "\/D=\$app"\)[\s\S]*-Wait -PassThru\r\n/);
+  assert.doesNotMatch(win.script!.text, /RunAs|force-run/);
+  const adm = plan("win-setup", { pid: 1, execPath: "C:\\Program Files\\StarChef Desktop\\StarChef Desktop.exe", file: "C:\\u\\setup.exe", scriptDir: "C:\\u", version: "0.2.0", admin: true });
+  assert.match(adm.script!.text, /'\/allusers'[\s\S]*-Wait -PassThru -Verb RunAs/, "instalado para todos: elevado");
+  const z = plan("win-zip", { pid: 42, execPath: "D:\\pdv d'Ana\\StarChef Desktop.exe", file: "x.zip", newDir: "C:\\u\\nova-versao", scriptDir: "C:\\u", version: "0.2.0" });
   assert.equal(z.command, "powershell.exe");
   assert.match(z.script!.text, /Wait-Process -Id 42/);
   assert.ok(z.script!.text.includes("'D:\\pdv d''Ana'"), "aspas escapadas");
   assert.ok(z.script!.text.includes("Set-Location -LiteralPath 'C:\\u'"), "fora da pasta do app");
   assert.match(z.script!.text, /robocopy \$app \$bak \/MIR[\s\S]*robocopy \$new \$app \/MIR[\s\S]*robocopy \$bak \$app \/MIR/);
   assert.doesNotMatch(z.script!.text, /Move-Item|\.old'|\.new'/, "nada de renomear a pasta do app nem criar outra ao lado");
-  const l = plan("linux-zip", { pid: 7, execPath: "/home/a/pdv/starchef-desktop", file: "x.zip", newDir: "/home/a/pdv.new", scriptDir: "/tmp/u" });
+  const l = plan("linux-zip", { pid: 7, execPath: "/home/a/pdv/starchef-desktop", file: "x.zip", newDir: "/home/a/pdv.new", scriptDir: "/tmp/u", version: "0.2.0" });
   assert.deepEqual([l.command, l.args], ["/bin/sh", ["/tmp/u/trocar-versao.sh"]]);
   assert.match(l.script!.text, /kill -0 7[\s\S]*mv "\$app" "\$old"[\s\S]*mv "\$old" "\$app"/);
-  const d = plan("linux-deb", { pid: 7, execPath: "/opt/StarChef Desktop/starchef-desktop", file: "/u/a'b.deb", scriptDir: "/u" });
+  const d = plan("linux-deb", { pid: 7, execPath: "/opt/StarChef Desktop/starchef-desktop", file: "/u/a'b.deb", scriptDir: "/u", version: "0.2.0" });
   assert.match(d.script!.text, /pkexec dpkg -i '\/u\/a'\\''b\.deb'/);
 });
 
 test("roteiro de troca do Windows funciona de verdade: atualiza a MESMA pasta (mesmo sendo a pasta atual de outro processo) e reabre", { skip: process.platform !== "win32" }, () => {
-  const base = mkdtempSync(join(tmpdir(), "starchef-troca-")), app = join(base, "pdv d'Ana"), updates = join(base, "updates"), novo = join(updates, "nova-versao"), mark = join(base, "abriu.txt");
+  // acento no caminho: sem o BOM o PowerShell não achava a pasta e o app ficava na versão antiga
+  const base = join(mkdtempSync(join(tmpdir(), "starchef-troca-")), "Área de Trabalho"), app = join(base, "pdv d'Ana"), updates = join(base, "updates"), novo = join(updates, "nova-versao"), mark = join(base, "abriu.txt");
   mkdirSync(join(app, "locales"), { recursive: true }); mkdirSync(novo, { recursive: true });
   writeFileSync(join(app, "versao.txt"), "velha");
   writeFileSync(join(app, "locales", "saiu.pak"), "x");
   writeFileSync(join(novo, "versao.txt"), "nova");
   // "executável" de mentira: um .cmd que marca que foi aberto
-  writeFileSync(join(novo, "abrir.cmd"), `@echo aberto> "${mark}"\r\n`);
-  const p = plan("win-zip", { pid: 999_999, execPath: join(app, "abrir.cmd"), file: "x.zip", newDir: novo, scriptDir: updates });
+  // caminho relativo: o cmd lê o .cmd no código de página antigo e não entenderia o "Á" escrito dentro dele
+  writeFileSync(join(novo, "abrir.cmd"), `@echo aberto> "%~dp0..\\abriu.txt"\r\n`);
+  const p = plan("win-zip", { pid: 999_999, execPath: join(app, "abrir.cmd"), file: "x.zip", newDir: novo, scriptDir: updates, version: "0.2.0" });
   writeFileSync(p.script!.file, p.script!.text.replace("Start-Sleep -Seconds 8", "Start-Sleep -Seconds 0"));
   // pasta atual na pasta do app: o caso que deixava a versão nova ao lado ("pasta.new")
   execFileSync(p.command, p.args.filter((a) => a !== "-WindowStyle" && a !== "Hidden"), { stdio: "ignore", timeout: 120_000, cwd: app });
@@ -211,5 +219,40 @@ test("roteiro de troca do Windows funciona de verdade: atualiza a MESMA pasta (m
   assert.deepEqual(readdirSync(base).sort(), ["abriu.txt", "pdv d'Ana", "updates"], "nenhuma pasta nova ao lado do app");
   assert.equal(existsSync(novo) || existsSync(join(updates, "versao-anterior")), false, "limpa o que usou");
   assert.ok(existsSync(mark), "reabriu");
-  rmSync(base, { recursive: true, force: true });
+  assert.match(readFileSync(join(updates, LOG), "utf8"), /troca para 0\.2\.0 \(win-zip\) em .*Área de Trabalho/, "registra a troca, com o acento certo");
+  rmSync(join(base, ".."), { recursive: true, force: true });
+});
+
+test("roteiro do instalador funciona de verdade: espera o app, roda na MESMA pasta, registra o código e reabre", { skip: process.platform !== "win32" }, () => {
+  const base = join(mkdtempSync(join(tmpdir(), "starchef-setup-")), "Área de Trabalho"), app = join(base, "StarChef Desktop"), updates = join(base, "updates"), mark = join(base, "abriu.txt"), got = join(base, "argumentos.txt");
+  mkdirSync(app, { recursive: true }); mkdirSync(updates);
+  writeFileSync(join(app, "abrir.cmd"), `@echo aberto> "%~dp0..\\abriu.txt"\r\n`);
+  // instalador de mentira: guarda os argumentos que recebeu
+  writeFileSync(join(updates, "setup.cmd"), `@echo %*> "%~dp0..\\argumentos.txt"\r\n@exit /b 0\r\n`);
+  const p = plan("win-setup", { pid: 999_999, execPath: join(app, "abrir.cmd"), file: join(updates, "setup.cmd"), scriptDir: updates, version: "0.2.0" });
+  writeFileSync(p.script!.file, p.script!.text);
+  execFileSync(p.command, p.args.filter((a) => a !== "-WindowStyle" && a !== "Hidden"), { stdio: "ignore", timeout: 120_000 });
+  for (let i = 0; i < 50 && !existsSync(mark); i++) execFileSync("powershell.exe", ["-NoProfile", "-Command", "Start-Sleep -Milliseconds 100"]);
+  assert.match(readFileSync(got, "latin1").trim(), /^\/S --updated \/currentuser \/D=/, "silencioso, como atualização, na pasta do app");
+  assert.ok(existsSync(mark), "reabriu");
+  const log = readFileSync(join(updates, LOG), "utf8");
+  assert.match(log, /instalador terminou com código 0/);
+  assert.match(log, /ERRO: depois da troca o app ainda está na versão/, "o .exe de mentira não tem versão: o registro diz que não trocou");
+  rmSync(join(base, ".."), { recursive: true, force: true });
+});
+
+test("guarda da troca: fechar a versão que entregou a troca não apaga o pendente; o motivo vem do registro", () => {
+  const dir = mkdtempSync(join(tmpdir(), "starchef-guarda-")), g = new UpdateGuard(dir);
+  g.begin("0.1.6", "0.1.7", null);
+  g.settle("0.1.6");
+  assert.equal(g.read()?.to, "0.1.7", "a 0.1.6 fechou para trocar: continua pendente");
+  assert.equal(g.boot("0.1.6"), null);
+  assert.equal(g.swapFailed(), "0.1.7", "reabriu a antiga: a troca falhou e não é repetida sozinha");
+  writeFileSync(join(dir, LOG), "2026-11-30 10:00:00 troca para 0.1.7\r\n2026-11-30 10:00:09 ERRO: arquivos do app em uso; a versão anterior voltou\r\n");
+  assert.equal(g.lastError(), "arquivos do app em uso; a versão anterior voltou");
+  g.begin("0.1.6", "0.1.7", null);
+  assert.equal(g.boot("0.1.7"), null);
+  g.settle("0.1.7");
+  assert.equal(g.read(), null, "a nova abriu e fechou: confirmada");
+  rmSync(dir, { recursive: true, force: true });
 });

@@ -111,6 +111,7 @@ const bridge: StarchefBridge = {
   },
   fiscal: {
     info: (deep) => ipcRenderer.invoke("fiscal:info", deep === true),
+    contingency: (saleId) => ipcRenderer.invoke("fiscal:contingency", saleId),
     pickCertificate: () => ipcRenderer.invoke("fiscal:pick"),
     save: (setup) => ipcRenderer.invoke("fiscal:save", setup),
     connect: (input) => ipcRenderer.invoke("fiscal:connect", input),

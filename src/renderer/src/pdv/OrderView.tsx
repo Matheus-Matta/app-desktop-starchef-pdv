@@ -1,22 +1,24 @@
 /** Pedido aberto, no desenho do STARRP: ações, números do pedido, itens, pagamentos, nota, cliente, valores e histórico. */
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import type { OrderDetail, SaleSummary } from "../../../shared/ipc.ts";
 import { brl } from "../../../shared/money.ts";
 import { keyOf } from "../lib/pdvShortcuts.ts";
 import { Button, cx, Kbd, Page, Table, Tag } from "../ui";
 import { NOTE, PAY, TYPE } from "./orderLabels.ts";
+import { noteTitle } from "./printNote.ts";
 
 const PAID: Record<string, [string, string]> = { approved: ["Aprovado", "success"], paid: ["Aprovado", "success"], pending: ["Aguardando", "warning"], refunded: ["Estornado", "neutral"], cancelled: ["Cancelado", "neutral"] };
 const when = (iso: string) => (iso ? new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—");
 
 export default function OrderView({ order: o, sale, error, onReceipt, onNote, onEdit, onCancel, onBack }: {
-  order: OrderDetail; sale: SaleSummary | undefined; error: string | null; onReceipt: () => void; onNote: () => void; onEdit: () => void; onCancel: () => void; onBack: () => void;
+  order: OrderDetail; sale: SaleSummary | undefined; error: string | null; onReceipt: () => void; onNote: () => Promise<void> | void; onEdit: () => void; onCancel: () => void; onBack: () => void;
 }) {
   const items = o.items.filter((i) => !i.cancelled), gone = o.items.filter((i) => i.cancelled);
   const pay = PAY[o.payment];
   const due = o.status === "cancelled" || o.payment === "refunded" || o.payment === "cancelled" ? 0 : Math.max(o.totalCents - o.paidCents, 0);
   const note = sale?.note ?? null;
+  const [noting, setNoting] = useState(false);
   return (
     <Page onClose={onBack} label="Pedido" className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
       <header className="flex flex-wrap items-center gap-2.5">
@@ -37,7 +39,7 @@ export default function OrderView({ order: o, sale, error, onReceipt, onNote, on
       <div role="toolbar" aria-label="Ações do pedido" className="flex flex-wrap items-center gap-2">
         <Button icon="pi pi-pencil" onClick={onEdit} title="Abre o pedido na tela de venda">Editar</Button>
         <Button variant="secondary" icon="pi pi-print" data-action="print-receipt" disabled={!sale || sale.cancelled} title={sale ? undefined : "Venda de outro terminal: imprima pelo StarChef"} onClick={onReceipt}>Recibo não fiscal <Kbd>{keyOf("print-receipt")}</Kbd></Button>
-        <Button variant="secondary" icon="pi pi-receipt" disabled={!sale || sale.cancelled || (sale.note !== "authorized" && sale.note !== "contingency")} title={!sale ? "Venda de outro terminal: imprima pelo StarChef" : sale.note === "authorized" || sale.note === "contingency" ? undefined : "Esta venda não tem NFC-e autorizada"} onClick={onNote}>Nota fiscal (NFC-e)</Button>
+        <Button variant="secondary" icon="pi pi-receipt" loading={noting} disabled={!sale || sale.cancelled} title={noteTitle(sale)} onClick={() => { setNoting(true); void Promise.resolve(onNote()).finally(() => setNoting(false)); }}>Nota fiscal (NFC-e)</Button>
         {sale && !sale.cancelled && sale.cashOpen && <Button variant="ghost" icon="pi pi-times-circle" className="ml-auto text-danger-text" onClick={onCancel}>Cancelar venda</Button>}
       </div>
       {error && <p role="alert" className="text-[12.5px] font-semibold text-danger-text">{error}</p>}

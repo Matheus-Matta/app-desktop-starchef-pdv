@@ -69,7 +69,7 @@ function createWindow() {
   win.webContents.once("did-finish-load", () => {
     loaded = true;
     hardware?.refreshQueues();
-    setTimeout(() => guard?.confirm(), 20_000).unref();
+    setTimeout(() => guard?.settle(app.getVersion()), 20_000).unref();
   });
   win.on("closed", () => { win = null; hardware?.closeDisplay(); });
   // Botão direito: copiar o texto selecionado das listas; nos campos, também recortar e colar.
@@ -241,7 +241,7 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on("window-all-closed", () => app.quit());
   app.on("will-quit", () => {
-    if (loaded) guard?.confirm(); // abriu e foi fechado normalmente: não é falha de versão
+    if (loaded) guard?.settle(app.getVersion()); // abriu e foi fechado normalmente: não é falha de versão
     fiscal?.stop();
     void hardware?.stop();
     operator?.closeStore();

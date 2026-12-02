@@ -2,19 +2,22 @@
  * "Editar" pedido: abre o pedido na tela de venda (itens no centro, resumo à direita). Venda concluída não muda —
  * aqui se consulta, imprime e cancela. A venda que estava em andamento fica guardada e volta ao fechar (Esc).
  */
+import { useState } from "react";
+
 import type { OrderDetail, SaleSummary } from "../../../shared/ipc.ts";
 import { brl } from "../../../shared/money.ts";
 import { Button, cx, Kbd, Page, Table, Tag } from "../ui";
 import { NOTE, PAY, TYPE } from "./orderLabels.ts";
+import { noteTitle } from "./printNote.ts";
 
 export function OrderEditor({ order: o, sale, error, onReceipt, onNote, onCancel, onClose }: {
-  order: OrderDetail; sale: SaleSummary | undefined; error: string | null; onReceipt: () => void; onNote: () => void; onCancel: () => void; onClose: () => void;
+  order: OrderDetail; sale: SaleSummary | undefined; error: string | null; onReceipt: () => void; onNote: () => Promise<void> | void; onCancel: () => void; onClose: () => void;
 }) {
   const cancelled = o.status === "cancelled" || o.payment === "cancelled" || !!sale?.cancelled;
   const open = !cancelled && (o.payment === "pending" || o.payment === "partial");
   const why = cancelled ? "Pedido cancelado: só consulta." : open ? "Pedido em aberto no StarChef: receba pela comanda (F4) ou pelo StarChef. Aqui é só consulta." : sale ? "Venda concluída: não muda mais. Dá para imprimir e cancelar." : "Pedido de outro terminal: só consulta. Imprimir e cancelar ficam no StarChef.";
   const canCancel = !!sale && !sale.cancelled && sale.cashOpen;
-  const hasNote = sale?.note === "authorized" || sale?.note === "contingency";
+  const [noting, setNoting] = useState(false);
   const items = o.items;
   return (
     <Page label="Pedido aberto na venda" onClose={onClose} className="flex min-h-0 min-w-0 flex-1">
@@ -63,7 +66,7 @@ export function OrderEditor({ order: o, sale, error, onReceipt, onNote, onCancel
           {error && <p role="alert" className="text-[12.5px] font-semibold text-danger-text">{error}</p>}
           <div className="flex flex-col gap-1.5">
             <Button variant="secondary" size="sm" icon="pi pi-print" data-action="print-receipt" disabled={!sale || sale.cancelled} onClick={onReceipt} className="!h-9 w-full !justify-start">Recibo não fiscal</Button>
-            <Button variant="secondary" size="sm" icon="pi pi-receipt" disabled={!hasNote || !!sale?.cancelled} onClick={onNote} className="!h-9 w-full !justify-start">Nota fiscal (NFC-e)</Button>
+            <Button variant="secondary" size="sm" icon="pi pi-receipt" loading={noting} disabled={!sale || sale.cancelled} title={noteTitle(sale)} onClick={() => { setNoting(true); void Promise.resolve(onNote()).finally(() => setNoting(false)); }} className="!h-9 w-full !justify-start">Nota fiscal (NFC-e)</Button>
             <Button variant="secondary" size="sm" icon="pi pi-times-circle" disabled={!canCancel} onClick={onCancel} className="!h-9 w-full !justify-start text-danger-text">Cancelar venda</Button>
           </div>
         </div>

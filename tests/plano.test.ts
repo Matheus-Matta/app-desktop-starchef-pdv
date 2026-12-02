@@ -89,22 +89,28 @@ test("situação da SEFAZ: só com emissão ligada; resposta estranha é 'descon
   assert.equal(calls.length, 0, "desenvolvimento nunca fala com a produção");
 });
 
-test("motivo da nota recusada vai ao StarChef; servidor antigo não trava; sem rede espera", async () => {
-  for (const [fail, want] of [[null, "sent"], [new ApiError(400, "Envie o XML"), "sent"], [new OfflineError("x"), "failed"]] as const) {
+test("situação da nota sem DANFE (recusada, na fila com erro, conferindo) vai ao StarChef; erro do servidor não trava; sem rede espera; espera a venda", async () => {
+  type Case = { fail?: Error; status?: string; sale?: string; want: string; calls?: number; motivo?: string };
+  const cases: Case[] = [{ want: "sent" }, { fail: new ApiError(400, "Envie o XML"), want: "sent" }, { fail: new ApiError(500, "Erro interno"), want: "sent" },
+    { fail: new OfflineError("x"), want: "failed" }, { status: "pending", want: "sent" }, { status: "uncertain", want: "sent" },
+    { sale: "pending", want: "pending", calls: 0 }, { sale: "blocked", want: "sent", calls: 0 }];
+  for (const { fail, status = "rejected", sale = "sent", want, calls = 1 } of cases) {
     const h = open(":memory:"), bodies: Record<string, unknown>[] = [];
     openCash(h, { openingCents: 0, stationId: "x", operatorId: "u" });
     saveReference(h, REF);
     completeSale(h, addPayment(base(), "cash", 1000, "pg"), "u");
-    h.raw.prepare("UPDATE sync_outbox SET status='sent'").run();
-    h.raw.prepare("INSERT INTO fiscal_documents (id,sale_id,model,environment,series,number,cnf,snapshot,status,tp_emis,message,attempts,created_at,updated_at) VALUES ('d','v','65','2',5,9,'1','{}','rejected','1','778 NCM inexistente',0,'t','t')").run();
+    h.raw.prepare("UPDATE sync_outbox SET status=?").run(sale);
+    h.raw.prepare("INSERT INTO fiscal_documents (id,sale_id,model,environment,series,number,cnf,snapshot,status,tp_emis,message,attempts,created_at,updated_at) VALUES ('d','v','65','2',5,9,'1','{}',?,'1','778 NCM inexistente',0,'t','t')").run(status);
     const cols = (h.raw.pragma("table_info(sync_outbox)") as { name: string }[]).map((c) => c.name);
     const row = h.raw.prepare("SELECT * FROM sync_outbox LIMIT 1").get() as Record<string, unknown>;
-    Object.assign(row, { id: "ev", seq: 99, event_type: "fiscal_document.updated", entity_type: "fiscal_document", entity_id: "d", status: "pending", attempts: 0, payload: JSON.stringify({ status: "rejected", message: "778 NCM inexistente", series: 5, number: 9 }) });
+    Object.assign(row, { id: "ev", seq: 99, event_type: "fiscal_document.updated", entity_type: "fiscal_document", entity_id: "d", status: "pending", attempts: 0, payload: JSON.stringify({ status, message: "778 NCM inexistente", series: 5, number: 9 }) });
     h.raw.prepare(`INSERT INTO sync_outbox (${cols.join(",")}) VALUES (${cols.map((c) => "@" + c).join(",")})`).run(row);
     const api = { request: async (_m: string, p: string, b: Record<string, unknown>) => { if (p === "/invoices/register/") { bodies.push(b); if (fail) throw fail; } return {}; } } as unknown as ApiClient;
     await new CommercialSync({ current: () => ({ h, api, operatorId: "u", restaurantId: "R" }), onChange: () => {} }).run();
-    assert.equal((h.raw.prepare("SELECT status s FROM sync_outbox WHERE id='ev'").get() as { s: string }).s, want);
-    assert.deepEqual((bodies[0]!.recusa as { motivo: string }).motivo, "778 NCM inexistente");
+    const label = `${status}/${sale}/${fail?.message ?? "ok"}`;
+    assert.equal((h.raw.prepare("SELECT status s FROM sync_outbox WHERE id='ev'").get() as { s: string }).s, want, label);
+    assert.equal(bodies.length, calls, label);
+    if (calls) assert.deepEqual(bodies[0]!.recusa, { situacao: status, motivo: "778 NCM inexistente", chave: "", serie: 5, numero: 9 }, label);
   }
 });
 

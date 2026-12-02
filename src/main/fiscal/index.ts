@@ -145,6 +145,15 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     kick();
     return null;
   }));
+  /** Pedido sem nota para imprimir: emite em contingência agora (o renderer imprime o DANFE em seguida). */
+  handle("fiscal:contingency", (saleId: unknown) => resultAsync(async () => {
+    await loaded;
+    const h = session.handle(), sale = loadSale(h, String(saleId ?? ""));
+    if (!sale) throw new DomainError("Venda deste terminal não encontrada.");
+    await service.contingencyNow(h, sale, session.operatorId);
+    kick();
+    return null;
+  }));
   handle("fiscal:voids", () => resultAsync(async () => service.voids(session.handle())));
   handle("fiscal:void", (i: { series?: unknown; first?: unknown; last?: unknown; reason?: unknown }) => resultAsync(async () => {
     const h = session.handle();

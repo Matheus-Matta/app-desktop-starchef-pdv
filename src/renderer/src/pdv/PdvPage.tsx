@@ -32,6 +32,7 @@ import { ServiceDialog } from "./ServiceDialog.tsx";
 import { SyncDialog } from "./SyncDialog.tsx";
 import { HardwareDialog } from "./HardwareDialog.tsx";
 import { UpdateDialog } from "./UpdateDialog.tsx";
+import { printNote } from "./printNote.ts";
 import { usePdv } from "./usePdv.ts";
 import { WeighDialog } from "./WeighDialog.tsx";
 import logo from "../assets/logo.png";
@@ -158,10 +159,33 @@ const MORE = [
   ["sync", "Envio ao StarChef", "pi pi-cloud-upload", "O que falta enviar e recusas", keyOf("notifications")], ["report", "Relatório", "pi pi-chart-bar", "Vendas deste terminal", ""], ["update", "Atualização", "pi pi-sync", "Versão do app e buscar atualização", ""], ["help", "Ajuda", "pi pi-question-circle", "Todos os atalhos", keyOf("help")],
 ] as const;
 
-function MoreDialog({ open, onClose, onPick }: { open: boolean; onClose: () => void; onPick: (id: (typeof MORE)[number][0]) => void }) {
+/**
+ * Produtos e preços chegam sozinhos (aviso do StarChef em segundos e uma busca a cada 5 min). O botão busca agora, para
+ * não depender só do aviso: rede que derruba o canal, PDV que acabou de voltar.
+ */
+function CatalogTile({ onDone }: { onDone: () => void }) {
+  const [state, setState] = useState<{ busy: boolean; message: string | null; ok: boolean }>({ busy: false, message: null, ok: true });
+  const run = async () => {
+    if (state.busy) return;
+    setState({ busy: true, message: null, ok: true });
+    const r = await window.starchef.catalog.sync().catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
+    setState({ busy: false, ok: r.ok, message: r.ok ? `Atualizado às ${new Date().toLocaleTimeString("pt-BR", { timeStyle: "short" })}: ${r.data.products} produto(s) no PDV.` : r.error });
+    if (r.ok) onDone();
+  };
+  return (
+    <button type="button" data-action="sync-catalog" disabled={state.busy} onClick={() => void run()} className="flex items-center gap-3 rounded-[10px] border border-line bg-card p-2.5 text-left transition hover:border-brand hover:shadow-sm disabled:opacity-70">
+      <span className="grid size-12 shrink-0 place-items-center rounded-[10px] border border-brand-border bg-brand-subtle text-[20px] text-brand-text"><i className={state.busy ? "pi pi-spin pi-spinner" : "pi pi-refresh"} /></span>
+      <span className="min-w-0 flex-1"><strong className="block text-[13.5px] text-strong">Atualizar produtos</strong>
+        <small role="status" className={cx("text-[11.5px]", state.message ? (state.ok ? "text-success-text" : "text-danger-text") : "text-muted")}>{state.busy ? "Buscando no StarChef…" : state.message ?? "Buscar agora preços e produtos do StarChef"}</small></span>
+    </button>
+  );
+}
+
+function MoreDialog({ open, onClose, onPick, onCatalog }: { open: boolean; onClose: () => void; onPick: (id: (typeof MORE)[number][0]) => void; onCatalog: () => void }) {
   return (
     <Dialog open={open} title="Mais" onClose={onClose} width={1100} page={{ hint: "Configurações e telas usadas com menos frequência." }}>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-2">
+        <CatalogTile onDone={onCatalog} />
         {MORE.map(([id, label, icon, hint, key]) => (
           <button key={id} type="button" onClick={() => onPick(id)} className="flex items-center gap-3 rounded-[10px] border border-line bg-card p-2.5 text-left transition hover:border-brand hover:shadow-sm">
             <span className="grid size-12 shrink-0 place-items-center rounded-[10px] border border-brand-border bg-brand-subtle text-[20px] text-brand-text"><i className={icon} /></span>
@@ -593,7 +617,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
         }} />
         {editing && !isPage && <OrderEditor order={editing.order} sale={editing.sale} error={editError} onClose={() => setEditing(null)}
           onReceipt={() => editing.sale && void window.starchef.printer.receipt(editing.sale.id).then((r) => { setEditError(r.ok ? null : r.error); if (r.ok) pdv.say("success", "Recibo enviado à impressora."); })}
-          onNote={() => editing.sale && void window.starchef.printer.note(editing.sale.id).then((r) => { setEditError(r.ok ? null : r.error); if (r.ok) pdv.say("success", "NFC-e enviada à impressora."); })}
+          onNote={async () => { if (!editing.sale) return; const r = await printNote(editing.sale); setEditError(r.ok ? null : r.error); if (r.ok) { pdv.say("success", r.data); void pdv.refresh(); } }}
           onCancel={() => editing.sale && setCancelling(editing.sale)} />}
         <CancelOrderDialog sale={cancelling} needPassword={!session.cancelFree} onClose={() => setCancelling(null)} onDone={(m) => { pdv.say("success", m); setEditing(null); void pdv.refresh(); }} />
         <ServiceDialog open={dlg === "service"} service={sale.service ?? null} onClose={close} onPick={(x) => pdv.apply((s) => S.setService(s, x), x ? "Cliente definido." : "Cliente retirado.")} />
@@ -622,7 +646,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
             // liberação perdida (app reiniciado): o próximo desconto pede a senha de novo
             if (/senha do restaurante/.test(error)) pdv.apply((s) => { const { approval: _, ...rest } = s; return rest; });
           }); } }} />}
-        <MoreDialog open={dlg === "more"} onClose={close} onPick={setDlg} />
+        <MoreDialog open={dlg === "more"} onClose={close} onPick={setDlg} onCatalog={() => void pdv.refresh()} />
         <UpdateDialog open={dlg === "update"} onClose={close} />
         {!isPage && !behindPay && !editing && view === "sale" && <SummaryPanel sale={sale} totals={t} parked={pdv.parked.length}
           onCustomer={() => setDlg("service")} onDocument={() => setDlg("document")} onCancel={cancelSale}

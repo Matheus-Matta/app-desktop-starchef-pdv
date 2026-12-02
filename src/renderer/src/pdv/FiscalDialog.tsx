@@ -8,13 +8,16 @@ import { useCallback, useEffect, useState } from "react";
 
 import type { FiscalDoc, FiscalStatusInfo } from "../../../shared/ipc.ts";
 import { brl } from "../../../shared/money.ts";
-import { Button, Dialog, Input, Table, Tag } from "../ui";
+import { Button, cx, Dialog, Input, Table, Tag } from "../ui";
 import { VoidPanel } from "./VoidPanel.tsx";
 
 const STATUS: Record<FiscalDoc["status"], [string, string]> = {
   pending: ["Na fila", "brand"], sending: ["Enviando", "brand"], authorized: ["Autorizada", "success"], contingency: ["Contingência", "warning"],
   uncertain: ["Conferindo", "warning"], rejected: ["Recusada", "danger"], blocked: ["Bloqueada", "danger"], cancelled: ["Cancelada", "neutral"],
 };
+
+/** Emitidas: têm DANFE (autorizada, contingência) ou já foram canceladas. O resto ainda não é nota válida. */
+const ISSUED = new Set<FiscalDoc["status"]>(["authorized", "contingency", "cancelled"]);
 
 /** Contingência tem 24 h para ser transmitida. */
 const deadline = (d: FiscalDoc) => (d.status === "contingency" && d.contingencyAt ? ` · até ${new Date(Date.parse(d.contingencyAt) + 86_400_000).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}` : "");
@@ -116,7 +119,10 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
     if (r.data) onSaved(`${r.data.files} XML(s) exportado(s)${r.data.missing ? `; ${r.data.missing} nota(s) sem XML aqui` : ""}.`);
   };
   const kit = info?.kit;
-  const pending = info?.documents.filter((d) => d.status !== "authorized" && d.status !== "cancelled") ?? [];
+  const issued = info?.documents.filter((d) => ISSUED.has(d.status)) ?? [];
+  const failed = info?.documents.filter((d) => !ISSUED.has(d.status)) ?? [];
+  const [list, setList] = useState<"issued" | "failed">("issued");
+  const shown = list === "issued" ? issued : failed;
   return (
     <Dialog open={open} title="Nota fiscal (NFC-e)" onClose={onClose} width={900} page={{ hint: "Certificado, série e notas deste terminal. O CSC vem do StarChef." }} footer={<Button loading={busy} disabled={!kit} onClick={() => void save()}>Salvar</Button>}>
       <div className="flex flex-wrap gap-1.5" data-fiscal={info?.ready ? "ready" : "not-ready"}>
@@ -182,10 +188,18 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
       </section>
 
       <div className="mt-3 flex items-end gap-2 text-[13px]"><label>XMLs do mês<Input type="month" aria-label="Mês dos XMLs" value={month} onChange={(e) => setMonth(e.target.value)} /></label><Button variant="secondary" onClick={() => void exportXml()}>Exportar XMLs</Button></div>
-      <h3 className="eyebrow mt-4 mb-1">Notas {pending.length > 0 ? `(${pending.length} pendentes)` : ""}</h3>
+      <div role="tablist" aria-label="Notas deste terminal" className="mt-4 mb-2 flex gap-1 border-b border-line">
+        {([["issued", "Emitidas", issued.length], ["failed", "Com erro", failed.length]] as const).map(([id, label, n]) => (
+          <button key={id} type="button" role="tab" aria-selected={list === id} data-list={id} onClick={() => setList(id)}
+            className={cx("-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-[13px] font-semibold", list === id ? "border-brand text-brand-text" : "border-transparent text-muted hover:text-strong")}>
+            {label}{n > 0 && <Tag tone={id === "failed" ? "danger" : "neutral"}>{n}</Tag>}
+          </button>
+        ))}
+      </div>
+      {list === "failed" && failed.length > 0 && <p className="mb-2 text-[12px] text-muted">Na fila, conferindo, recusadas e bloqueadas. A situação de cada uma também vai ao StarChef, para a retaguarda ver o erro.</p>}
       <div className="overflow-auto rounded-lg border border-line"><Table cols={[["Venda"], ["Nota"], ["Situação"], ["Detalhe"], ["Total", "text-right"], ["Ações", "text-right"]]}>
-        {info?.documents.length === 0 && <tr><td colSpan={6} className="text-center text-muted">Nenhuma nota emitida neste terminal.</td></tr>}
-        {info?.documents.map((d) => (
+        {info && shown.length === 0 && <tr><td colSpan={6} className="text-center text-muted">{list === "issued" ? "Nenhuma nota emitida neste terminal." : "Nenhuma nota com erro."}</td></tr>}
+        {shown.map((d) => (
           <tr key={d.id} data-doc={d.status}>
             <td className="num font-bold text-strong">{d.saleNumber}</td><td className="num whitespace-nowrap">{d.number === null ? "sem número" : `${d.series}/${d.number}`}</td>
             <td><Tag tone={STATUS[d.status][1]}>{STATUS[d.status][0]}</Tag></td><td className="text-muted">{d.message}{deadline(d)}</td><td className="num text-right whitespace-nowrap">{brl(d.totalCents)}</td>

@@ -266,6 +266,8 @@ export interface StarchefBridge {
   fiscal: {
     /** `deep` = a F8 aberta: certificado no comunicador e notas da nuvem (uma consulta cada). */
     info(deep?: boolean): Promise<Result<FiscalStatusInfo>>;
+    /** Venda sem nota para imprimir: emite a NFC-e em contingência agora. */
+    contingency(saleId: string): Promise<Result<null>>;
     /** Abre o seletor de arquivo no processo principal; só o NOME volta para a tela. */
     pickCertificate(): Promise<Result<string | null>>;
     save(setup: FiscalSetup): Promise<Result<null>>;

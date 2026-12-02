@@ -87,9 +87,7 @@ test("o que não é suportado é recusado com motivo", () => {
     patch(k);
     assert.throws(() => snapshot(sale("v"), k, () => null), (e) => e instanceof FiscalDocumentError && re.test(e.message));
   };
-  no((k) => { k.ibsCbs = true; k.strict = true; }, /IBS\/CBS/);
   no((k) => { k.ibsCbs = true; }, /anterior ao IBS/);
-  no((k) => { k.ibsCbs = true; k.strict = false; k.profiles.p!.ibsCbs = { cst: "550", cclass: "550001", reduction: 0, deferral: 0 }; }, /CST 550/);
   no((k) => { k.issuer.ie = ""; k.issuer.district = ""; }, /Inscrição Estadual, Bairro/);
   no((k) => { k.profiles.p!.ncm = "12"; }, /NCM/);
   no((k) => { k.defaultProfile = null; }, /Sem perfil fiscal/);
@@ -356,4 +354,96 @@ test("número que já é de outra nota (613/539): pega o próximo e sai de novo,
   old.svc.retry(old.h, old.doc().id, loadSale(old.h, "v1"), null);
   await old.run();
   assert.deepEqual([old.doc().status, old.doc().series, old.doc().number], ["authorized", 60, 1]);
+});
+
+test("perfil fiscal com problema não bloqueia a nota: usa o padrão da loja ou sai sem IBS/CBS, e avisa", () => {
+  const k = structuredClone(KIT);
+  k.profiles.q = { ...k.profiles.p!, id: "q", name: "Bebidas", ncm: "12" };
+  const own = snapshot(sale("v"), k, () => "q");
+  assert.equal(own.lines[0]!.ncm, "21069090", "NCM errado no perfil do produto: vai o do perfil padrão");
+  assert.match(own.warnings!.join(), /NCM inválido no perfil Bebidas; usado o perfil padrão Alimentação/);
+  assert.equal(snapshot(sale("v"), KIT, () => null).warnings, undefined, "perfil certo: sem aviso");
+
+  const ibs = structuredClone(KIT);
+  ibs.ibsCbs = true; ibs.strict = true;
+  const noGroup = snapshot(sale("v"), ibs, () => null);
+  assert.equal(noGroup.lines[0]!.ibsCbs, undefined);
+  assert.match(noGroup.warnings!.join(), /sem CST e cClassTrib de IBS\/CBS; nota sem IBS\/CBS/);
+  ibs.strict = false; ibs.profiles.p!.ibsCbs = { cst: "550", cclass: "550001", reduction: 0, deferral: 0 };
+  assert.match(snapshot(sale("v"), ibs, () => null).warnings!.join(), /CST 550/);
+
+  const none = structuredClone(k);
+  none.profiles.p!.ncm = "1";
+  assert.throws(() => snapshot(sale("v"), none, () => "q"), /NCM inválido no perfil Bebidas/, "nenhum perfil com NCM: não há como montar");
+});
+
+test("botão Nota fiscal sem nota: emite em contingência na hora (sem nota, na fila, recusada) e não repete a autorizada", async () => {
+  // venda feita com a emissão desligada: nenhuma nota; o botão cria uma e já sai em contingência
+  const a = rig({ [E]: [CONT] });
+  a.h.raw.prepare("UPDATE settings SET value=? WHERE key='fiscal.terminal'").run(JSON.stringify({ enabled: false, series: 50, cscId: "1" }));
+  a.sell("v1");
+  assert.equal(a.h.raw.prepare("SELECT count(*) n FROM fiscal_documents").get().n, 0);
+  await assert.rejects(a.svc.contingencyNow(a.h, loadSale(a.h, "v1")!, null), /desligada neste terminal/);
+  a.h.raw.prepare("UPDATE settings SET value=? WHERE key='fiscal.terminal'").run(JSON.stringify({ enabled: true, series: 50, cscId: "1" }));
+  await a.svc.contingencyNow(a.h, loadSale(a.h, "v1")!, null);
+  assert.deepEqual([a.doc().status, a.doc().number, a.doc().tp_emis, a.calls[0]!.body.tp_emis], ["contingency", 7, "9", "9"]);
+  await a.svc.contingencyNow(a.h, loadSale(a.h, "v1")!, null);
+  assert.equal(a.calls.length, 1, "já tem nota para imprimir: não emite outra");
+
+  // na fila (comunicador estava fechado): contingência no mesmo número; a fila não manda a normal depois
+  const b = rig({ [E]: [ans(0, {}, { trusted: false, notSent: true }), CONT] });
+  b.sell("v1");
+  await b.run();
+  assert.equal(b.doc().status, "pending");
+  await b.svc.contingencyNow(b.h, loadSale(b.h, "v1")!, null);
+  assert.deepEqual([b.doc().status, b.doc().number], ["contingency", 7]);
+  assert.equal(b.calls.filter((c) => c.path === E).length, 2);
+
+  // recusada numa loja sem contingência automática: o operador pede, sai no mesmo número guardando a chave recusada
+  const REJ = ans(200, { situacao: "rejeitada", cstat: "778", motivo: "NCM" });
+  const c = rig({ [E]: [REJ, CONT] }, NO_CONT);
+  c.sell("v1");
+  await c.run();
+  const rejected = c.doc();
+  assert.equal(rejected.status, "rejected");
+  await c.svc.contingencyNow(c.h, loadSale(c.h, "v1")!, null);
+  assert.deepEqual([c.doc().status, c.doc().number, c.doc().previous_key], ["contingency", 7, rejected.access_key]);
+
+  // o comunicador não assinou: erro na tela, a nota continua na fila
+  const d = rig({ [E]: [ans(0, { mensagem: "Comunicador fechado" }, { trusted: false, notSent: true })] });
+  d.h.raw.prepare("UPDATE settings SET value=? WHERE key='fiscal.terminal'").run(JSON.stringify({ enabled: false, series: 50, cscId: "1" }));
+  d.sell("v1");
+  d.h.raw.prepare("UPDATE settings SET value=? WHERE key='fiscal.terminal'").run(JSON.stringify({ enabled: true, series: 50, cscId: "1" }));
+  await assert.rejects(d.svc.contingencyNow(d.h, loadSale(d.h, "v1")!, null), /contingência não saiu/);
+});
+
+test("botão Nota fiscal com perfil fiscal errado: a nota bloqueada sai em contingência com o perfil padrão", async () => {
+  const k = structuredClone(KIT);
+  k.defaultProfile = null;
+  const r = rig({ [E]: [CONT] }, k);
+  r.sell("v1");
+  assert.deepEqual([r.doc().status, r.doc().number], ["blocked", null]);
+  assert.match(r.doc().message, /Sem perfil fiscal/);
+  saveKit(r.h, { ...k, profiles: { ...k.profiles, q: { ...k.profiles.p!, id: "q", name: "Ruim", ncm: "" } }, defaultProfile: "p" });
+  await r.svc.contingencyNow(r.h, loadSale(r.h, "v1")!, null);
+  assert.deepEqual([r.doc().status, r.doc().number, r.doc().tp_emis], ["contingency", 7, "9"]);
+});
+
+test("situação que vai ao StarChef: a nota bloqueada sem número e o erro novo da fila; a mesma mensagem não repete", async () => {
+  const events = (r: ReturnType<typeof rig>) => (r.h.raw.prepare("SELECT payload FROM sync_outbox WHERE event_type='fiscal_document.updated' ORDER BY seq").all() as { payload: string }[]).map((e) => JSON.parse(e.payload) as { status: string; message: string });
+  const k = structuredClone(KIT);
+  k.defaultProfile = null;
+  const b = rig({}, k);
+  b.sell("v1");
+  assert.deepEqual(events(b).map((e) => e.status), ["blocked"]);
+  assert.match(events(b)[0]!.message, /Sem perfil fiscal/);
+
+  const off = ans(0, { mensagem: "Comunicador fechado" }, { trusted: false, notSent: true });
+  const q = rig({ [E]: [off, off] });
+  q.sell("v1");
+  await q.run();
+  q.h.raw.prepare("UPDATE fiscal_documents SET next_attempt_at=NULL").run();
+  await q.run();
+  assert.equal(q.calls.length, 2);
+  assert.deepEqual(events(q).map((e) => [e.status, e.message]), [["pending", "Comunicador fechado"]]);
 });

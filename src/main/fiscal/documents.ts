@@ -38,10 +38,13 @@ function newCnf(number: number): string {
   }
 }
 
+/** Perfil fiscal trocado na montagem: fica na mensagem da nota, para o contador ver. */
+export const warned = (s: Snapshot) => (s.warnings?.length ? `Perfil fiscal com problema: ${s.warnings.join("; ")}.`.slice(0, 300) : "");
+
 export function createDocument(h: Handle, saleId: string, series: number, s: Snapshot): string {
   const number = reserveNumber(h, s.environment, series), id = randomUUID(), at = nowIso();
   h.raw.prepare(`INSERT INTO fiscal_documents (id,sale_id,model,environment,series,number,cnf,snapshot,status,tp_emis,message,attempts,created_at,updated_at,kit_version)
-    VALUES (?,?,'65',?,?,?,?,?,'pending','1','',0,?,?,?)`).run(id, saleId, s.environment, series, number, newCnf(number), JSON.stringify(s), at, at, kitVersion(h)?.version ?? null);
+    VALUES (?,?,'65',?,?,?,?,?,'pending','1',?,0,?,?,?)`).run(id, saleId, s.environment, series, number, newCnf(number), JSON.stringify(s), warned(s), at, at, kitVersion(h)?.version ?? null);
   return id;
 }
 
@@ -54,11 +57,12 @@ export function renumber(h: Handle, id: string, series?: number) {
   h.raw.prepare("UPDATE fiscal_documents SET series=?, number=?, cnf=?, access_key=NULL, previous_key=NULL, updated_at=? WHERE id=?").run(s, number, newCnf(number), nowIso(), id);
 }
 
-/** Nota que nem chegou a ter número: o cadastro não permite. Fica visível na pendência da venda. */
+/** Nota que nem chegou a ter número: o cadastro não permite. Fica visível na pendência da venda e vai ao StarChef. */
 export function createBlocked(h: Handle, saleId: string, environment: string, reason: string) {
-  const at = nowIso();
+  const at = nowIso(), id = randomUUID();
   h.raw.prepare(`INSERT INTO fiscal_documents (id,sale_id,model,environment,series,number,cnf,snapshot,status,tp_emis,message,attempts,created_at,updated_at)
-    VALUES (?,?,'65',?,0,NULL,'','','blocked','1',?,0,?,?)`).run(randomUUID(), saleId, environment, reason, at, at);
+    VALUES (?,?,'65',?,0,NULL,'','','blocked','1',?,0,?,?)`).run(id, saleId, environment, reason, at, at);
+  update(h, id, {}, true);
 }
 
 export const getDoc = (h: Handle, id: string) => h.raw.prepare("SELECT * FROM fiscal_documents WHERE id=?").get(id) as DocRow | undefined;
@@ -86,10 +90,11 @@ export function due(h: Handle, now: string): DocRow[] {
 
 export function recent(h: Handle): FiscalDoc[] {
   const select = "SELECT d.*, s.number AS sale_number, s.total_cents AS total FROM fiscal_documents d JOIN sales s ON s.id = d.sale_id";
-  const open = h.raw.prepare(`${select} WHERE d.status IN ('pending','sending','contingency','uncertain','rejected','blocked') ORDER BY d.created_at DESC LIMIT 50`).all() as (DocRow & { sale_number: number; total: number })[];
+  // Duas listas na F8: com erro (e a contingência ainda por transmitir) e emitidas. Cada uma com as suas 50 mais novas.
+  const open = h.raw.prepare(`${select} WHERE d.status IN ('pending','sending','contingency','uncertain','rejected','blocked') ORDER BY d.created_at DESC LIMIT 100`).all() as (DocRow & { sale_number: number; total: number })[];
   // `+`: pelo índice de data, e não pelo de situação (que traria todas para ordenar).
-  const done = h.raw.prepare(`${select} WHERE +d.status IN ('authorized','cancelled') ORDER BY d.created_at DESC LIMIT ?`).all(50 - open.length) as typeof open;
-  const rows = [...open, ...done];
+  const done = h.raw.prepare(`${select} WHERE +d.status IN ('authorized','cancelled') ORDER BY d.created_at DESC LIMIT 50`).all() as typeof open;
+  const rows = [...open, ...done].sort((a, b) => b.created_at.localeCompare(a.created_at));
   return rows.map((d) => ({ id: d.id, saleNumber: d.sale_number, totalCents: d.total, series: d.series, number: d.number, environment: d.environment, status: d.status,
     emissionType: d.tp_emis, message: d.message, accessKey: d.access_key, createdAt: d.created_at, contingencyAt: d.contingency_at }));
 }

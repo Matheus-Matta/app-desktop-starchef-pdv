@@ -50,11 +50,13 @@ const KIT = (profile = {}, over = {}) => ({ restaurantId: "r", environment: "2",
 const sale = addPayment(addItem(newSale("v"), { productId: "a", code: "1", description: "X", unit: "UN", unitCents: 2500 }, "i"), "cash", 2500, "p");
 const ini = (s: Snapshot, at = new Date(2026, 5, 1)) => buildIni(s, { series: 1, number: 1, cNF: "1", issuedAt: at, tpEmis: "1" });
 
-test("nota: grupo só com a loja ligada; perfil sem regra só bloqueia no modo estrito", () => {
+test("nota: grupo só com a loja ligada; perfil sem regra no modo estrito não bloqueia mais: sai sem o grupo, com aviso", () => {
   assert.match(ini(snapshot(sale, KIT(), () => null)), /\[gCBS001\]\npCBS=0\.9000\nvCBS=0\.23/);
   assert.ok(!ini(snapshot(sale, KIT({}, { ibsCbs: false }), () => null)).includes("IBSCBS"));
   assert.ok(!ini(snapshot(sale, KIT({ ibsCbs: null }), () => null)).includes("IBSCBS"));
-  assert.throws(() => snapshot(sale, KIT({ ibsCbs: null }, { strict: true }), () => null), /cClassTrib/);
+  const strict = snapshot(sale, KIT({ ibsCbs: null }, { strict: true }), () => null);
+  assert.ok(!ini(strict).includes("IBSCBS"));
+  assert.match(strict.warnings!.join(), /cClassTrib/);
 });
 
 test("CSOSN 900 e CST 90 destacam ICMS; CST 60 com alíquota sobrando não", () => {

@@ -7,6 +7,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { LOG } from "./apply.ts";
+
 export type Pending = { from: string; to: string; previous: { file: string; sha256: string } | null; attempts: number; migrated: boolean };
 export type Decision = "none" | "count" | "rollback" | "stuck";
 export const MAX_ATTEMPTS = 3;
@@ -49,6 +51,23 @@ export class UpdateGuard {
   }
   /** A versão abriu e ficou de pé. */
   confirm() { rmSync(this.file, { force: true }); }
+  /**
+   * O app fechou normalmente (ou passou de pé dos primeiros segundos). Só confirma a versão que abriu: se ESTA versão
+   * acabou de entregar a troca para outra, o pendente fica — sem ele a troca que falhasse não era percebida e o app
+   * tentava de novo a cada abertura, sem dizer por quê.
+   */
+  settle(version: string) {
+    const p = this.read();
+    if (p && p.from === version && p.to !== version) return;
+    this.confirm();
+  }
+  /** Última linha "ERRO" do registro da troca (o motivo de não ter atualizado), sem a data. */
+  lastError(): string {
+    try {
+      const line = readFileSync(join(this.dir, LOG), "utf8").split("\n").filter((l) => l.includes("ERRO:")).at(-1) ?? "";
+      return line.slice(line.indexOf("ERRO:") + 5).trim();
+    } catch { return ""; }
+  }
   /** Versão que já voltou atrás: não é instalada de novo sozinha. */
   blocked(): string { try { return readFileSync(this.blockedFile, "utf8").trim(); } catch { return ""; } }
 

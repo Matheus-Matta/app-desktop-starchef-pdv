@@ -50,6 +50,8 @@ const backoff = (attempts: number) => Math.min(15_000 * 2 ** Math.min(attempts, 
 
 export class FiscalService {
   private running: Promise<void> | null = null;
+  /** Notas sendo enviadas agora (fila ou botão): ninguém mais mexe nelas até a resposta. */
+  private readonly inFlight = new Set<string>();
   private again = false;
   private readonly d: Deps;
   constructor(d: Deps) { this.d = d; }
@@ -202,7 +204,15 @@ export class FiscalService {
     return this.running;
   }
 
-  private async step(h: Handle, doc: D.DocRow) {
+  private async step(h: Handle, listed: D.DocRow) {
+    // A lista foi lida no começo da volta: o botão do pedido pode ter mexido nesta nota no meio-tempo.
+    const doc = D.getDoc(h, listed.id);
+    if (!doc || doc.updated_at !== listed.updated_at || this.inFlight.has(doc.id)) return;
+    this.inFlight.add(doc.id);
+    try { await this.stepOne(h, doc); } finally { this.inFlight.delete(doc.id); }
+  }
+
+  private async stepOne(h: Handle, doc: D.DocRow) {
     if (doc.status === "contingency") return this.transmit(h, doc);
     // Queda no meio do envio: pode ter saído. Contingência só assina localmente, então repetir é seguro.
     if (doc.status === "sending" && doc.tp_emis === "9") return this.emit(h, doc, "9");
@@ -218,8 +228,10 @@ export class FiscalService {
   private message(a: Answer) { return [a.data.cstat, a.data.motivo_texto ?? a.data.mensagem ?? a.data.motivo ?? a.data.detail].filter((x) => typeof x === "string" && x).join(" ").slice(0, 300); }
 
   private later(h: Handle, doc: D.DocRow, message: string, patch: Partial<D.DocRow> = {}) {
-    const attempts = doc.attempts + 1;
-    D.update(h, doc.id, { status: "pending", ...patch, attempts, message, next_attempt_at: new Date(this.now().getTime() + backoff(attempts)).toISOString() });
+    const attempts = doc.attempts + 1, status = patch.status ?? "pending";
+    // O erro novo de uma nota que ainda não saiu vai ao StarChef (só registro). A mesma mensagem a cada tentativa, não.
+    const publish = status !== "contingency" && (status !== doc.status || message !== doc.message);
+    D.update(h, doc.id, { status: "pending", ...patch, attempts, message, next_attempt_at: new Date(this.now().getTime() + backoff(attempts)).toISOString() }, publish);
   }
 
   /**
@@ -420,8 +432,53 @@ export class FiscalService {
         // Vai com o próximo da série atual do terminal (trocada na F8 depois do conflito, se for o caso).
         else if (doc.status === "rejected" && TAKEN.has(doc.message.slice(0, 3))) D.renumber(h, id, t.series);
         if (s.environment !== doc.environment) throw new DomainError("O ambiente fiscal mudou: esta nota não pode ser refeita.");
-        D.update(h, id, { status: "pending", tp_emis: "1", snapshot: JSON.stringify(s), kit_version: kitVersion(h)?.version ?? null, message: "", attempts: 0, next_attempt_at: null });
+        D.update(h, id, { status: "pending", tp_emis: "1", snapshot: JSON.stringify(s), kit_version: kitVersion(h)?.version ?? null, message: D.warned(s), attempts: 0, next_attempt_at: null });
       }
     })();
+  }
+
+  /**
+   * Botão "Nota fiscal" do pedido sem nota para imprimir: a NFC-e sai em contingência agora, pedida pelo operador.
+   * Sem nota, bloqueada (perfil fiscal com problema), recusada, na fila ou sem resposta: tudo vira contingência no
+   * número dela (ou num novo, se não tinha). A normal que possa ter chegado à SEFAZ é conferida antes de transmitir.
+   */
+  async contingencyNow(h: Handle, sale: Sale, operatorId: string | null): Promise<void> {
+    const kit = loadKit(h), t = this.terminal(h);
+    if (!kit) throw new DomainError("Dados fiscais da loja ainda não baixados do StarChef.");
+    if (!t.enabled) throw new DomainError("A emissão de NFC-e está desligada neste terminal (F8 › Nota fiscal).");
+    if ((h.raw.prepare("SELECT status s FROM sales WHERE id=?").get(sale.id) as { s: string } | undefined)?.s !== "completed") throw new DomainError("Só venda concluída e não cancelada tem nota.");
+    let doc = h.raw.prepare("SELECT * FROM fiscal_documents WHERE sale_id=? ORDER BY created_at DESC LIMIT 1").get(sale.id) as D.DocRow | undefined;
+    if (doc?.status === "authorized" || doc?.status === "contingency") return;
+    if (doc?.status === "cancelled") throw new DomainError("A NFC-e desta venda foi cancelada.");
+    if (doc && this.inFlight.has(doc.id)) throw new DomainError("A NFC-e desta venda está sendo enviada agora. Aguarde uns segundos e tente de novo.");
+    if (doc?.tp_emis === "9" && doc.status === "rejected") throw new DomainError("Contingência recusada depois de impressa: trate com o contador antes de refazer.");
+    const voided = doc?.number != null ? V.voidOf(h, doc.environment, doc.series, doc.number) : null;
+    if (voided === "sending") throw new DomainError("O número desta nota está sendo inutilizado. Conclua a inutilização antes.");
+    let s: Snapshot | null = null;
+    if (!doc || doc.status === "blocked" || doc.number === null) {
+      try { s = this.snapshot(h, sale, kit); } catch (e) { throw e instanceof FiscalDocumentError ? new DomainError(e.message) : e; }
+    }
+    const id = h.raw.transaction(() => {
+      if (!doc || doc.number === null) { // nunca teve número
+        if (doc) h.raw.prepare("DELETE FROM fiscal_documents WHERE id=?").run(doc.id);
+        return D.createDocument(h, sale.id, t.series, s!);
+      }
+      if (voided === "done") D.renumber(h, doc.id);
+      else if (doc.status === "rejected" && TAKEN.has(doc.message.slice(0, 3))) D.renumber(h, doc.id, t.series);
+      if (s) D.update(h, doc.id, { snapshot: JSON.stringify(s), kit_version: kitVersion(h)?.version ?? null, message: D.warned(s) });
+      return doc.id;
+    })();
+    audit(h.db as unknown as Q, "fiscal.contingency_now", "fiscal_document", id, "", operatorId);
+    doc = D.getDoc(h, id)!;
+    this.inFlight.add(id);
+    try {
+      // A normal pode ter chegado à SEFAZ (enviando, sem resposta): a chave dela fica para a conferência antes de transmitir.
+      await this.emit(h, { ...doc, previous_key: doc.tp_emis === "9" ? doc.previous_key : doc.access_key ?? doc.previous_key }, "9", FAILURE_REASON);
+    } finally {
+      this.inFlight.delete(id);
+      this.d.onChange?.();
+    }
+    const after = D.getDoc(h, id);
+    if (after?.status !== "contingency" && after?.status !== "authorized") throw new DomainError(`A NFC-e em contingência não saiu: ${after?.message || "o Comunicador Fiscal não respondeu"}.`);
   }
 }

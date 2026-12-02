@@ -22,6 +22,14 @@ const FEED = "https://github.com/Matheus-Matta/app-desktop-starchef-pdv/releases
 /** Chave pública Ed25519 (SPKI em base64). Vazia: vale o https do GitHub e o SHA-256 de cada arquivo. */
 const PUBLIC_KEY = "";
 
+const why = (e: string) => (e ? `: ${e}` : "");
+
+/** Dá para gravar na pasta? (o app instalado "para todos" fica em Arquivos de Programas, só do administrador) */
+function writable(folder: string): boolean {
+  const probe = join(folder, `.starchef-gravavel-${process.pid}`);
+  try { writeFileSync(probe, ""); rmSync(probe, { force: true }); return true; } catch { return false; }
+}
+
 export function startUpdate(handle: Register, session: SessionService, window: () => BrowserWindow | null) {
   const dir = join(app.getPath("userData"), "updates"), guard = new UpdateGuard(dir);
   const kind = app.isPackaged ? detectKind(process.platform, process.execPath, existsSync) : null;
@@ -63,9 +71,15 @@ export function startUpdate(handle: Register, session: SessionService, window: (
         }
         if (!existsSync(join(newDir, basename(process.execPath)))) throw new DomainError("O pacote da atualização não tem o executável do app.");
       }
-      const p = plan(ready.kind, { pid: process.pid, execPath: process.execPath, file: ready.file, newDir, scriptDir: dir });
+      // Portátil sem permissão na própria pasta: a cópia falharia com o app já fechado. Recusa aqui, com ele aberto.
+      const admin = !writable(dirname(process.execPath));
+      if (admin && ready.kind !== "win-setup" && ready.kind !== "linux-deb") throw new DomainError(`Sem permissão para atualizar a pasta ${dirname(process.execPath)}. Use o instalador ou mova o app para uma pasta sua.`);
+      const p = plan(ready.kind, { pid: process.pid, execPath: process.execPath, file: ready.file, newDir, scriptDir: dir, version: ready.version, admin });
       mkdirSync(dir, { recursive: true });
-      if (p.script) writeFileSync(p.script.file, p.script.text, { mode: 0o700 });
+      if (p.script) {
+        writeFileSync(p.script.file, p.script.text, { mode: 0o700 });
+        if (readFileSync(p.script.file, "utf8") !== p.script.text) throw new DomainError("Não deu para preparar a troca de versão.");
+      }
       guard.begin(app.getVersion(), ready.version, await service.current());
       // Fora da pasta do app: a pasta atual de um processo não pode ser trocada no Windows.
       spawn(p.command, p.args, { detached: true, stdio: "ignore", windowsHide: true, cwd: dir }).unref();
@@ -94,7 +108,7 @@ export function startUpdate(handle: Register, session: SessionService, window: (
   void service.check({ blocking: true }).then(async () => {
     if (service.state.status !== "ready" || !service.state.blocking) return;
     // A troca para esta versão já falhou aqui: instalar de novo ao abrir era o "abre e fecha". Fica no botão.
-    if (guard.swapFailed() === service.state.version) return service.failed(`A troca para a versão ${service.state.version} não terminou (arquivos do app em uso). Feche outras janelas do PDV e clique em Atualizar.`);
+    if (guard.swapFailed() === service.state.version) return service.failed(`A troca para a versão ${service.state.version} não terminou${why(guard.lastError())}. Feche outras janelas do PDV e clique em Atualizar.`);
     await install().catch((e: unknown) => service.failed(e instanceof Error ? e.message : "Falha na atualização."));
   });
   // Depois, a cada 6 h, só baixa: instala quem clicar.

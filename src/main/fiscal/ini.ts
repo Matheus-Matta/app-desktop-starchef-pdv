@@ -19,6 +19,8 @@ export type DocLine = {
 /** Retrato fiscal da venda: mudança posterior de cadastro não altera a nota. */
 export type Snapshot = {
   environment: "1" | "2"; crt: string; issuer: FiscalKit["issuer"]; lines: DocLine[]; document: string | null;
+  /** Perfil com problema que foi trocado (pelo padrão da loja, ou sem IBS/CBS) para a nota não ficar bloqueada. */
+  warnings?: string[];
   payments: { tPag: string; cents: number; /** Só pagamento integrado (TEF). */ card?: { acquirerCnpj: string; brand: string; authorization: string } }[]; change: number; total: number;
 };
 
@@ -60,6 +62,44 @@ export function spread(total: number, room: number[]): number[] {
   return out;
 }
 
+/** O que impede o perfil de ir na nota: NCM e CST/CSOSN (sem eles não há XML). null: serve. */
+function coreProblem(p: TaxProfile, simple: boolean): string | null {
+  if (!/^\d{8}$/.test(p.ncm)) return `NCM inválido no perfil ${p.name}`;
+  const icmsCode = simple ? p.csosn : p.cst;
+  if (!icmsCode) return `perfil ${p.name} sem ${simple ? "CSOSN" : "CST de ICMS"}`;
+  if (!simple && !/^\d{2}$/.test(icmsCode)) return `CST ${icmsCode} inválido no perfil ${p.name}`;
+  return null;
+}
+
+/** IBS/CBS do perfil: a regra, null (sem o grupo) ou o problema. */
+function ibsCbsOf(kit: FiscalKit, p: TaxProfile, year: number): { rule: IbsCbsRule | null; problem: string | null } {
+  if (!kit.ibsCbs) return { rule: null, problem: null };
+  const rule = p.ibsCbs ?? null;
+  if (!rule) return { rule: null, problem: kit.strict ? `perfil ${p.name} sem CST e cClassTrib de IBS/CBS` : null };
+  const problem = ruleProblem(rule);
+  if (problem) return { rule: null, problem: `perfil ${p.name}: ${problem}` };
+  if (rule.cst !== "410") ratesOf(year); // ano sem alíquota: avisa já na venda, e não só na emissão
+  return { rule, problem: null };
+}
+
+/**
+ * O perfil do produto; com problema, o padrão da loja; sem nenhum perfeito, o que tiver NCM e CST, sem o IBS/CBS.
+ * Perfil errado não segura a nota (a loja quer o DANFE na mão): a troca fica em `warnings` e na mensagem da nota, e
+ * se a SEFAZ recusar, ela sai em contingência. Sem nenhum perfil com NCM e CST não há como montar a nota.
+ */
+function pickProfile(kit: FiscalKit, item: string, own: string | null, simple: boolean, year: number, warnings: string[]): { p: TaxProfile; ibsCbs: IbsCbsRule | null } {
+  const candidates = [own, kit.defaultProfile].filter((id, n, a): id is string => !!id && a.indexOf(id) === n).map((id) => kit.profiles[id]).filter((p): p is TaxProfile => !!p);
+  if (candidates.length === 0) throw new FiscalDocumentError(`Sem perfil fiscal: ${item} (e a loja não tem perfil padrão).`);
+  const usable = candidates.filter((p) => !coreProblem(p, simple));
+  if (usable.length === 0) throw new FiscalDocumentError(`${coreProblem(candidates[0]!, simple)}: ${item}.`);
+  const perfect = usable.find((p) => !ibsCbsOf(kit, p, year).problem);
+  const p = perfect ?? usable[0]!;
+  const first = candidates[0]!;
+  if (p !== first) warnings.push(`${item}: ${coreProblem(first, simple) ?? ibsCbsOf(kit, first, year).problem}; usado o perfil padrão ${p.name}`);
+  else if (!perfect) warnings.push(`${item}: ${ibsCbsOf(kit, p, year).problem}; nota sem IBS/CBS`);
+  return { p, ibsCbs: perfect ? ibsCbsOf(kit, p, year).rule : null };
+}
+
 export function snapshot(sale: Sale, kit: FiscalKit, profileIdOf: (productId: string) => string | null): Snapshot {
   const lack = missing(kit);
   if (lack.length) throw new FiscalDocumentError(`Cadastro fiscal incompleto no StarChef: ${lack.join(", ")}.`);
@@ -73,22 +113,12 @@ export function snapshot(sale: Sale, kit: FiscalKit, profileIdOf: (productId: st
   const gross = items.reduce((a, i) => a + grossOf(i), 0);
   let left = t.fee;
   const couponOf = spread(t.coupon, items.map((i) => grossOf(i) - i.discountCents));
+  const warnings: string[] = [];
   const lines = items.map((i, idx): DocLine => {
     const feePart = idx === items.length - 1 ? left : Math.min(left, gross ? Math.floor((t.fee * grossOf(i) * 2 + gross) / (gross * 2)) : 0);
     left -= feePart;
-    const p: TaxProfile | undefined = kit.profiles[(i.productId && profileIdOf(i.productId)) || kit.defaultProfile || ""];
-    if (!p) throw new FiscalDocumentError(`Sem perfil fiscal: ${i.description}.`);
-    if (!/^\d{8}$/.test(p.ncm)) throw new FiscalDocumentError(`NCM inválido no perfil ${p.name}: ${i.description}.`);
-    const icmsCode = simple ? p.csosn : p.cst;
-    if (!icmsCode) throw new FiscalDocumentError(`Perfil ${p.name} sem ${simple ? "CSOSN" : "CST de ICMS"}.`);
-    if (!simple && !/^\d{2}$/.test(icmsCode)) throw new FiscalDocumentError(`CST ${icmsCode} inválido no perfil ${p.name} (${i.description}).`);
-    const ibsCbs = kit.ibsCbs ? p.ibsCbs ?? null : null;
-    if (kit.ibsCbs && !ibsCbs && kit.strict) throw new FiscalDocumentError(`Perfil ${p.name} sem CST e cClassTrib de IBS/CBS.`);
-    if (ibsCbs) {
-      const problem = ruleProblem(ibsCbs);
-      if (problem) throw new FiscalDocumentError(`Perfil ${p.name}: ${problem}.`);
-      if (ibsCbs.cst !== "410") ratesOf(year); // avisa já na venda, e não só na emissão
-    }
+    const { p, ibsCbs } = pickProfile(kit, i.description, (i.productId && profileIdOf(i.productId)) || null, simple, year, warnings);
+    const icmsCode = (simple ? p.csosn : p.cst)!;
     const vOutro = i.surchargeCents + feePart;
     const vDesc = i.discountCents + couponOf[idx]!, vProd = grossOf(i), base = vProd - vDesc + vOutro;
     const icmsRate = (simple ? icmsCode === "900" : WITH_ICMS.has(icmsCode)) ? p.icms : 0;
@@ -97,7 +127,7 @@ export function snapshot(sale: Sale, kit: FiscalKit, profileIdOf: (productId: st
       ncm: p.ncm, cest: p.cest, cfop: simple ? cfopFor(p.cfop, icmsCode) : p.cfop, origin: p.origin, icmsCode, icmsRate, icmsValue: taxOf(base, icmsRate),
       pisCst: p.pisCst, pisRate, pisValue: taxOf(base, pisRate), cofinsCst: p.cofinsCst, cofinsRate, cofinsValue: taxOf(base, cofinsRate), approx: taxOf(base, p.approx), base, ...(ibsCbs ? { ibsCbs } : {}) };
   });
-  return { environment: kit.environment, crt: kit.crt, issuer: kit.issuer, lines, document: sale.document,
+  return { environment: kit.environment, crt: kit.crt, issuer: kit.issuer, lines, document: sale.document, ...(warnings.length ? { warnings } : {}),
     payments: sale.payments.map((p) => ({ tPag: TPAG[p.method], cents: p.amountCents })), change: t.change, total: t.total };
 }
 
