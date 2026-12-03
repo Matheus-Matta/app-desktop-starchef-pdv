@@ -3,7 +3,7 @@
  * Tudo em inteiros. O que ainda não é suportado é RECUSADO com motivo, nunca emitido pela metade.
  */
 import { lineTotal } from "../../shared/money.ts";
-import { grossOf, type Sale, totals } from "../../shared/sale.ts";
+import { type Address, grossOf, type Sale, totals } from "../../shared/sale.ts";
 import { FiscalDocumentError } from "./error.ts";
 import { ibsCbsSections, type IbsCbsRule, ratesOf, ruleProblem } from "./ibscbs.ts";
 import { type FiscalKit, missing, type TaxProfile } from "./kit.ts";
@@ -19,6 +19,8 @@ export type DocLine = {
 /** Retrato fiscal da venda: mudança posterior de cadastro não altera a nota. */
 export type Snapshot = {
   environment: "1" | "2"; crt: string; issuer: FiscalKit["issuer"]; lines: DocLine[]; document: string | null;
+  /** Venda de entrega: cliente e endereço. Com CPF/CNPJ vão na identificação do consumidor; sem, no texto da nota. */
+  delivery?: { name: string; phone: string; address: Address | null; text: string };
   /** Perfil com problema que foi trocado (pelo padrão da loja, ou sem IBS/CBS) para a nota não ficar bloqueada. */
   warnings?: string[];
   payments: { tPag: string; cents: number; /** Só pagamento integrado (TEF). */ card?: { acquirerCnpj: string; brand: string; authorization: string } }[]; change: number; total: number;
@@ -127,7 +129,9 @@ export function snapshot(sale: Sale, kit: FiscalKit, profileIdOf: (productId: st
       ncm: p.ncm, cest: p.cest, cfop: simple ? cfopFor(p.cfop, icmsCode) : p.cfop, origin: p.origin, icmsCode, icmsRate, icmsValue: taxOf(base, icmsRate),
       pisCst: p.pisCst, pisRate, pisValue: taxOf(base, pisRate), cofinsCst: p.cofinsCst, cofinsRate, cofinsValue: taxOf(base, cofinsRate), approx: taxOf(base, p.approx), base, ...(ibsCbs ? { ibsCbs } : {}) };
   });
-  return { environment: kit.environment, crt: kit.crt, issuer: kit.issuer, lines, document: sale.document, ...(warnings.length ? { warnings } : {}),
+  const sv = sale.service;
+  const delivery = sv?.kind === "delivery" ? { name: clean(sv.customerName).slice(0, 60), phone: (sv.phone ?? "").replace(/\D/g, "").slice(-14), address: sv.address ?? null, text: clean(sv.addressText) } : null;
+  return { environment: kit.environment, crt: kit.crt, issuer: kit.issuer, lines, document: sale.document, ...(delivery ? { delivery } : {}), ...(warnings.length ? { warnings } : {}),
     payments: sale.payments.map((p) => ({ tPag: TPAG[p.method], cents: p.amountCents })), change: t.change, total: t.total };
 }
 
@@ -159,10 +163,11 @@ export function buildIni(s: Snapshot, o: { series: number; number: number; cNF: 
   const ibs = ibsCbsSections(s.lines, o.issuedAt.getFullYear());
   section("infNFe", { versao: "4.00" });
   section("Identificacao", { cNF: o.cNF, natOp: "VENDA DE MERCADORIA", mod: "65", serie: o.series, nNF: o.number, dhEmi: iniDate(o.issuedAt), tpNF: "1", idDest: "1", tpImp: "4", tpEmis: o.tpEmis,
-    tpAmb: s.environment, finNFe: "1", indFinal: "1", indPres: "1", procEmi: "0", verProc: "StarChef Desktop",
+    tpAmb: s.environment, finNFe: "1", indFinal: "1", indPres: s.delivery ? "4" : "1", procEmi: "0", verProc: "StarChef Desktop",
     ...(o.contingency ? { dhCont: iniDate(o.contingency.at), xJust: o.contingency.reason } : {}) });
   section("Emitente", { CNPJCPF: e.cnpj, xNome: e.legalName, xFant: e.tradeName, IE: e.ie, CRT: s.crt, xLgr: e.street, nro: e.number, xBairro: e.district, cMun: e.cityIbge, xMun: e.city, UF: e.uf, CEP: e.zip });
-  if (s.document) section("Destinatario", { CNPJCPF: s.document, xNome: homolog ? DEST_HOMOLOG : "CONSUMIDOR", indIEDest: "9" });
+  const dest = destination(s);
+  if (s.document) section("Destinatario", { CNPJCPF: s.document, xNome: homolog ? DEST_HOMOLOG : dest.name || "CONSUMIDOR", indIEDest: "9", ...dest.address });
   s.lines.forEach((l, idx) => {
     const n = String(idx + 1).padStart(3, "0");
     const qty = `${Math.floor(l.qtyMilli / 1000)}.${String(l.qtyMilli % 1000).padStart(3, "0")}0`, unit = `${money(l.unitCents)}00`;
@@ -182,7 +187,31 @@ export function buildIni(s: Snapshot, o: { series: number; number: number; cNF: 
     // o troco vai dentro da seção do último pagamento (a lib atual lê ali; senão 866)…
     ...(idx === s.payments.length - 1 && s.change ? { vTroco: money(s.change) } : {}) }));
   if (s.change) section("pag", { vTroco: money(s.change) }); // …e repetido na [pag], que versões antigas leem
+  if (dest.note) section("DadosAdicionais", { infCpl: dest.note });
   return out.join("\n");
+}
+
+/**
+ * Cliente da entrega na nota. Com CPF/CNPJ: nome, endereço e telefone na identificação do consumidor. O endereço ali
+ * pede o código IBGE da cidade, e o cadastro do cliente não tem: só vai quando a cidade é a da loja (a entrega quase
+ * sempre é). Sem CPF/CNPJ, ou de outra cidade: "Entrega: nome - endereço - Fone" nas informações complementares.
+ */
+export function destination(s: Snapshot): { name: string; address: Record<string, string>; note: string } {
+  const d = s.delivery;
+  if (!d) return { name: "", address: {}, note: "" };
+  const a = d.address, e = s.issuer, plain = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toUpperCase();
+  const local = !!a && !!a.street && plain(a.city) === plain(e.city) && plain(a.state) === plain(e.uf);
+  if (s.document && local) {
+    const zip = a!.zip.replace(/\D/g, "");
+    return { name: d.name, note: a!.reference ? `Entrega - Ref: ${clean(a!.reference)}`.slice(0, 500) : "",
+      address: { xLgr: clean(a!.street).slice(0, 60), nro: clean(a!.number).slice(0, 60) || "S/N", xCpl: clean(a!.complement).slice(0, 60), xBairro: clean(a!.district).slice(0, 60) || "NAO INFORMADO",
+        cMun: e.cityIbge, xMun: e.city, UF: e.uf, ...(zip.length === 8 ? { CEP: zip } : {}), ...(d.phone.length >= 8 ? { Fone: d.phone } : {}) } };
+  }
+  const where = a && a.street
+    ? [[a.street, a.number].filter(Boolean).join(", "), a.complement, a.district, [a.city, a.state].filter(Boolean).join("/"), a.zip && `CEP ${a.zip}`, a.reference && `Ref: ${a.reference}`].filter(Boolean).join(" - ")
+    : d.text;
+  const note = ["Entrega: " + d.name, where, d.phone && `Fone: ${d.phone}`].filter(Boolean).map((x) => clean(String(x))).join(" - ");
+  return { name: s.document ? d.name : "", address: {}, note: note.slice(0, 500) };
 }
 
 /** Confere o retrato antes de gastar uma ida à SEFAZ. */

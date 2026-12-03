@@ -2,7 +2,7 @@
 import type { BarcodeSettings } from "./barcode.ts";
 import type { DisplayState } from "./display.ts";
 import type { PrinterSettings } from "./printer.ts";
-import type { Coupon, ItemOptions, Sale, Unit } from "./sale.ts";
+import type { Address, Coupon, ItemOptions, Sale, Unit } from "./sale.ts";
 import type { ScaleLink, ScaleSettings, WeighEvent } from "./scale.ts";
 
 export type Theme = "light" | "dark";
@@ -100,7 +100,7 @@ export type CommandItem = { id: string; productId: string; description: string; 
 export type Table = { id: string; number: string; sector: string; status: string; commands: Command[] };
 /** Cupom vigente sugerido no pagamento. */
 export type CouponSuggestion = { code: string; name: string };
-export type Customer = { id: string; name: string; phone: string; addresses: { id: string; text: string }[] };
+export type Customer = { id: string; name: string; phone: string; addresses: { id: string; text: string; parts?: Address }[] };
 export type CustomerDetail = Omit<Customer, "addresses"> & { email: string; document: string; notes: string; groups: string[];
   addresses: { id: string; text: string; label: string; street: string; number: string; complement: string; district: string; city: string; state: string; zip: string; reference: string; isDefault: boolean }[] };
 export type KitchenSettings = { sales: boolean; agent: boolean };

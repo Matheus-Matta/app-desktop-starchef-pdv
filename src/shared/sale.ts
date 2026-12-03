@@ -40,7 +40,9 @@ export type SaleItem = {
 };
 
 /** Cliente da venda: no balcão, retirada ou entrega. Sem isto é balcão sem cliente. */
-export type Service = { kind: "counter" | "takeaway" | "delivery"; customerId: string; customerName: string; addressId: string | null; addressText: string };
+/** Endereço do cliente por partes (para a nota fiscal da entrega). */
+export type Address = { street: string; number: string; complement: string; district: string; city: string; state: string; zip: string; reference: string };
+export type Service = { kind: "counter" | "takeaway" | "delivery"; customerId: string; customerName: string; addressId: string | null; addressText: string; phone?: string; address?: Address };
 
 export type Payment = { id: string; method: PayMethod; amountCents: Cents; /** NSU ou referência. */ reference?: string; /** Cobrança TEF (src/main/tef). */ tefId?: string };
 
@@ -325,6 +327,11 @@ export function parseSale(input: unknown): Sale {
     const s = o(root.service, "atendimento");
     if (s.kind !== "counter" && s.kind !== "takeaway" && s.kind !== "delivery") bad("atendimento");
     service = { kind: s.kind as Service["kind"], customerId: str(s.customerId, "cliente", 64), customerName: str(s.customerName, "cliente", 180), addressId: s.addressId == null ? null : str(s.addressId, "endereço", 64), addressText: typeof s.addressText === "string" ? s.addressText.slice(0, 200) : "" };
+    if (typeof s.phone === "string" && s.phone) service.phone = s.phone.slice(0, 32);
+    if (s.address != null) {
+      const a = o(s.address, "endereço"), t = (k: string, n: number) => (typeof a[k] === "string" ? (a[k] as string).slice(0, n) : "");
+      service.address = { street: t("street", 180), number: t("number", 20), complement: t("complement", 120), district: t("district", 120), city: t("city", 120), state: t("state", 2), zip: t("zip", 16), reference: t("reference", 255) };
+    }
     if (service.kind === "delivery" && !service.addressId) bad("entrega sem endereço");
   }
   let fee: Sale["fee"];

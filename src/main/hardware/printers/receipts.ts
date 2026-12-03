@@ -1,5 +1,5 @@
 /** Textos dos cupons. Puro: recebe os dados, devolve linhas na largura da impressora. */
-import type { Snapshot } from "../../fiscal/ini.ts";
+import { destination, type Snapshot } from "../../fiscal/ini.ts";
 import { formatQty } from "../../../shared/money.ts";
 import type { Establishment } from "../../../shared/ipc.ts";
 import { grossOf, type PayMethod, type Sale, totals } from "../../../shared/sale.ts";
@@ -118,10 +118,18 @@ export function danfe(d: DanfeData, columns: number): string {
   L.push(rule, pair("TRIBUTOS TOTAIS INCIDENTES R$", money(sum("approx")), w), "(LEI FEDERAL 12.741/2012)", rule);
   L.push(...center("Consulte pela Chave de Acesso em", w), ...center(d.portalUrl || "(portal da SEFAZ da UF)", w), ...center(d.accessKey.replace(/(.{4})(?=.)/g, "$1 "), w), rule);
   L.push(...center(s.document ? `CONSUMIDOR - ${s.document.length === 11 ? "CPF" : "CNPJ"}: ${s.document}` : "CONSUMIDOR NAO IDENTIFICADO", w));
+  const dest = destination(s);
+  if (dest.name) L.push(...center(dest.name, w));
+  if (dest.address.xLgr) {
+    const x = dest.address;
+    L.push(...center([`${x.xLgr}, ${x.nro}`, x.xCpl, x.xBairro, `${x.xMun}/${x.UF}`].filter(Boolean).join(" - "), w));
+    if (x.Fone) L.push(...center(`Fone: ${x.Fone}`, w));
+  }
   L.push(...center(`NFC-e n. ${d.number} Serie ${d.series}`, w), ...center(`Emissao: ${when(d.issuedAt)}`, w));
   if (!d.hasQr) L.push(...center("QR CODE INDISPONIVEL: CONSULTE PELA CHAVE", w));
   if (d.copy) L.push(...center(d.copy, w));
   if (d.protocol) L.push(...center(`PROTOCOLO DE AUTORIZACAO: ${d.protocol}`, w));
+  if (dest.note) L.push(rule, ...wrap(dest.note, w));
   return L.join("\n");
 }
 

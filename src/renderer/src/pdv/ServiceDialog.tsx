@@ -38,7 +38,7 @@ export function ServiceDialog({ open, service, onPick, onClose }: { open: boolea
     return () => { clearTimeout(t); seq.current++; };
   }, [open, load]);
   useEffect(() => { list.current?.querySelector(`[data-customer-index="${index}"]`)?.scrollIntoView({ block: "nearest" }); }, [index]);
-  const pick = (c: Customer, kind: Service["kind"], a?: Customer["addresses"][number]) => { onPick({ kind, customerId: c.id, customerName: c.name.slice(0, 180), addressId: a?.id ?? null, addressText: a?.text ?? "" }); onClose(); };
+  const pick = (c: Customer, kind: Service["kind"], a?: Customer["addresses"][number]) => { onPick({ kind, customerId: c.id, customerName: c.name.slice(0, 180), addressId: a?.id ?? null, addressText: a?.text ?? "", ...(c.phone ? { phone: c.phone } : {}), ...(a?.parts ? { address: a.parts } : {}) }); onClose(); };
   const create = async () => {
     if (saving) return;
     if (!form?.name?.trim()) return setError("Informe o nome do cliente.");

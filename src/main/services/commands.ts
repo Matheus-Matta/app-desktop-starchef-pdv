@@ -253,7 +253,8 @@ export async function transferTable(c: Ctx, from: unknown, to: unknown): Promise
 }
 
 const toCustomer = (r: Obj): Customer => ({ id: str(r.id), name: str(r.name), phone: str(r.phone), addresses: ((Array.isArray(r.addresses) ? r.addresses : []) as Obj[]).map((a) => ({ id: str(a.id),
-  text: [[str(a.street), str(a.number)].filter(Boolean).join(", "), str(a.complement), str(a.district), [str(a.city), str(a.state)].filter(Boolean).join("/"), str(a.reference)].filter(Boolean).join(" - ").slice(0, 200) })) });
+  text: [[str(a.street), str(a.number)].filter(Boolean).join(", "), str(a.complement), str(a.district), [str(a.city), str(a.state)].filter(Boolean).join("/"), str(a.reference)].filter(Boolean).join(" - ").slice(0, 200),
+  parts: { street: str(a.street), number: str(a.number), complement: str(a.complement), district: str(a.district), city: str(a.city), state: str(a.state).toUpperCase(), zip: str(a.zip_code), reference: str(a.reference) } })) });
 
 /** Clientes guardados para vender sem rede (entrega e retirada precisam do cliente e do endereço). */
 type SavedCustomer = Customer & { email: string; document: string; notes: string; groups: string[]; raw: Obj[] };
