@@ -25,7 +25,7 @@ export function KitchenDialog({ open, onClose }: { open: boolean; onClose: () =>
     <Dialog open={open} title="Impressão de cozinha" onClose={onClose} width={1000} page={{ hint: "Cupons mandados às impressoras de cozinha." }}>
       {info && (
         <div className="flex flex-col gap-2 text-[13px]">
-          <label className="flex items-center gap-2"><input type="checkbox" aria-label="Vendas para a cozinha" checked={info.settings.sales} onChange={(e) => void save({ ...info.settings, sales: e.target.checked })} /> Mandar as vendas deste terminal para a cozinha (imprime mesmo sem internet)</label>
+          <p className="text-muted">As vendas e as comandas mandadas à cozinha por este terminal saem sozinhas, por setor, em todas as impressoras do setor no cadastro do StarChef (também sem internet).</p>
           <label className="flex items-center gap-2"><input type="checkbox" aria-label="Fila do StarChef" checked={info.settings.agent} onChange={(e) => void save({ ...info.settings, agent: e.target.checked })} /> Imprimir aqui também os pedidos de comandas e garçons</label>
           <div className="flex flex-wrap gap-1">
             {info.printers.length === 0 && <span className="text-muted">Nenhuma impressora com setor no cadastro do StarChef.</span>}

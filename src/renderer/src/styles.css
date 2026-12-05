@@ -8,9 +8,10 @@
    Tema claro: ardósia. Tema escuro: zinco. Trocado por `data-theme` no <html>.
    ========================================================================== */
 :root {
-  --brand-50: #eff6ff; --brand-100: #dbeafe; --brand-200: #bfdbfe; --brand-300: #93c5fd; --brand-400: #60a5fa;
-  --brand-500: #3b82f6; --brand-600: #2563eb; --brand-700: #1d4ed8; --brand-800: #1e40af; --brand-900: #1e3a8a;
-  --brand-950: #172554;
+  /* Laranja do StarChef (o mesmo do pdv_desktop: #ea580c / #c2410c, #f97316 no escuro). */
+  --brand-50: #fff7ed; --brand-100: #ffedd5; --brand-200: #fed7aa; --brand-300: #fdba74; --brand-400: #fb923c;
+  --brand-500: #f97316; --brand-600: #ea580c; --brand-700: #c2410c; --brand-800: #9a3412; --brand-900: #7c2d12;
+  --brand-950: #431407;
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
 }
@@ -37,7 +38,7 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --brand: var(--brand-400); --brand-hover: var(--brand-300);
+  --brand: var(--brand-500); --brand-hover: var(--brand-400);
   --brand-subtle: color-mix(in srgb, var(--brand-400) 12%, transparent);
   --brand-border: color-mix(in srgb, var(--brand-400) 35%, transparent); --on-brand: var(--brand-950);
   --surface-ground: #09090b; --surface-card: #18181b; --surface-sunken: #0d0d10;

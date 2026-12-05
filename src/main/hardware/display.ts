@@ -12,7 +12,7 @@ export interface DisplayAdapter { show(t: DisplayText): void; close(): void }
 
 const HTML = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>
 body{margin:0;height:100vh;display:flex;flex-direction:column;justify-content:space-between;background:#0f172a;color:#f8fafc;font-family:"Segoe UI",sans-serif;padding:6vh 6vw;box-sizing:border-box}
-#store{font-size:4vh;color:#93c5fd}#item{font-size:6vh;min-height:8vh}#detail{font-size:4vh;color:#cbd5e1;min-height:5vh}#label{font-size:4vh;color:#93c5fd}#value{font-size:18vh;font-weight:800;line-height:1}#extra{font-size:5vh;min-height:6vh;color:#86efac}</style>
+#store{font-size:4vh;color:#fdba74}#item{font-size:6vh;min-height:8vh}#detail{font-size:4vh;color:#cbd5e1;min-height:5vh}#label{font-size:4vh;color:#fdba74}#value{font-size:18vh;font-weight:800;line-height:1}#extra{font-size:5vh;min-height:6vh;color:#86efac}</style>
 <div id="store"></div><div><div id="item"></div><div id="detail"></div></div><div><div id="label"></div><div id="value"></div><div id="extra"></div></div>`;
 
 class SecondMonitor implements DisplayAdapter {

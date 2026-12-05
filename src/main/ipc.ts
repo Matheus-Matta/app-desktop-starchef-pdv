@@ -109,9 +109,10 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
     audit(db().db, "sale.discarded", "sale", typeof saleId === "string" ? saleId.slice(0, 64) : null, why, who());
     return null;
   }));
-  handle("sales:item-cancel", (grant: unknown) => result(() => {
+  // Tirar item da venda ABERTA não pede senha (como no PDV do StarChef): o item nunca saiu deste terminal (o envio leva
+  // só os ativos) e o de comanda continua na comanda. A senha fica para o que já foi concluído (pedido, nota) e o desconto.
+  handle("sales:item-cancel", (_grant: unknown) => result(() => {
     db();
-    if (session.needsPassword && !session.cancelFree && !session.grants.take(grant, "cancel-item")) throw new DomainError("Cancelar item precisa da senha do restaurante.");
     return null;
   }));
   handle("sales:detail", (id: unknown) => result(() => saleDetail(db(), id)));
@@ -137,6 +138,7 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
   handle("commands:items", (id: unknown) => resultAsync(() => commands.commandItems(ctx(), id)));
   handle("commands:launch", (id: unknown, i: { productId?: unknown; qtyMilli?: unknown; options?: unknown }) => resultAsync(() => commands.launch(ctx(), id, { productId: i?.productId, qtyMilli: i?.qtyMilli, options: i?.options == null ? null : parseOptions(i.options) })));
   handle("commands:kitchen", (id: unknown) => resultAsync(() => commands.sendToKitchen(ctx(), id, hooks.printCommand)));
+  handle("commands:note", (id: unknown, item: unknown, note: unknown) => resultAsync(() => commands.editNote(ctx(), id, item, note)));
   handle("commands:void", (id: unknown, item: unknown, i: { reason?: unknown; cashPassword?: unknown }) => resultAsync(() => none(commands.voidItem(ctx(), id, item, { reason: i?.reason, cashPassword: i?.cashPassword }))));
   handle("commands:tables", () => resultAsync(() => commands.listTables(ctx())));
   handle("commands:link-table", (id: unknown, table: unknown) => resultAsync(() => none(commands.linkTable(ctx(), id, table))));

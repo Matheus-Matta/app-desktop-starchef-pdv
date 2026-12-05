@@ -21,7 +21,14 @@ function rig(printers = [P1]) {
     if (m === "GET") return { command: { id: ID, number: 7 }, items: b.server };
     calls.push([path.replace(ID, "ID"), body]);
     if (b.refuse && path.endsWith("/items/")) throw new ApiError(400, b.refuse);
-    if (path.endsWith("/items/")) { if (!b.server.some((i) => i.id === body.id)) b.server.push({ id: body.id, product: body.product, quantity: body.quantity, unit_price: "6.50", total_price: "6.50", status: "pending" }); }
+    if (path.endsWith("/note/")) {
+      const it = b.server.find((i) => path.includes(String(i.id)));
+      if (!it) throw new ApiError(404, "Item não encontrado nesta comanda.");
+      if (it.status !== "pending") throw new ApiError(400, "Este item já foi para a cozinha: a observação não muda mais.");
+      it.customer_note = body.customer_note;
+      return {};
+    }
+    if (path.endsWith("/items/")) { if (!b.server.some((i) => i.id === body.id)) b.server.push({ id: body.id, product: body.product, quantity: body.quantity, unit_price: "6.50", total_price: "6.50", status: "pending", customer_note: body.customer_note ?? "" }); }
     else for (const i of b.server) i.status = "queued";
     if (b.lose) throw new OfflineError("resposta perdida");
     return {};
@@ -47,7 +54,7 @@ test("sem rede: acha o cartão guardado, lança, imprime aqui e envia tudo na vo
   assert.deepEqual(await r.kitchen(), { offline: true, printed: true });
   await r.k.run(r.h, r.c.api, "R");
   assert.match(r.papers[0]!, /COMANDA 7[^]*SEM CONEXAO[^]*OBS: sem gelo/);
-  await assert.rejects(r.kitchen(), /Sem conexão/, "nada novo para mandar");
+  await assert.rejects(r.kitchen(), /Não há itens pendentes/, "nada novo para mandar");
   await r.push();
   assert.ok(r.status().every((s) => !s.endsWith(":sent")));
   r.b.offline = false;
@@ -130,6 +137,35 @@ test("lista de cartões incompleta não substitui a guardada", async () => {
   assert.equal((await C.findCommand(r.c, "7")).id, ID);
 });
 
+test("com internet: a rodada sai aqui por setor e o StarChef recebe já impressa (não manda outro cupom)", async () => {
+  const r = rig();
+  await r.launch();
+  assert.deepEqual(await r.kitchen(), { offline: false, printed: true });
+  await r.k.run(r.h, r.c.api, "R");
+  assert.equal(r.papers.length, 1);
+  assert.match(r.papers[0]!, /COZINHA[\s\S]*COMANDA 7[\s\S]*COMANDA[\s\S]*1x/);
+  const [path, body] = r.calls.at(-1)!;
+  assert.equal(path, "/commands/ID/send-to-kitchen/");
+  assert.equal(body.offline_printed, true);
+  await assert.rejects(r.kitchen(), /Não há itens pendentes/);
+  const none = rig([]);
+  await none.launch();
+  assert.deepEqual(await none.kitchen(), { offline: false, printed: false }, "sem impressora no setor: o StarChef imprime");
+  assert.equal(none.calls.at(-1)![1].offline_printed, false);
+});
+
+test("com internet, a resposta se perde depois de imprimir: o aviso vai pela fila, sem segundo cupom", async () => {
+  const r = rig();
+  await r.launch();
+  r.b.lose = true;
+  assert.deepEqual(await r.kitchen(), { offline: true, printed: true });
+  r.b.lose = false;
+  await r.push();
+  await r.k.run(r.h, r.c.api, "R");
+  assert.equal(r.papers.length, 1);
+  assert.ok(r.status().every((x) => x.endsWith(":sent")), String(r.status()));
+});
+
 test("lançado por um operador, enviado por quem entrar depois; item novo online vai para a cozinha mesmo com fila", async () => {
   const r = rig();
   await C.refreshCommands(r.c);
@@ -142,4 +178,52 @@ test("lançado por um operador, enviado por quem entrar depois; item novo online
   assert.deepEqual(await r.kitchen(), { offline: false, printed: false });
   await r.push();
   assert.ok(r.status().every((s) => s.endsWith(":sent")), String(r.status()));
+});
+
+test("observação depois do lançamento: com rede vai na hora; item já na cozinha não muda", async () => {
+  const r = rig();
+  await C.refreshCommands(r.c);
+  await C.launch(r.c, ID, { productId: "p", qtyMilli: 1000, options: null });
+  const item = String(r.b.server[0]!.id);
+  assert.equal(r.calls[0]![1].customer_note, undefined, "lançou sem observação");
+  assert.deepEqual(await C.editNote(r.c, ID, item, "  sem cebola "), { offline: false });
+  assert.equal(r.b.server[0]!.customer_note, "sem cebola");
+  assert.equal((await C.commandItems(r.c, ID)).items[0]!.note, "sem cebola");
+  await r.kitchen();
+  await assert.rejects(C.editNote(r.c, ID, item, "com gelo"), /já foi para a cozinha/);
+});
+
+test("sem rede: observação de item do StarChef vai pela fila, o cupom daqui já sai com ela, e o envio à cozinha também funciona", async () => {
+  const r = rig();
+  await C.refreshCommands(r.c);
+  await C.launch(r.c, ID, { productId: "p", qtyMilli: 1000, options: null });
+  const item = String(r.b.server[0]!.id);
+  await C.commandItems(r.c, ID); // guarda a comanda como está
+  r.b.offline = true;
+  assert.deepEqual(await C.editNote(r.c, ID, item, "bem passado"), { offline: true });
+  assert.equal((await C.commandItems(r.c, ID)).items[0]!.note, "bem passado");
+  assert.deepEqual(await r.kitchen(), { offline: true, printed: true });
+  await r.k.run(r.h, r.c.api, "R");
+  assert.match(r.papers[0]!, /COMANDA 7[^]*OBS: bem passado/);
+  assert.equal((await C.commandItems(r.c, ID)).items[0]!.sent, true, "aparece como enviado");
+  await assert.rejects(r.kitchen(), /Não há itens pendentes/);
+  r.b.offline = false;
+  await r.push();
+  assert.deepEqual(r.status(), ["command.note:sent", "command.kitchen:sent"]);
+  assert.equal(r.b.server[0]!.customer_note, "bem passado");
+  assert.equal(r.b.server[0]!.status, "queued");
+});
+
+test("sem rede: observação de item lançado aqui muda o próprio lançamento da fila", async () => {
+  const r = rig();
+  await C.refreshCommands(r.c);
+  r.b.offline = true;
+  await C.launch(r.c, ID, { productId: "p", qtyMilli: 1000, options: null });
+  const item = (await C.commandItems(r.c, ID)).items[0]!.id;
+  assert.deepEqual(await C.editNote(r.c, ID, item, "sem sal"), { offline: true });
+  assert.equal((await C.commandItems(r.c, ID)).items[0]!.note, "sem sal");
+  r.b.offline = false;
+  await r.push();
+  assert.deepEqual(r.status(), ["command.items:sent"]);
+  assert.equal(r.calls[0]![1].customer_note, "sem sal");
 });

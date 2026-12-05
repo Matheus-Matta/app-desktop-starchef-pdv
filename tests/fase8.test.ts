@@ -10,12 +10,12 @@ import { KitchenService, reachable, saveKitchen } from "../src/main/services/kit
 import { report } from "../src/main/services/reports.ts";
 import { completeSale } from "../src/main/services/sales.ts";
 import { saleBody } from "../src/main/sync/body.ts";
-import { addItem, addPayment, cancelItem, newSale, parseSale, setQuantity, setService, totals, type Sale } from "../src/shared/sale.ts";
+import { addItem, addPayment, cancelItem, kitchenPending, markKitchen, newSale, parseSale, setQuantity, setService, totals, type Sale } from "../src/shared/sale.ts";
 
 const printer = (over = {}) => ({ id: "p1", name: "Cozinha", connection: "network", driver: "escpos", endpoint: "", host: "10.0.0.5", sectorId: "sec", autoPrint: true, port: 9100, baudRate: 9600, drawerPin: 2 as const, drawerOnMs: 50, drawerOffMs: 500, ...over });
 const REF = (printers = [printer()]) => ({ stations: [], scales: [], printers, methods: [{ id: "m", name: "Dinheiro", type: "cash", reference: false }] });
 
-function rig(printers = [printer()], settings = { sales: true, agent: true }) {
+function rig(printers = [printer()], settings = { agent: true }) {
   const h = open(":memory:"), sent: string[] = [], calls: string[] = [], b = { down: false, claim: 200, offline: false, jobs: [] as Record<string, unknown>[], total: "" };
   const clock = { t: Date.now() };
   openCash(h, { openingCents: 0, stationId: "x", operatorId: "u" });
@@ -51,17 +51,61 @@ test("venda sai na cozinha sem rede, com observação, e o servidor sabe que já
   assert.deepEqual([r.jobs(), r.batch()], [["done"], 1]);
 });
 
-test("desligada: nada é criado. Impressora fora do alcance: quem imprime é o servidor", () => {
-  const off = rig([printer()], { sales: false, agent: false });
-  off.sell();
-  assert.equal(off.batch(), undefined);
-  for (const p of [[], [printer({ autoPrint: false })], [printer({ sectorId: "outro" })], [printer(), printer({ id: "p2", connection: "windows", endpoint: "OUTRA" })], [printer({ connection: "serial", endpoint: "COM3" })]]) {
+test("cupom por setor: todas as impressoras ativas do setor, com ou sem \"Imprimir automaticamente\"; outro setor não; sem impressora, quem decide é o servidor", async () => {
+  const two = rig([printer(), printer({ id: "p2", name: "Cozinha 2", host: "10.0.0.6", autoPrint: false }), printer({ id: "p3", name: "Bar", sectorId: "bar" })]);
+  two.b.offline = true;
+  two.sell();
+  await two.run();
+  assert.deepEqual([two.sent.length, two.jobs(), two.batch()], [2, ["done", "done"], 1], "as duas da cozinha, sem internet; a do bar não");
+  for (const p of [[], [printer({ sectorId: "outro" })]]) {
     const r = rig(p);
     r.sell();
     assert.deepEqual([r.jobs(), r.batch()], [[], 0]);
   }
   assert.equal(reachable(printer({ connection: "windows", endpoint: "USB1" }), ["USB1"])!.target, "USB1");
-  assert.equal(reachable(printer({ autoPrint: false }), []), null);
+  assert.equal(reachable(printer({ autoPrint: false }), []), null, "a fila do StarChef continua só nas automáticas");
+  assert.ok(reachable(printer({ autoPrint: false }), [], false), "o cupom de setor daqui vai mesmo sem o automático");
+});
+
+test("impressora fora do alcance não segura as outras: fica na lista com o motivo; venda com item de comanda imprime o resto", async () => {
+  const r = rig([printer(), printer({ id: "p2", name: "Outra", connection: "windows", endpoint: "OUTRA" }), printer({ id: "p3", name: "Serial", connection: "serial", endpoint: "COM3" })]);
+  const s = addItem(r.sale(), { productId: "p", code: "C7", description: "Cola da comanda", unit: "UN", unitCents: 650, command: { id: "c", itemId: "ci", label: "7" } }, "vc");
+  r.sell(s);
+  await r.run();
+  assert.equal(r.sent.length, 1);
+  assert.doesNotMatch(r.sent[0]!, /da comanda/, "o item da comanda já foi pela rodada dela");
+  assert.deepEqual([r.jobs().sort(), r.batch()], [["done", "failed", "failed"], 1]);
+  const why = r.h.raw.prepare("SELECT printer_name n, message m FROM kitchen_jobs WHERE status='failed' ORDER BY printer_name").all() as { n: string; m: string }[];
+  assert.deepEqual(why.map((x) => x.n), ["Outra", "Serial"]);
+  assert.match(why[0]!.m, /fora do alcance/);
+});
+
+test("Enviar para os setores antes do pagamento: sai já (sem internet); concluir imprime só o novo, e o que saiu e foi cancelado vira CANCELAMENTO", async () => {
+  const r = rig();
+  r.b.offline = true;
+  let s = r.sale();
+  assert.equal(kitchenPending(s).add.length, 1);
+  assert.equal(r.k.sendSale(r.h, s), 1);
+  await r.run();
+  assert.match(r.sent[0]!, /NOVO PEDIDO[\s\S]*COZINHA[\s\S]*PEDIDO EM ABERTO[\s\S]*1x Cola/);
+  s = markKitchen(s);
+  assert.deepEqual(kitchenPending(s), { add: [], remove: [] }, "nada a mandar de novo");
+  assert.deepEqual(parseSale(JSON.parse(JSON.stringify(s))).kitchen, s.kitchen, "o que já foi sobrevive ao rascunho");
+  s = setQuantity(s, "vi", 3000); // +2
+  s = addItem(s, { productId: "p", code: "1", description: "Cola 2", unit: "UN", unitCents: 650 }, "v2");
+  s = cancelItem(s, "v2", "engano"); // nunca enviado: nada para a cozinha
+  r.sell(s);
+  await r.run();
+  assert.equal(r.sent.length, 2);
+  assert.match(r.sent[1]!, /NOVO PEDIDO[\s\S]*VENDA 1[\s\S]*2x Cola/, "só a diferença");
+  assert.doesNotMatch(r.sent[1]!, /Cola 2/);
+  assert.equal(r.batch(), 1, "o StarChef sabe que já saiu aqui");
+  const c = rig();
+  let x = markKitchen(c.sale("w"));
+  x = cancelItem(x, "wi", "desistiu");
+  assert.equal(c.k.sendSale(c.h, x), 1);
+  await c.run();
+  assert.match(c.sent[0]!, /CANCELAMENTO[\s\S]*1x Cola/);
 });
 
 test("impressora sem papel: tenta de novo e não imprime duas vezes", async () => {

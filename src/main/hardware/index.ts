@@ -15,6 +15,7 @@ import { audit, DomainError, nowIso } from "../services/common.ts";
 import { ClipboardService } from "./clipboard/service.ts";
 import { windowsClipboard } from "./clipboard/windows.ts";
 import { KitchenService, kitchenSettings, reachable, saveKitchen } from "../services/kitchen.ts";
+import { parseSale } from "../../shared/sale.ts";
 import { ticket } from "./printers/escpos.ts";
 import { parseDisplay } from "../../shared/display.ts";
 import { CustomerDisplay } from "./display.ts";
@@ -152,6 +153,14 @@ export function startHardware(handle: Register, store: () => Handle, who: () => 
   }));
   handle("kitchen:save", (s: unknown) => resultAsync(async () => { saveKitchen(store(), s); audit(store().db, "settings.kitchen", "settings", null); return null; }));
   handle("kitchen:reprint", (id: unknown) => resultAsync(async () => { kitchen.reprint(store(), String(id)); return null; }));
+  // "Enviar para os setores": a venda aberta vai às impressoras dos setores antes do pagamento (também sem internet).
+  handle("kitchen:send-sale", (raw: unknown) => resultAsync(async () => {
+    const h = store();
+    loadQueues();
+    const queued = h.raw.transaction(() => kitchen.sendSale(h, parseSale(raw)))();
+    if (queued > 0) audit(h.db, "kitchen.sale.sent", "sale", (raw as { id?: unknown })?.id as string ?? null, `${queued} cupom(ns)`);
+    return { queued };
+  }));
 
   return {
     print, kitchen,

@@ -113,6 +113,10 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 - [ ] 7.6 F2: acha pedido por número, cliente, mesa e comanda; "Só a receber".
 - [ ] 7.7 Cliente no balcão (F5, diálogo): buscar, ↑ ↓ e Enter; cadastrar ali mesmo. O pedido sai com o cliente no StarChef.
 - [ ] 7.7b F3 Mesas e F4 Comandas: cartões ocupados em laranja, livres em cinza; mesa com comanda abre a comanda; tema escuro legível.
+- [ ] 7.7c Comanda aberta é tela de venda: cartões dos produtos (também no layout Mercado), setas + Espaço lançam; à direita os itens, **Enviar à cozinha** (Ctrl + E) e **Ir para pagamento** (leva os marcados para a venda e abre o pagamento). "Só incluir" leva sem pagar.
+- [ ] 7.7d Na comanda o produto entra direto (só variação obrigatória pergunta). Observação: lápis na linha, só antes de ir para a cozinha; **sem internet** também, e o cupom impresso aqui já sai com ela. Enter com o campo vazio vai ao pagamento; Enter dobrado do leitor logo após lançar não vai.
+- [ ] 7.7e Venda: **Enviar para os setores** imprime por setor, a venda vira **Rascunho · Nos setores** no F2 e o caixa fica livre; clicar no rascunho volta para a venda. Tudo também **sem internet** (nada vai ao StarChef até concluir a venda).
+- [ ] 7.7f Impressoras e balanças: só as do restaurante vinculado ao login (conta com duas lojas: a outra não aparece).
 - [ ] 7.7c F2 › pedido: "Recibo não fiscal" e "Nota fiscal (NFC-e)" saem na impressora; "Editar" abre o pedido na tela de venda só para ver, imprimir e cancelar; Esc volta à venda que estava em andamento.
 - [ ] 7.8 Entrega com cliente novo e endereço.
 - [ ] 7.9 **Taxa de 10%:** entra ao cobrar a comanda, dá para tirar no pagamento, e o total confere no StarChef. A de entrega continua pelo acréscimo.
@@ -127,7 +131,7 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 - [ ] 8.3 Gerente: desconto direto. Caixa comum: pede a **senha do restaurante** (cadastro da loja no StarChef); com ela, o pedido chega ao StarChef com o desconto. Sem senha cadastrada, o desconto é recusado.
 - [ ] 8.3a Caixa fechado: o PDV fica bloqueado com "Abra o caixa para iniciar"; leitura e atalhos de venda não passam; Enter abre o caixa; F8 (equipamentos, nota) continua.
 - [ ] 8.3a2 Mesmo produto lido duas vezes: uma linha com 2 unidades. Por peso e item de comanda continuam em linhas separadas.
-- [ ] 8.3b Cancelar item (Delete) e cancelar venda (Ctrl + N): motivo obrigatório; caixa comum digita a senha do restaurante se a loja tiver uma. Funciona sem internet.
+- [ ] 8.3b Cancelar item (Delete): só o motivo, sem senha. Cancelar venda (Ctrl + N): motivo obrigatório; caixa comum digita a senha do restaurante se a loja tiver uma. Funciona sem internet.
 - [ ] 8.3c Cancelar venda concluída (F2) e item de comanda já na cozinha: só com a senha do restaurante (não há mais usuário e senha). Senha errada não toca a SEFAZ.
 - [ ] 8.3d Trocar a senha do restaurante no StarChef: depois de Ctrl + R (ou 5 min), a antiga não vale mais aqui.
 - [ ] 8.4 Desativar um usuário no StarChef: depois de reconectar, ele não entra mais offline.

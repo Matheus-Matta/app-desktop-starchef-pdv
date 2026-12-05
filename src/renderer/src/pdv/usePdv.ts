@@ -165,12 +165,13 @@ export function usePdv(canDiscount: boolean) {
     return true;
   }, [commit, say]);
 
-  const park = useCallback(() => {
+  /** Guarda a venda (rascunho no F2) e libera o caixa para a próxima. `message`: o aviso no lugar do padrão. */
+  const park = useCallback((message?: string) => {
     const { sale, parked } = ref.current;
     if (sale.items.length === 0) return say("warning", "Não há venda para guardar.");
-    commit({ sale: S.newSale(uid()), parked: [...parked, sale] });
+    commit({ sale: S.newSale(uid()), parked: [...parked, { ...sale, parkedAt: new Date().toISOString() }] });
     setSelected(null);
-    say("success", "Venda guardada. Ctrl + Shift + G retoma.");
+    say("success", message ?? "Venda guardada. Ctrl + Shift + G retoma.");
   }, [commit, say]);
 
   const recover = useCallback((id: string) => {
@@ -178,7 +179,8 @@ export function usePdv(canDiscount: boolean) {
     if (sale.items.length > 0) return say("warning", "Suspenda ou finalize a venda atual antes de recuperar outra.");
     const found = parked.find((p) => p.id === id);
     if (!found) return;
-    commit({ sale: found, parked: parked.filter((x) => x.id !== id) });
+    const { parkedAt: _, ...back } = found;
+    commit({ sale: back, parked: parked.filter((x) => x.id !== id) });
     say("success", "Venda recuperada.");
   }, [commit, say]);
 

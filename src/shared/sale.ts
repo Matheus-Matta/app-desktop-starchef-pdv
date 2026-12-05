@@ -61,7 +61,32 @@ export type Sale = {
   approval?: string;
   /** Cupom conferido no StarChef. `key` = a venda que ele conferiu (couponKey): mudou, confere de novo. */
   coupon?: Coupon;
+  /** Quanto de cada item já saiu nas impressoras dos setores ("Enviar para os setores"), em milésimos, pelo id do item. */
+  kitchen?: Record<string, number>;
+  /** Quando foi guardada (suspensa ou enviada aos setores): é o rascunho na lista de pedidos (F2). */
+  parkedAt?: string;
 };
+
+/**
+ * O que falta mandar aos setores: o que entrou ou aumentou desde o último envio (`add`) e o que, já enviado, foi
+ * cancelado ou diminuiu (`remove`, cupom de cancelamento). Item de comanda vai pela rodada da comanda.
+ */
+export function kitchenPending(s: Sale): { add: { item: SaleItem; qtyMilli: number }[]; remove: { item: SaleItem; qtyMilli: number }[] } {
+  const sent = s.kitchen ?? {}, add: { item: SaleItem; qtyMilli: number }[] = [], remove: { item: SaleItem; qtyMilli: number }[] = [];
+  for (const item of s.items) {
+    if (item.command || !item.productId) continue;
+    const now = item.cancelled ? 0 : item.qtyMilli, before = sent[item.id] ?? 0;
+    if (now > before) add.push({ item, qtyMilli: now - before });
+    else if (now < before) remove.push({ item, qtyMilli: before - now });
+  }
+  return { add, remove };
+}
+/** Depois de mandar: tudo o que está na venda conta como enviado. */
+export function markKitchen(s: Sale): Sale {
+  const kitchen: Record<string, number> = {};
+  for (const i of s.items) if (!i.command && i.productId && !i.cancelled) kitchen[i.id] = i.qtyMilli;
+  return { ...s, kitchen };
+}
 
 export type Coupon = { code: string; cents: Cents; name: string; key: string };
 
@@ -346,5 +371,12 @@ export function parseSale(input: unknown): Sale {
     const c = o(root.coupon, "cupom");
     coupon = { code: str(c.code, "cupom", 60), cents: int(c.cents, "cupom"), name: typeof c.name === "string" ? c.name.slice(0, 120) : "", key: typeof c.key === "string" ? c.key.slice(0, 4000) : "" };
   }
-  return { id: str(root.id, "id"), ...(service ? { service } : {}), ...(fee ? { fee } : {}), ...(approval ? { approval } : {}), ...(coupon ? { coupon } : {}), items, payments, document: doc as string | null, customerName: (name as string | null) ?? null, lastItemId: (last as string | null) ?? null };
+  let kitchen: Record<string, number> | undefined;
+  if (root.kitchen != null) {
+    const k = o(root.kitchen, "setores"), ids = new Set(items.map((i) => i.id));
+    kitchen = {};
+    for (const [itemId, q] of Object.entries(k)) if (ids.has(itemId)) kitchen[itemId] = int(q, "setores");
+  }
+  const parkedAt = typeof root.parkedAt === "string" && !Number.isNaN(Date.parse(root.parkedAt)) ? root.parkedAt.slice(0, 40) : undefined;
+  return { id: str(root.id, "id"), ...(parkedAt ? { parkedAt } : {}), ...(service ? { service } : {}), ...(fee ? { fee } : {}), ...(approval ? { approval } : {}), ...(coupon ? { coupon } : {}), ...(kitchen ? { kitchen } : {}), items, payments, document: doc as string | null, customerName: (name as string | null) ?? null, lastItemId: (last as string | null) ?? null };
 }

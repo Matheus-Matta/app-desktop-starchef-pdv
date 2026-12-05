@@ -66,6 +66,7 @@ const bridge: StarchefBridge = {
     launch: (id, input) => ipcRenderer.invoke("commands:launch", id, input),
     kitchen: (id) => ipcRenderer.invoke("commands:kitchen", id),
     voidItem: (id, itemId, input) => ipcRenderer.invoke("commands:void", id, itemId, input),
+    editNote: (id, itemId, note) => ipcRenderer.invoke("commands:note", id, itemId, note),
     tables: () => ipcRenderer.invoke("commands:tables"),
     linkTable: (id, tableId) => ipcRenderer.invoke("commands:link-table", id, tableId),
     transferTable: (from, to) => ipcRenderer.invoke("commands:transfer-table", from, to),
@@ -84,6 +85,7 @@ const bridge: StarchefBridge = {
     info: () => ipcRenderer.invoke("kitchen:info"),
     save: (s) => ipcRenderer.invoke("kitchen:save", s),
     reprint: (id) => ipcRenderer.invoke("kitchen:reprint", id),
+    sendSale: (sale) => ipcRenderer.invoke("kitchen:send-sale", sale),
   },
   orders: {
     list: (input) => ipcRenderer.invoke("orders:list", input),

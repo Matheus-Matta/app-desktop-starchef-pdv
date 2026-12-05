@@ -33,7 +33,11 @@ export type Reference = {
   establishment?: Establishment;
   /** Impressão do cadastro da loja no StarChef (`auto_print_receipt`, `ask_print_danfe`). Ausente: recibo automático, sem pergunta. */
   printing?: { autoReceipt: boolean; askDanfe: boolean };
+  /** Tela de venda escolhida no cadastro da loja (`pdv_layout`). Ausente (StarChef antigo): restaurante. */
+  layout?: PdvLayout;
 };
+/** restaurant: grade de produtos em cartões (setas e Espaço). market: frente de caixa com leitor e lista de itens. */
+export type PdvLayout = "restaurant" | "market";
 /** NFC-e pronta esperando o "Imprimir a NFC-e?" da loja. */
 /** `problem`: a nota foi bloqueada já na venda (motivo); o "sim" imprime o cupom NÃO fiscal no lugar do DANFE. */
 export type DanfeQuestion = { docId: string; saleId: string; number: number | null; contingency: boolean; problem?: string };
@@ -53,6 +57,7 @@ export type SessionInfo = {
   /** A loja ligou "Cancelar item e pedido sem senha" no StarChef: cancelar pede só o motivo, para qualquer usuário. */ cancelFree: boolean;
   /** expired = o servidor recusou a sessão; a venda aberta continua, mas é preciso entrar de novo. */
   mode: "online" | "offline" | "expired"; catalog: CatalogState;
+  /** Desenho da tela de venda, do cadastro da loja no StarChef (o guardado vale sem rede). */ layout: PdvLayout;
 };
 export type LoginResult = { status: "ok"; session: SessionInfo } | { status: "choose"; restaurants: { id: string; name: string }[] };
 
@@ -103,7 +108,7 @@ export type CouponSuggestion = { code: string; name: string };
 export type Customer = { id: string; name: string; phone: string; addresses: { id: string; text: string; parts?: Address }[] };
 export type CustomerDetail = Omit<Customer, "addresses"> & { email: string; document: string; notes: string; groups: string[];
   addresses: { id: string; text: string; label: string; street: string; number: string; complement: string; district: string; city: string; state: string; zip: string; reference: string; isDefault: boolean }[] };
-export type KitchenSettings = { sales: boolean; agent: boolean };
+export type KitchenSettings = { agent: boolean };
 export type KitchenJob = { id: string; printer: string; title: string; status: "pending" | "printing" | "printed" | "done" | "failed"; message: string; at: string };
 export type Report = { sales: number; totalCents: number; discountCents: number; surchargeCents: number; averageCents: number; cancelled: number; cancelledCents: number;
   methods: { method: string; count: number; totalCents: number }[]; products: { code: string; description: string; unit: Unit; qtyMilli: number; totalCents: number }[]; notes: { status: string; count: number }[] };
@@ -211,6 +216,8 @@ export interface StarchefBridge {
     kitchen(id: string): Promise<Result<{ offline: boolean; printed: boolean }>>;
     /** cashPassword: senha do restaurante, quando o StarChef exigir. */
     voidItem(id: string, itemId: string, input: { reason: string; cashPassword: string }): Promise<Result<null>>;
+    /** Observação do item ainda não enviado à cozinha. offline = vai pela fila. */
+    editNote(id: string, itemId: string, note: string): Promise<Result<{ offline: boolean }>>;
     tables(): Promise<Result<Table[]>>;
     /** null desvincula. */
     linkTable(id: string, tableId: string | null): Promise<Result<null>>;
@@ -233,6 +240,8 @@ export interface StarchefBridge {
     info(): Promise<Result<{ settings: KitchenSettings; jobs: KitchenJob[]; printers: { name: string; reachable: boolean }[] }>>;
     save(s: KitchenSettings): Promise<Result<null>>;
     reprint(id: string): Promise<Result<null>>;
+    /** Manda aos setores o que falta da venda aberta. `queued`: cupons na fila daqui (0 = nenhuma impressora no setor). */
+    sendSale(sale: Sale): Promise<Result<{ queued: number }>>;
   };
   /** Pedidos da loja: só leitura, só online. */
   orders: {

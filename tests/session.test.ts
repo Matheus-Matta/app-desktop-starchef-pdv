@@ -16,7 +16,7 @@ const prod = (id: string, over: Record<string, unknown> = {}) => ({ id, name: `P
 function backend() {
   const b = { down: false, code: 0, expireAccess: false, refuseRefresh: false, inactive: false, userOff: false, admin: false, refreshes: 0, countLie: 0,
     products: [prod("1", { ean: "7891000100103" }), prod("301", { pricing_unit: "kg", current_price: "69.90" })] as Record<string, unknown>[],
-    pdv: {} as Record<string, unknown>, permissions: null as string[] | null, headers: [] as Record<string, string>[], password: "certa",
+    pdv: {} as Record<string, unknown>, /** Cadastro da loja (`/restaurants/<id>/`). */ store: {} as Record<string, unknown>, permissions: null as string[] | null, headers: [] as Record<string, string>[], password: "certa",
     /** Hash da senha do restaurante; "" = loja sem senha; null = sem permissão de ler. */ cashHash: "" as string | null };
   let access = "a1", refresh = "r1", n = 1;
   const json = (status: number, data: unknown) => new Response(JSON.stringify(data), { status });
@@ -47,6 +47,8 @@ function backend() {
     }
     if (b.expireAccess || h.Authorization !== `Bearer ${access}`) return refuse("token_not_valid", { detail: "expirado", code: "token_not_valid" });
     if (path === `/restaurants/${R1}/cash-auth/`) return b.cashHash === null ? json(403, {}) : json(200, b.cashHash ? { algorithm: "pbkdf2_sha256", has_password: true, password_hash: b.cashHash } : { algorithm: null, has_password: false, password_hash: null });
+    if (path === `/restaurants/${R1}/`) return json(200, b.store);
+    if (["/cash-stations/", "/payments/methods/", "/printers/", "/scales/"].includes(path)) return json(200, { count: 0, next: null, results: [] });
     if (path === "/restaurants/") return json(200, { count: 2, next: null, results: [{ id: R1, trade_name: "Loja 1" }, { id: R2, trade_name: "Loja 2" }] });
     if (path === "/menu/products/") {
       const page = Number(u.searchParams.get("page")), size = 2, all = b.products;
@@ -152,6 +154,22 @@ test("cancelar sem senha: vem da loja no StarChef; StarChef antigo (sem o campo)
   r.b.pdv = { restaurant: R1 };
   await s.refreshCatalog();
   assert.equal(s.info()!.cancelFree, false);
+});
+
+test("layout do PDV: vem do cadastro da loja; restaurante é o padrão; sem rede vale o guardado", async () => {
+  const r = rig();
+  const s = r.make();
+  assert.equal((await ok(s)).info()!.layout, "restaurant", "StarChef sem o campo: restaurante");
+  r.b.store = { pdv_layout: "market" };
+  await s.refreshCatalog();
+  assert.equal(s.info()!.layout, "market");
+  r.b.down = true;
+  await s.refreshCatalog().catch(() => undefined);
+  assert.equal(s.info()!.layout, "market", "sem rede: o último que veio");
+  r.b.down = false;
+  r.b.store = { pdv_layout: "restaurant" };
+  await s.refreshCatalog();
+  assert.equal(s.info()!.layout, "restaurant");
 });
 
 test("trocou de servidor: o token do anterior nunca é enviado ao novo", async () => {

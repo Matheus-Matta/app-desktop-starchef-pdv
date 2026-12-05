@@ -152,14 +152,14 @@ export async function commandItems(c: Ctx, command: unknown): Promise<{ command:
     const now = toCommand(d.command ?? {});
     saveItems(c.h, key, now, items);
     const paid = chargedHere(c.h);
-    return { command: now, items: [...items, ...waiting(c.h, key).filter((q) => !known.has(q.id)).map(toWaiting)].filter((i) => !paid.has(i.id)) };
+    return { command: now, items: withNotes(c.h, key, [...items, ...waiting(c.h, key).filter((q) => !known.has(q.id)).map(toWaiting)]).filter((i) => !paid.has(i.id)) };
   } catch (e) {
     const x = cached(c.h).find((y) => y.id === key);
     if (!isOffline(e) || !x) return online(Promise.reject(e as Error));
     // Sem rede cobra pela última cópia (e pelo lançado aqui, que vai antes da venda). Se outro caixa cobrou nesse meio-tempo,
     // o StarChef recusa a venda ao chegar e ela fica na fila (F9) com o motivo.
     const paid = chargedHere(c.h);
-    return { command: offlineCommand(c.h, x), items: [...(x.items ?? []), ...pendingOf(c.h, x).map((q) => ({ ...toWaiting(q), chargeable: q.qtyMilli > 0 }))].filter((i) => !paid.has(i.id)) };
+    return { command: offlineCommand(c.h, x), items: withNotes(c.h, key, [...(x.items ?? []), ...pendingOf(c.h, x).map((q) => ({ ...toWaiting(q), chargeable: q.qtyMilli > 0 }))]).filter((i) => !paid.has(i.id)) };
   }
 }
 
@@ -185,19 +185,93 @@ export async function launch(c: Ctx, command: unknown, input: { productId: unkno
   return { offline };
 }
 
-export const launchBody = (q: Queued) => ({ id: q.id, product: q.productId, quantity: (q.qtyMilli / 1000).toFixed(3), ...(q.options ? { variations: q.options.variationIds, addons: q.options.addonIds, customer_note: q.options.note } : {}) });
+export const launchBody = (q: Queued) => ({ id: q.id, product: q.productId, quantity: (q.qtyMilli / 1000).toFixed(3), ...(q.options ? { variations: q.options.variationIds, addons: q.options.addonIds } : {}), ...(q.note || q.options ? { customer_note: q.note } : {}) });
 
-export type OfflineTicket = (h: Handle, o: { label: string; serial: string; items: { productId: string; qtyMilli: number; unit: "UN" | "KG"; description: string; note: string }[] }) => boolean;
+/** Observações trocadas aqui que o StarChef ainda não recebeu: item → observação. */
+function notesHere(h: Handle, command: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const r of h.raw.prepare("SELECT payload p FROM sync_outbox WHERE event_type='command.note' AND entity_id=? AND status NOT IN ('sent','blocked') ORDER BY seq").all(command) as { p: string }[]) {
+    const p = JSON.parse(r.p) as { itemId: string; note: string };
+    out.set(p.itemId, p.note);
+  }
+  return out;
+}
+/** O que este terminal fez e o StarChef ainda não sabe: observação trocada e rodada já mandada à cozinha (sai como enviado). */
+const withNotes = (h: Handle, command: string, items: CommandItem[]) => {
+  const n = notesHere(h, command);
+  const sent = new Set((h.raw.prepare("SELECT payload p FROM sync_outbox WHERE event_type='command.kitchen' AND entity_id=? AND status NOT IN ('sent','blocked')").all(command) as { p: string }[]).flatMap((r) => (JSON.parse(r.p) as { itemIds?: string[] }).itemIds ?? []));
+  return n.size || sent.size ? items.map((i) => ({ ...i, ...(n.has(i.id) ? { note: n.get(i.id)! } : {}), ...(sent.has(i.id) ? { sent: true } : {}) })) : items;
+};
 
-/** Sem rede, imprime aqui (se este terminal alcançar as impressoras) e conta ao servidor depois. */
+/**
+ * A observação do item ("sem cebola"), só enquanto ele não foi para a cozinha. O lançamento não pergunta nada; a
+ * observação vem editando a linha. Lançado aqui e ainda na fila: muda na própria fila. Sem rede: vai pela fila depois
+ * do lançamento, e o cupom da cozinha impresso aqui já sai com ela.
+ */
+export async function editNote(c: Ctx, command: unknown, item: unknown, raw: unknown): Promise<{ offline: boolean }> {
+  const key = id(command), itemId = id(item), note = str(raw).trim().slice(0, 500);
+  const queued = c.h.raw.prepare("SELECT id FROM sync_outbox WHERE event_type='command.items' AND entity_id=? AND status IN ('pending','failed') AND json_extract(payload,'$.item.id')=?").get(key, itemId) as { id: string } | undefined;
+  if (queued) {
+    c.h.raw.prepare("UPDATE sync_outbox SET payload=json_set(payload,'$.item.note',?) WHERE id=?").run(note, queued.id);
+    audit(c.h.db as unknown as Q, "command.note", "command_item", itemId, note.slice(0, 120), c.operatorId);
+    return { offline: true };
+  }
+  let offline = false;
+  try {
+    await c.api.request("PATCH", `/commands/${key}/items/${itemId}/note/`, { customer_note: note });
+  } catch (e) {
+    if (!isOffline(e) || !cached(c.h).some((x) => x.id === key)) return online(Promise.reject(e as Error));
+    const x = cached(c.h).find((y) => y.id === key)!;
+    if (x.items?.some((i) => i.id === itemId && i.sent)) throw new DomainError("Este item já foi para a cozinha: a observação não muda mais.");
+    offline = true;
+    enqueue(c.h.db as unknown as Q, { eventType: "command.note", entityType: "command", entityId: key, operatorId: c.operatorId, payload: { itemId, note } });
+  }
+  audit(c.h.db as unknown as Q, offline ? "command.note.offline" : "command.note", "command_item", itemId, note.slice(0, 120), c.operatorId);
+  return { offline };
+}
+
+export type OfflineTicket = (h: Handle, o: { label: string; serial: string; online?: boolean; items: { productId: string; qtyMilli: number; unit: "UN" | "KG"; description: string; note: string }[] }) => boolean;
+
+/**
+ * Manda a rodada à cozinha e imprime AQUI, por setor, nas impressoras do cadastro (com ou sem rede). O StarChef recebe a
+ * rodada já impressa (`offline_printed`) e não manda outro cupom; sem nada impresso aqui, quem imprime é ele.
+ */
 export async function sendToKitchen(c: Ctx, command: unknown, print: OfflineTicket): Promise<{ offline: boolean; printed: boolean }> {
   const key = id(command), serial = randomUUID();
   // Há lançamento novo na fila: a rodada segue pela mesma fila, depois dele. Senão, é a rodada do que está no servidor.
   const done = new Set((c.h.raw.prepare("SELECT payload p FROM sync_outbox WHERE event_type='command.kitchen' AND entity_id=?").all(key) as { p: string }[]).flatMap((r) => (JSON.parse(r.p) as { itemIds?: string[] }).itemIds ?? []));
   const fresh = waiting(c.h, key).filter((q) => !done.has(q.id));
   if (fresh.length === 0) {
-    await online(c.api.request("POST", `/commands/${key}/send-to-kitchen/`, { client_batch_serial: serial }));
-    return { offline: false, printed: false };
+    let d: { command?: Obj; items?: unknown };
+    try {
+      d = (await c.api.request("GET", `/commands/${key}/items/`)) as { command?: Obj; items?: unknown };
+    } catch (e) {
+      // Sem rede: a rodada é o que estava pendente no último contato (e ainda não saiu por este terminal).
+      const x = cached(c.h).find((y) => y.id === key);
+      if (!isOffline(e) || !x) return online(Promise.reject(e as Error));
+      const pending = withNotes(c.h, key, (x.items ?? []).filter((i) => !i.sent && !done.has(i.id)));
+      if (pending.length === 0) throw new DomainError("Não há itens pendentes para enviar à cozinha.");
+      return c.h.db.transaction((tx) => {
+        const printed = print(c.h, { label: x.number, serial, items: pending.map((i) => ({ productId: i.productId, qtyMilli: i.qtyMilli, unit: i.unit, description: i.description, note: i.note })) });
+        enqueue(tx as unknown as Q, { eventType: "command.kitchen", entityType: "command", entityId: key, operatorId: c.operatorId, payload: { serial, printed, itemIds: pending.map((i) => i.id) } });
+        audit(tx as unknown as Q, "command.kitchen.offline", "command", key, printed ? "impresso aqui" : "aguarda servidor", c.operatorId);
+        return { offline: true, printed };
+      });
+    }
+    const pending = withNotes(c.h, key, ((Array.isArray(d.items) ? d.items : []) as Obj[]).filter((r) => str(r.status) === "pending").map(toItem));
+    if (pending.length === 0) throw new DomainError("Não há itens pendentes para enviar à cozinha.");
+    const label = str(d.command?.number) || (cached(c.h).find((x) => x.id === key)?.number ?? "");
+    const printed = print(c.h, { label, serial, online: true, items: pending.map((i) => ({ productId: i.productId, qtyMilli: i.qtyMilli, unit: i.unit, description: i.description, note: i.note })) });
+    try {
+      await c.api.request("POST", `/commands/${key}/send-to-kitchen/`, { client_batch_serial: serial, offline_printed: printed });
+    } catch (e) {
+      // Caiu depois de imprimir: o aviso vai pela fila (o papel já saiu; o StarChef não imprime de novo).
+      if (!isOffline(e)) return online(Promise.reject(e));
+      enqueue(c.h.db as unknown as Q, { eventType: "command.kitchen", entityType: "command", entityId: key, operatorId: c.operatorId, payload: { serial, printed, itemIds: pending.map((i) => i.id) } });
+      audit(c.h.db as unknown as Q, "command.kitchen.offline", "command", key, printed ? "impresso aqui" : "aguarda servidor", c.operatorId);
+      return { offline: true, printed };
+    }
+    return { offline: false, printed };
   }
   const label = cached(c.h).find((x) => x.id === key)?.number ?? "";
   return c.h.db.transaction((tx) => {

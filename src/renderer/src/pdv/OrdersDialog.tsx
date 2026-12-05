@@ -1,8 +1,13 @@
-/** F2 — pedidos da loja e vendas deste terminal, numa lista só: consultar, imprimir, abrir na venda e cancelar (com autorização). */
+/**
+ * F2 — pedidos da loja e vendas deste terminal, numa lista só: consultar, imprimir, abrir na venda e cancelar (com
+ * autorização). Os rascunhos (vendas guardadas, como as enviadas aos setores) também aparecem: são só deste terminal,
+ * nada foi ao StarChef ainda, e abrir um leva de volta à venda.
+ */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { OrderDetail, OrderSummary, SaleSummary } from "../../../shared/ipc.ts";
 import { brl } from "../../../shared/money.ts";
+import { type Sale, totals } from "../../../shared/sale.ts";
 import { Button, Dialog, Empty, Input, selecting, Table, Tag } from "../ui";
 import { CancelOrderDialog } from "./CancelOrder.tsx";
 import { NOTE, PAY, TYPE } from "./orderLabels.ts";
@@ -13,9 +18,14 @@ import OrderView from "./OrderView.tsx";
 const fold = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 const localDay = (iso: string) => { const d = new Date(iso); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 /** `sale`: feita neste terminal (o pedido no StarChef tem o mesmo id). `local`: ainda não veio na lista do StarChef. */
-type Row = OrderSummary & { sale?: SaleSummary; local?: boolean };
+type Row = OrderSummary & { sale?: SaleSummary; local?: boolean; draft?: Sale };
 
-export function OrdersDialog({ open, needPassword = true, onDone, onEdit, onClose }: { open: boolean; needPassword?: boolean; onDone: (message: string) => void; onEdit: (order: OrderDetail, sale: SaleSummary | undefined) => void; onClose: () => void }) {
+export function OrdersDialog({ open, needPassword = true, drafts = [], onDraft, onDone, onEdit, onClose }: {
+  open: boolean; needPassword?: boolean;
+  /** Vendas guardadas neste terminal (rascunhos). */
+  drafts?: Sale[]; onDraft?: (id: string) => void;
+  onDone: (message: string) => void; onEdit: (order: OrderDetail, sale: SaleSummary | undefined) => void; onClose: () => void;
+}) {
   const [sales, setSales] = useState<SaleSummary[]>([]);
   const [target, setTarget] = useState<SaleSummary | null>(null);
   const [list, setList] = useState<OrderSummary[]>([]);
@@ -60,8 +70,13 @@ export function OrdersDialog({ open, needPassword = true, onDone, onEdit, onClos
     const mine = new Map(sales.map((s) => [s.id, s])), known = new Set(list.map((o) => o.id));
     const extra: Row[] = pending ? [] : sales.filter((s) => !known.has(s.id) && (!day || localDay(s.at) === day) && (!text.trim() || fold(`venda ${s.number}`).includes(fold(text.trim()))))
       .map((s) => ({ id: s.id, number: `Venda ${s.number}`, type: "counter", status: "", payment: s.cancelled ? "cancelled" : "paid", totalCents: s.totalCents, customer: "", command: "", table: "", at: s.at, note: "", sale: s, local: true }));
-    return [...list.map((o) => ({ ...o, sale: mine.get(o.id) })), ...extra].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0)).slice(0, 100);
-  }, [list, sales, text, day, pending]);
+    const words = fold(text.trim()).split(/\s+/).filter(Boolean);
+    const open: Row[] = drafts.map((d) => ({ id: d.id, number: "Rascunho", type: d.service?.kind === "delivery" ? "delivery" : "counter", status: "draft", payment: "pending", totalCents: totals(d).total,
+      customer: d.service?.customerName ?? d.customerName ?? "", command: "", table: "", at: d.parkedAt ?? "", note: "", draft: d }))
+      .filter((r) => (!day || (r.at && localDay(r.at) === day)) && words.every((w) => fold(`rascunho ${r.customer} ${r.draft!.items.map((i) => i.description).join(" ")}`).includes(w)));
+    // Rascunhos em cima: são o que está em andamento agora.
+    return [...open, ...[...list.map((o) => ({ ...o, sale: mine.get(o.id) })), ...extra].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0))].slice(0, 100 + open.length);
+  }, [list, sales, text, day, pending, drafts]);
   const mine = detail ? sales.find((s) => s.id === detail.id) : undefined;
   const print = async (what: "receipt" | "note", id: string) => {
     const r = await window.starchef.printer[what](id).catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
@@ -75,6 +90,7 @@ export function OrdersDialog({ open, needPassword = true, onDone, onEdit, onClos
     </>
   );
   const show = async (o: Row) => {
+    if (o.draft) { onDraft?.(o.id); return; }
     const gone = () => ({ ok: false as const, error: "Processo principal sem resposta." });
     let r = await (o.local ? window.starchef.sales.detail(o.id) : window.starchef.orders.get(o.id)).catch(gone);
     if (!r.ok && o.sale && !o.local) r = await window.starchef.sales.detail(o.id).catch(gone);
@@ -112,19 +128,20 @@ export function OrdersDialog({ open, needPassword = true, onDone, onEdit, onClos
             <div className="min-h-0 flex-1 overflow-auto">
               <Table min={680} cols={[["Nº"], ["Aberto em"], ["Tipo"], ["Cliente"], ["Situação"], ["Total", "text-right"], ["Ações", "w-48 text-right"]]}>
                   {rows.map((o) => (
-                    <tr key={o.id} data-order={o.number} data-sale={o.sale ? (o.sale.cancelled ? "cancelled" : "completed") : undefined} tabIndex={0} onClick={() => { if (!selecting()) void show(o); }} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) { e.preventDefault(); void show(o); } }}
+                    <tr key={o.id} data-order={o.number} data-draft={o.draft ? (o.draft.kitchen && Object.keys(o.draft.kitchen).length ? "sectors" : "parked") : undefined} data-sale={o.sale ? (o.sale.cancelled ? "cancelled" : "completed") : undefined} tabIndex={0} onClick={() => { if (!selecting()) void show(o); }} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) { e.preventDefault(); void show(o); } }}
                       className="cursor-pointer hover:bg-hover focus:bg-hover focus:outline-0">
                       <td className="num font-bold whitespace-nowrap text-strong">{o.number}</td>
                       <td className="num whitespace-nowrap">{o.at ? new Date(o.at).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : ""}</td>
                       <td>{TYPE[o.type] ?? o.type}</td>
                       <td>{[o.table && `mesa ${o.table}`, o.command && `comanda ${o.command}`, o.customer].filter(Boolean).join(" · ") || "—"}</td>
                       <td><span className="flex flex-wrap gap-1">
-                        {o.sale?.cancelled ? <Tag tone="danger">Cancelada</Tag> : <Tag tone={PAY[o.payment]?.[1] ?? "neutral"}>{PAY[o.payment]?.[0] ?? o.payment}</Tag>}
+                        {o.draft ? <><Tag tone="warning">Rascunho</Tag>{o.draft.kitchen && Object.keys(o.draft.kitchen).length > 0 && <Tag tone="success">Nos setores</Tag>}</>
+                          : o.sale?.cancelled ? <Tag tone="danger">Cancelada</Tag> : <Tag tone={PAY[o.payment]?.[1] ?? "neutral"}>{PAY[o.payment]?.[0] ?? o.payment}</Tag>}
                         {o.sale?.note && <Tag tone="neutral">{NOTE[o.sale.note] ?? o.sale.note}</Tag>}
                         {o.sale && !o.sale.sent && <Tag tone="warning">Não enviada</Tag>}
                       </span></td>
                       <td className="num text-right font-semibold whitespace-nowrap text-strong">{brl(o.totalCents)}</td>
-                      <td className="!py-1 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>{actions(o.sale)}</td>
+                      <td className="!py-1 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>{o.draft ? <Button size="sm" variant="ghost" icon="pi pi-pencil" onClick={() => onDraft?.(o.id)}>Abrir</Button> : actions(o.sale)}</td>
                     </tr>
                   ))}
               </Table>

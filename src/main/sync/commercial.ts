@@ -26,7 +26,7 @@ import { audit, DomainError, nowIso, type Q } from "../services/common.ts";
 const UNISSUED = new Set(["rejected", "blocked", "pending", "sending", "uncertain"]);
 const STATUS_TEXT: Record<string, string> = { rejected: "Nota recusada.", blocked: "Nota bloqueada.", pending: "Nota na fila do terminal.", sending: "Nota sendo enviada.", uncertain: "Nota conferindo na SEFAZ." };
 
-export const SUPPORTED = ["cash.opened", "cash.withdrawal", "cash.supply", "cash.closed", "cash.approval", "sale.completed", "fiscal_document.updated", "command.items", "command.kitchen"] as const;
+export const SUPPORTED = ["cash.opened", "cash.withdrawal", "cash.supply", "cash.closed", "cash.approval", "sale.completed", "fiscal_document.updated", "command.items", "command.kitchen", "command.note"] as const;
 const IN = SUPPORTED.map((t) => `'${t}'`).join(",");
 
 type Row = { id: string; seq: number; event_type: string; entity_id: string; operator_id: string | null; payload: string; attempts: number };
@@ -176,6 +176,17 @@ export class CommercialSync {
       return;
     }
     if (row.event_type === "command.kitchen") return this.commandKitchen(h, api, row, p);
+    if (row.event_type === "command.note") {
+      const before = h.raw.prepare("SELECT count(*) n FROM sync_outbox WHERE seq < ? AND event_type IN ('command.items','command.kitchen') AND entity_id=? AND status NOT IN ('sent','blocked')").get(row.seq, row.entity_id) as { n: number };
+      if (before.n > 0) throw new Hold("A observação espera os lançamentos desta comanda.");
+      try {
+        await api.request("PATCH", `/commands/${row.entity_id}/items/${str(p.itemId)}/note/`, { customer_note: str(p.note) }, undefined);
+      } catch (e) {
+        // Já foi para a cozinha (o cupom impresso aqui saiu com a observação) ou o item sumiu: não há o que mudar lá.
+        if (!(e instanceof ApiError) || ![400, 404].includes(e.status)) throw e;
+      }
+      return;
+    }
     if (row.event_type === "cash.approval") return this.approve(h, api, row, p);
     const sessionId = str(row.event_type === "cash.closed" ? p.id : p.cashSessionId);
     const cash = this.cash(h, sessionId);

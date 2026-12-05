@@ -25,7 +25,7 @@ async function fakeBackend() {
     req.on("data", (d) => (raw += d));
     req.on("end", () => {
       b.hits++;
-      b.terminal.add(req.headers["x-terminal-id"]);
+      if (!req.url.includes("/ws/")) b.terminal.add(req.headers["x-terminal-id"]); // o canal ao vivo (WebSocket) não é a API
       const path = new URL(req.url, "http://x").pathname.replace("/api/v1", "");
       const send = (status, data) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(data)); };
       if (path === "/auth/login/") {
@@ -35,7 +35,9 @@ async function fakeBackend() {
       }
       if (req.headers.authorization !== "Bearer acc") return send(401, { success: false, status_code: 401, error: { code: "not_authenticated", message: "Autenticação necessária." } });
       if (path === "/menu/products/") return send(200, { count: b.products.length, next: null, results: b.products });
-      const page = (...results) => send(200, { count: results.length, next: null, results });
+      // Os passos foram escritos para a frente de caixa (mercado); o último troca para o layout restaurante.
+      if (path === `/restaurants/${STORE}/`) return send(200, { trade_name: "Cantina Teste", pdv_layout: b.layout ?? "market" });
+      const page =(...results) => send(200, { count: results.length, next: null, results });
       if (path === "/cash-stations/") return page({ id: "st1", name: "Caixa 1", restaurant: STORE, operators: ["u1"] });
       if (path === "/payments/methods/") return page({ id: "m1", name: "Dinheiro", method_type: "cash", restaurant: STORE }, { id: "m2", name: "PIX", method_type: "pix", restaurant: STORE });
       if (path === "/cash-register/open/") { b.pushed.push(path); return send(201, { id: "rc1", status: b.cashStatus ?? "open" }); }
@@ -47,6 +49,7 @@ async function fakeBackend() {
         return send(200, { command: CARD, items: b.notes.map((n) => ({ id: n.id, product: n.product, product_name: "x", pricing_unit: "kg", quantity: n.quantity, unit_price: "10.00", total_price: (Number(n.quantity) * 10).toFixed(2), status: "pending" })) });
       }
       if (path.startsWith("/cash-register/")) { b.pushed.push(path); return send(200, { id: "rc1", status: b.cashStatus ?? "closed" }); }
+      if (path === "/printers/" && b.printer) return page(b.printer);
       page();
     });
   });
@@ -468,6 +471,15 @@ try {
     await items(3);
     await sleep(300);
     assert.deepEqual([backend.notes[2].quantity, backend.notes.length], ["0.200", 3], "Enter repetido não lança de novo");
+    // A comanda aberta é tela de venda: cartões sempre (o layout da loja aqui é mercado) e a barra com os itens.
+    await app.until("document.querySelectorAll('[data-dialog] [data-product-grid] [data-index]').length > 0", "cartões na comanda");
+    assert.equal(await app.js("document.querySelectorAll('aside[aria-label=\"Itens da comanda\"] [data-command-item]').length"), 3, "itens na barra lateral");
+    await app.js("document.querySelector('[aria-label=\"Produto da comanda\"]').focus()");
+    await app.key("ArrowRight", 0, 39);
+    await app.until("document.querySelector('[data-dialog] [data-index=\"0\"]')?.getAttribute('aria-selected') === 'true'", "seta destaca o cartão");
+    await app.key(" ", 0, 32);
+    await items(4);
+    assert.ok(await app.js("[...document.querySelectorAll('[data-dialog] button')].some((b) => b.textContent.includes('Enviar à cozinha') && b.dataset.action === 'send-to-kitchen') && [...document.querySelectorAll('[data-dialog] button')].some((b) => b.textContent.includes('Ir para pagamento'))"), "botões da comanda");
     await app.key("Escape");
     await app.key("Escape");
     assert.equal(await app.dialog(), null);
@@ -534,6 +546,7 @@ try {
     assert.equal(await app.focus(), SCAN);
     await app.js("[...document.querySelectorAll('[aria-label=\"Cancelar item (Delete)\"]')].at(-1).click()");
     assert.match(await app.dialog(), /^Cancelar item/);
+    assert.equal(await app.js("!!document.querySelector('[data-dialog] input[type=password]')"), false, "tirar item da venda aberta não pede senha");
     await confirmReason();
     await total("13,00");
   });
@@ -586,6 +599,72 @@ try {
     backend.cashStatus = "open";
     await app.js("window.starchef.sync.now()");
     await app.until("!document.querySelector('[data-opening-lock]')", "libera sem nada na fila");
+  });
+  await step("layout restaurante (StarChef › Restaurante › Layout do PDV): grade de cartões, setas andam, Espaço lança; nome + Enter lança o achado; Shift + ↑ escolhe o item", async () => {
+    const cards = "document.querySelectorAll('[data-product-grid] [data-index]').length";
+    const panel = "document.querySelector('[aria-label=\"Itens da venda\"]')";
+    backend.layout = "restaurant";
+    await app.js("window.starchef.catalog.sync()");
+    await app.until(`${cards} === 4`, "grade com os 4 produtos");
+    assert.equal(await app.js("!!document.querySelector('table')"), false, "sem a tabela da frente de caixa");
+    await app.js("document.querySelector('[role=combobox]').focus()");
+    // em ordem de nome: Água, Buffet (kg), Pizza, Refrigerante
+    await app.key("ArrowRight");
+    await app.key("ArrowRight");
+    const on = "document.querySelector('[data-product-grid] [aria-selected=true]')?.dataset.index";
+    assert.equal(await app.js(on), "1", "→ → : o segundo cartão");
+    await app.key("ArrowLeft");
+    assert.equal(await app.js(on), "0", "← volta um");
+    // a venda pode ter itens e preços mudados nos passos anteriores: confere pelo total subindo
+    const total = "Number(document.querySelector('[aria-live=polite]').textContent.replace(/[^0-9]/g, ''))";
+    const before = await app.js(total);
+    await app.key(" ");
+    await app.until(`${total} > ${before} && ${panel}.textContent.includes('Água')`, "Espaço lançou o destacado");
+    const one = (await app.js(total)) - before;
+    await app.key(" ");
+    await app.until(`${total} === ${before + 2 * one}`, "Espaço de novo: mais uma água");
+    await app.type("refrig");
+    await app.until(`${cards} === 1`, "o nome filtra a grade");
+    await app.key("Enter");
+    await app.until(`${panel}.textContent.includes('Refrigerante')`, "Enter com nome lança o achado");
+    await app.until(`${cards} === 4`, "campo limpo, grade inteira");
+    assert.equal(await app.js("document.querySelectorAll('aside').length"), 1, "uma barra lateral só, com os itens dentro");
+    assert.ok(await app.js(`!!document.querySelector('[aria-label="Resumo da venda"] [aria-label="Itens da venda"]')`));
+    const selected = `${panel}.querySelector('li.border-brand')?.textContent ?? ''`;
+    const seen = new Set([await app.js(selected)]);
+    for (const k of ["ArrowUp", "ArrowDown", "ArrowDown"]) { await app.key(k, 8); seen.add(await app.js(selected)); }
+    assert.ok(seen.size >= 2, "Shift + ↑ ↓ troca o item escolhido");
+    assert.ok(await app.js("[...document.querySelectorAll('[data-action=send-to-kitchen]')].some((b) => b.textContent.includes('Enviar para os setores') && !b.disabled)"), "botão Enviar para os setores na venda");
+    await app.shot(join(tmpdir(), "starchef-layout-restaurante.png"));
+    // Enviar para os setores: imprime na impressora do setor, o pedido vira rascunho no F2 e o caixa fica livre.
+    const paper = [];
+    const kitchen = createServer((sock) => sock.on("data", (d) => paper.push(d.toString("latin1"))));
+    await new Promise((r) => kitchen.listen(0, "127.0.0.1", r));
+    try {
+      for (const x of backend.products) { x.sector = "sec"; x.sector_name = "Cozinha"; }
+      backend.printer = { id: "pk", name: "Cozinha", restaurant: STORE, connection_type: "network", driver_type: "escpos", sector: "sec", auto_print: true, host: "127.0.0.1", port: kitchen.address().port };
+      await app.js("window.starchef.catalog.sync()");
+      await sleep(800);
+      const sold = await app.js(total);
+      await app.js("[...document.querySelectorAll('[data-action=send-to-kitchen]')].find((b) => !b.disabled).click()");
+      await app.until(`${total} === 0`, "caixa livre depois de enviar");
+      assert.match(await app.js("document.querySelector('[role=status]').textContent"), /rascunho/i);
+      for (let i = 0; i < 80 && !/REFRIGERANTE|Refrigerante/.test(paper.join("")); i++) await sleep(100);
+      assert.match(paper.join(""), /REFRIGERANTE|Refrigerante/, "cupom na impressora do setor");
+      await app.key("F2");
+      await app.until("!!document.querySelector('[data-draft=sectors]')", "rascunho na lista de pedidos");
+      assert.match(await app.js("document.querySelector('[data-draft=sectors]').textContent"), /Rascunho[^]*Nos setores/);
+      await app.js("document.querySelector('[data-draft=sectors]').click()");
+      await app.until(`${total} === ${sold}`, "rascunho de volta na venda");
+      assert.equal(await app.dialog(), null);
+      assert.equal(await app.js("[...document.querySelectorAll('[data-action=send-to-kitchen]')].some((b) => !b.disabled)"), false, "já enviado: nada novo");
+    } finally {
+      backend.printer = null;
+      kitchen.close();
+    }
+    backend.layout = "market";
+    await app.js("window.starchef.catalog.sync()");
+    await app.until("!!document.querySelector('table') && !document.querySelector('[data-product-grid]')", "de volta à frente de caixa");
   });
   console.log(`\n${steps.length} passos E2E ok`);
 } catch (error) {

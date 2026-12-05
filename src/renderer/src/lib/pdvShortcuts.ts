@@ -26,7 +26,7 @@ export type ActionId =
   | "discount" | "surcharge" | "sale-customer" | "quantity" | "item-options" | "document" | "park" | "recover"
   | "move-selection-up" | "move-selection-down" | "increase-quantity" | "decrease-quantity" | "remove-item"
   | "category-next" | "category-previous" | "payment-key-help" | "payment-direct" | "next-payment-method" | "previous-payment-method"
-  | "coupon" | "service-fee" | "quick-value";
+  | "coupon" | "service-fee" | "quick-value" | "grid-move" | "add-highlighted" | "command-pay";
 
 export type Trigger = { key: string; control?: boolean; shift?: boolean; alt?: boolean; label?: string };
 export type Shortcut = {
@@ -66,7 +66,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "refresh", label: "Atualizar e sincronizar", description: "Baixa o catálogo, recarrega a tela e tenta esvaziar a fila de envio.", trigger: ctrl("r"), guardsRepeat: true, group: "Sistema" },
 
   { id: "payment", label: "Ir para pagamento", description: "Abre o fechamento da venda. Com um código digitado no campo, o Enter lança o produto.", trigger: { key: "Enter" }, screens: order, requiresOrder: true, guardsRepeat: true, group: "Venda" },
-  { id: "send-to-kitchen", label: "Enviar à cozinha", description: "Com a comanda aberta, manda os itens pendentes para produção. Venda de balcão vai ao concluir.", trigger: ctrl("e"), guardsRepeat: true, group: "Venda" },
+  { id: "send-to-kitchen", label: "Enviar para os setores", description: "Na venda, imprime nas impressoras de cada setor o que ainda não foi enviado. Na comanda aberta, confirma os itens lançados e manda para produção.", trigger: ctrl("e"), guardsRepeat: true, group: "Venda" },
   { id: "print-receipt", label: "Imprimir recibo", description: "Imprime o pedido aberto; nas outras telas, reimprime a última venda.", trigger: ctrl("p"), guardsRepeat: true, group: "Venda" },
   { id: "new-sale", label: "Nova venda", description: "Começa uma venda. Com itens lançados, pede confirmação para descartar.", trigger: ctrl("n"), guardsRepeat: true, group: "Venda" },
   { id: "pick-command", label: "Informar comanda", description: "Abre as comandas para digitar o número à mão.", trigger: ctrl("i"), group: "Venda" },
@@ -79,16 +79,21 @@ export const SHORTCUTS: Shortcut[] = [
 
   { id: "read-clipboard", label: "Ler área de transferência", description: "Interpreta o texto copiado como se viesse do leitor. Ctrl + V continua colando.", trigger: ctrl("v", true), screens: ["order", "products"], guardsRepeat: true, group: "Leitura de código" },
 
-  { id: "move-selection-down", label: "Próximo item", description: "Seleciona o item seguinte da venda. Vale também sem o Shift.", trigger: { key: "ArrowDown", shift: true, label: "Seta ↓" }, screens: order, requiresOrder: true, insideTextField: true, group: "Itens da venda" },
-  { id: "move-selection-up", label: "Item anterior", description: "Seleciona o item anterior da venda. Vale também sem o Shift.", trigger: { key: "ArrowUp", shift: true, label: "Seta ↑" }, screens: order, requiresOrder: true, insideTextField: true, group: "Itens da venda" },
+  { id: "move-selection-down", label: "Próximo item", description: "Seleciona o item seguinte da venda. No layout mercado vale também sem o Shift.", trigger: { key: "ArrowDown", shift: true, label: "Seta ↓" }, screens: order, requiresOrder: true, insideTextField: true, group: "Itens da venda" },
+  { id: "move-selection-up", label: "Item anterior", description: "Seleciona o item anterior da venda. No layout mercado vale também sem o Shift.", trigger: { key: "ArrowUp", shift: true, label: "Seta ↑" }, screens: order, requiresOrder: true, insideTextField: true, group: "Itens da venda" },
   { id: "increase-quantity", label: "Aumentar quantidade", description: "Soma 1 ao item selecionado (também no teclado numérico).", trigger: { key: "+" }, screens: order, requiresOrder: true, group: "Itens da venda" },
   { id: "decrease-quantity", label: "Diminuir quantidade", description: "Subtrai 1 do item selecionado. Chegando a zero, pede para cancelar o item.", trigger: { key: "-" }, screens: order, requiresOrder: true, group: "Itens da venda" },
   { id: "quantity", label: "Digitar quantidade ou peso", description: "Abre a quantidade do item selecionado.", trigger: ctrl("q"), screens: order, requiresOrder: true, group: "Itens da venda" },
   { id: "item-options", label: "Variação, adicionais e observação", description: "Reabre as escolhas do item selecionado.", trigger: ctrl("o"), screens: order, requiresOrder: true, group: "Itens da venda" },
-  { id: "remove-item", label: "Cancelar item", description: "Cancela o item selecionado: pede o motivo (e a senha do restaurante, se você não for gerente).", trigger: { key: "Delete" }, screens: order, requiresOrder: true, guardsRepeat: true, group: "Itens da venda" },
+  { id: "remove-item", label: "Cancelar item", description: "Cancela o item selecionado da venda aberta: pede só o motivo, sem senha.", trigger: { key: "Delete" }, screens: order, requiresOrder: true, guardsRepeat: true, group: "Itens da venda" },
 
-  { id: "category-next", label: "Próxima categoria", description: "Ctrl apertado e solto sozinho: a categoria seguinte.", trigger: { key: "Control", label: "Ctrl" }, screens: ["products"], documentedOnly: true, group: "Produtos" },
-  { id: "category-previous", label: "Categoria anterior", description: "Shift apertado e solto sozinho: a categoria anterior.", trigger: { key: "Shift" }, screens: ["products"], documentedOnly: true, group: "Produtos" },
+  // Layout restaurante (grade de produtos na venda): tratadas na própria tela, antes do roteador.
+  { id: "grid-move", label: "Andar pela grade", description: "Layout restaurante: ← → andam um produto, ↑ ↓ uma linha. Shift + ↑ ↓ escolhe o item da venda.", trigger: { key: "ArrowRight", label: "Setas" }, screens: order, documentedOnly: true, group: "Grade de produtos" },
+  { id: "add-highlighted", label: "Lançar o destacado", description: "Layout restaurante: lança o produto destacado pelas setas (com o campo vazio). Enter com um nome lança o primeiro achado.", trigger: { key: " ", label: "Espaço" }, screens: order, documentedOnly: true, group: "Grade de produtos" },
+  { id: "command-pay", label: "Ir para pagamento", description: "Na comanda aberta, com o campo do produto vazio: leva os itens marcados para a venda e abre o pagamento. Com um código digitado, o Enter lança o produto.", trigger: { key: "Enter" }, screens: ["commands"], documentedOnly: true, group: "Comandas" },
+
+  { id: "category-next", label: "Próxima categoria", description: "Ctrl apertado e solto sozinho: a categoria seguinte (também na grade da venda, no layout restaurante).", trigger: { key: "Control", label: "Ctrl" }, screens: ["products", "order"], documentedOnly: true, group: "Produtos" },
+  { id: "category-previous", label: "Categoria anterior", description: "Shift apertado e solto sozinho: a categoria anterior (também na grade da venda, no layout restaurante).", trigger: { key: "Shift" }, screens: ["products", "order"], documentedOnly: true, group: "Produtos" },
 
   { id: "confirm", label: "Confirmar", description: "Registra o recebimento digitado. Já pago por inteiro, conclui a venda.", trigger: { key: "Enter" }, screens: payment, guardsRepeat: true, group: "Pagamento" },
   { id: "payment-key-help", label: "Digitar o valor", description: "Os números digitam o valor; Backspace apaga o último e Delete zera. Num outro campo, o número é do campo.", trigger: { key: "0", label: "0–9" }, screens: payment, documentedOnly: true, group: "Pagamento" },
@@ -120,7 +125,8 @@ export function resolve(e: Keys, screen: Screen): Shortcut | null {
   return null;
 }
 
-export type Context = { screen: Screen; hasTextFocus: boolean; hasModal: boolean; hasOrder: boolean };
+/** `grid`: a grade de produtos do layout restaurante está na venda (Ctrl / Shift soltos trocam a categoria). */
+export type Context = { screen: Screen; hasTextFocus: boolean; hasModal: boolean; hasOrder: boolean; grid?: boolean };
 /** Diálogo aberto: o teclado é dele. Campo focado: só tecla de função, Ctrl/Alt e o que declara valer em campo. */
 export function enabled(s: Shortcut, c: Context): boolean {
   if (c.hasModal || (s.requiresOrder && !c.hasOrder)) return false;

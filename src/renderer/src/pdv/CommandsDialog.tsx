@@ -1,15 +1,30 @@
-/** F4 comandas e F3 mesas — uma página para cada: consultar, lançar, mandar à cozinha, mudar de mesa e cobrar na venda atual (parte ou tudo). */
+/**
+ * F4 comandas e F3 mesas — uma página para cada: consultar, lançar, mandar à cozinha, mudar de mesa e cobrar na venda
+ * atual (parte ou tudo). A comanda aberta é uma tela de venda: os produtos em cartões (em qualquer layout da loja) e, na
+ * barra lateral, os itens da comanda com Enviar à cozinha e Ir para pagamento.
+ */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Command, CommandItem, Product, Table as StoreTable } from "../../../shared/ipc.ts";
 import { brl, formatQty, parseQty } from "../../../shared/money.ts";
 import { configure, type ItemOptions } from "../../../shared/sale.ts";
-import { Button, cx, Dialog, Empty, Input, Kbd, Table, Tag } from "../ui";
+import { Button, cx, Dialog, Empty, Input, Kbd, Tag } from "../ui";
 import { keyOf } from "../lib/pdvShortcuts.ts";
 import { OptionsDialog } from "./OptionsDialog.tsx";
+import ProductGrid, { type ProductGridHandle, useGridKeys } from "./ProductGrid.tsx";
 import { WeighDialog } from "./WeighDialog.tsx";
 
-type Props = { open: boolean; /** Falso: a loja cancela sem senha. */ needPassword?: boolean; start: "commands" | "tables"; taken: ReadonlySet<string>; onCharge: (command: Command, items: CommandItem[]) => string | null; onClose: () => void };
+type Props = {
+  open: boolean; /** Falso: a loja cancela sem senha. */ needPassword?: boolean; start: "commands" | "tables"; taken: ReadonlySet<string>;
+  /** Muda quando o catálogo é baixado de novo (a grade relê). */
+  stamp: string | null;
+  onCharge: (command: Command, items: CommandItem[]) => string | null;
+  /** Depois de levar os itens para a venda: abrir o pagamento. */
+  onPay: () => void;
+  onClose: () => void;
+};
+const HAS_LETTER = /[a-zà-ú]/i;
+const NO_STEP = { n: 0, delta: 0 };
 /** Mesa 2 antes da 10. */
 const byNumber = (t: StoreTable[]) => [...t].sort((a, b) => a.number.localeCompare(b.number, "pt-BR", { numeric: true }));
 type Answer<T> = { ok: true; data: T } | { ok: false; error: string };
@@ -62,7 +77,7 @@ function TableCard({ m, onOpen, children }: { m: StoreTable; onOpen: (commandId:
   );
 }
 
-export function CommandsDialog({ open, needPassword = true, start, taken, onCharge, onClose }: Props) {
+export function CommandsDialog({ open, needPassword = true, start, taken, stamp, onCharge, onPay, onClose }: Props) {
   const [tab, setTab] = useState<"commands" | "tables">("commands");
   const [list, setList] = useState<Command[]>([]);
   const [show, setShow] = useState<"all" | "busy" | "free">("all");
@@ -77,8 +92,12 @@ export function CommandsDialog({ open, needPassword = true, start, taken, onChar
   const [weighing, setWeighing] = useState<{ product: Product; options: ItemOptions | null } | null>(null);
   const weighed = useMemo(() => (weighing?.options ? { ...weighing.product, ...configure(weighing.product, weighing.options) } : weighing?.product ?? null), [weighing]);
   const qtyInput = useRef<HTMLInputElement>(null);
+  const productInput = useRef<HTMLInputElement>(null);
+  const grid = useRef<ProductGridHandle>(null);
   const working = useRef(false); // Enter repetido não lança duas vezes
+  const launchedAt = useRef(0); // Enter dobrado do leitor, logo depois de lançar, não abre o pagamento
   const [voiding, setVoiding] = useState<CommandItem | null>(null);
+  const [noting, setNoting] = useState<{ item: CommandItem; text: string } | null>(null);
   const [auth, setAuth] = useState({ reason: "", cashPassword: "" });
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -129,6 +148,7 @@ export function CommandsDialog({ open, needPassword = true, start, taken, onChar
     const q = grams ?? (qty.trim() ? parseQty(qty) : 1000);
     if (!q || !current) return setError("Quantidade inválida.");
     if (await act(window.starchef.commands.launch(current.command.id, { productId: p.id, qtyMilli: q, options }), (d) => (d.offline ? `${p.description} guardado aqui: vai ao StarChef quando a conexão voltar.` : `${p.description} lançado.`))) { setProduct(""); setQty(""); }
+    launchedAt.current = Date.now();
   };
   const submitProduct = async () => {
     if (working.current || choosing || weighing) return;
@@ -138,15 +158,28 @@ export function CommandsDialog({ open, needPassword = true, start, taken, onChar
   const findAndLaunch = async () => {
     const code = product.trim();
     if (!code) return;
+    const shown = HAS_LETTER.test(code) ? grid.current?.current(true) : null; // um nome: o destacado da grade, ou o primeiro achado
+    if (shown) return choose(shown);
     let p = await call(window.starchef.catalog.find(code));
     if (!p) {
       const found = (await call(window.starchef.catalog.search(code))) ?? [];
       if (found.length !== 1) return setError(found.length ? "Mais de um produto: digite o código." : "Produto não encontrado.");
       p = found[0]!;
     }
-    if (p.variations.length || p.addons.length || p.allowsNotes) setChoosing(p);
+    await choose(p);
+  };
+  /** Lança direto: só a variação obrigatória pergunta antes. Observação e adicionais ficam para a edição da linha. */
+  const choose = async (p: Product) => {
+    if (p.requiresVariation && p.variations.length) setChoosing(p);
     else await launch(p, null);
   };
+  /** Clique ou Espaço num cartão: o mesmo caminho do código digitado (sem lançar duas vezes com o Espaço preso). */
+  const pickCard = async (p: Product) => {
+    if (working.current || choosing || weighing || !current) return;
+    working.current = true;
+    try { await choose(p); } finally { working.current = false; }
+  };
+  useGridKeys({ on: open && !!current && !voiding && !noting && !choosing && !weighing, grid, input: productInput, pick: (p) => void pickCard(p), say: setNote });
   const act = async <T,>(p: Promise<Answer<T>>, done: string | ((d: T) => string)) => {
     setBusy(true); setError(null);
     const r = await p.catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
@@ -157,14 +190,34 @@ export function CommandsDialog({ open, needPassword = true, start, taken, onChar
     else await loadTables();
     return true;
   };
-  const charge = () => {
+  /** Leva os itens marcados para a venda atual; `pay`: em seguida abre o pagamento. */
+  const charge = (pay: boolean) => {
     if (!current) return;
     const items = current.items.filter((i) => picked.has(i.id) && !taken.has(i.id));
-    if (items.length === 0) return setError("Escolha ao menos um item que ainda não esteja na venda.");
+    if (items.length === 0) {
+      if (pay && current.items.some((i) => taken.has(i.id))) return onPay(); // já está tudo na venda: só pagar
+      return setError("Escolha ao menos um item que ainda não esteja na venda.");
+    }
     const e = onCharge(current.command, items);
-    if (e) setError(e); else onClose();
+    if (e) setError(e); else if (pay) onPay(); else onClose();
   };
-  const back = () => { seq.current++; setCurrent(null); setVoiding(null); setError(null); void (tab === "tables" ? loadTables() : loadList()); };
+  const saveNote = async () => {
+    if (!noting || !current) return;
+    const { item, text: note } = noting;
+    setNoting(null);
+    await act(window.starchef.commands.editNote(current.command.id, item.id, note), (d) => (d.offline ? "Observação guardada: vai ao StarChef quando a conexão voltar." : "Observação salva."));
+    setTimeout(() => productInput.current?.focus());
+  };
+  /** Enter com o campo do produto vazio: leva os itens para a venda e abre o pagamento. */
+  const enter = (e: React.KeyboardEvent) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    if (product.trim() || qty.trim()) return void submitProduct();
+    if (e.repeat || working.current || Date.now() - launchedAt.current < 700) return;
+    charge(true);
+  };
+  const sendKitchen = () => current && void act(window.starchef.commands.kitchen(current.command.id), (d) => (d.printed ? (d.offline ? "Impressa na cozinha por este terminal; o StarChef recebe quando a conexão voltar." : "Enviada à cozinha e impressa nas impressoras do setor.") : !d.offline ? "Enviada à cozinha." : "Guardada: a cozinha só recebe quando a conexão voltar. Avise a cozinha."));
+  const back = () => { seq.current++; setCurrent(null); setVoiding(null); setNoting(null); setError(null); void (tab === "tables" ? loadTables() : loadList()); };
   const shown = list.filter((c) => show === "all" || c.occupied === (show === "busy"));
   const title = current ? `Comanda ${current.command.number}${current.command.table ? ` — mesa ${current.command.table}` : ""}` : tab === "tables" ? "Mesas" : "Comandas";
   const shownTables = tables.filter((m) => show === "all" || (m.commands.length > 0) === (show === "busy"));
@@ -172,7 +225,7 @@ export function CommandsDialog({ open, needPassword = true, start, taken, onChar
 
   return (
     <>
-      <Dialog open={open} title={title} scan={voiding ? undefined : "allow"} onClose={weighing ? () => setWeighing(null) : choosing ? () => setChoosing(null) : current ? back : onClose} width={1100} page={{ hint: current ? "Lançar, mandar à cozinha e cobrar." : tab === "tables" ? "As mesas da loja e as comandas em cada uma." : "Todas as comandas da loja. Clique para abrir." }}>
+      <Dialog open={open} title={title} scan={voiding ? undefined : "allow"} onClose={weighing ? () => setWeighing(null) : choosing ? () => setChoosing(null) : noting ? () => setNoting(null) : current ? back : onClose} width={1100} page={{ full: !!current, hint: current ? "Escolha os produtos nos cartões (setas e Espaço) ou leia o código; envie à cozinha e cobre." : tab === "tables" ? "As mesas da loja e as comandas em cada uma." : "Todas as comandas da loja. Clique para abrir." }}>
         {!current && (
           <>
             <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -196,51 +249,90 @@ export function CommandsDialog({ open, needPassword = true, start, taken, onChar
                 </TableCard>
               ))}
             </div>
+            {note && !error && <p className="mt-2 text-[12.5px] font-semibold text-success-text">{note}</p>}
+            {error && <p role="alert" className="mt-2 text-[12.5px] font-semibold text-danger-text">{error}</p>}
           </>
         )}
-        {current && (
-          <>
-            <div className="mb-2 grid grid-cols-[1fr_90px_auto] gap-2">
-              <Input autoFocus data-search aria-label="Produto da comanda" placeholder="Código ou nome do produto" value={product} autoComplete="off" onChange={(e) => setProduct(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void submitProduct(); } }} />
-              <Input ref={qtyInput} aria-label="Quantidade da comanda" placeholder="Qtd / kg" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void submitProduct(); } }} />
-              <Button loading={busy} onClick={() => void submitProduct()}>Lançar</Button>
-            </div>
-            <div className="overflow-auto rounded-lg border border-line"><Table cols={[["Cobrar"], ["Qtd", "text-right"], ["Item"], ["Situação"], ["Total", "text-right"], ["Ações", "text-right"]]}>
-              {current.items.length === 0 && <tr><td colSpan={6}><Empty icon="pi pi-book" title="Comanda vazia" /></td></tr>}
-              {current.items.map((i) => (
-                <tr key={i.id} data-command-item>
-                  <td><input type="checkbox" aria-label={`Cobrar ${i.description}`} disabled={!i.chargeable || taken.has(i.id)} checked={picked.has(i.id) && !taken.has(i.id)}
-                    onChange={(e) => { const n = new Set(picked); if (e.target.checked) n.add(i.id); else n.delete(i.id); setPicked(n); }} /></td>
-                  <td className="num text-right whitespace-nowrap">{formatQty(i.qtyMilli, i.unit)}</td>
-                  <td className="font-semibold text-strong">{i.description}{i.note && <small className="ml-2 font-normal text-muted">{i.note}</small>}</td>
-                  <td><span className="inline-flex gap-1">{taken.has(i.id) && <Tag tone="brand">Na venda</Tag>}<Tag tone={i.sent ? "success" : "warning"}>{i.waiting ? "Sem rede" : i.sent ? "Cozinha" : "Não enviado"}</Tag></span></td>
-                  <td className="num text-right font-semibold whitespace-nowrap">{brl(i.totalCents)}</td>
-                  <td className="text-right"><Button size="sm" variant="ghost" disabled={i.waiting} onClick={() => { setVoiding(i); setAuth({ reason: "", cashPassword: "" }); }}>Cancelar</Button></td>
-                </tr>
-              ))}
-            </Table></div>
-            {voiding && (
-              <div className={cx("mt-2 grid gap-2", needPassword ? "grid-cols-[2fr_1fr_auto]" : "grid-cols-[1fr_auto]")}>
-                <Input autoFocus aria-label="Motivo" placeholder={`Motivo (obrigatório): ${voiding.description}`} value={auth.reason} onChange={(e) => setAuth({ ...auth, reason: e.target.value })} />
-                {needPassword && <Input aria-label="Senha do restaurante" type="password" placeholder="Senha do restaurante" autoComplete="off" value={auth.cashPassword} onChange={(e) => setAuth({ ...auth, cashPassword: e.target.value })} />}
-                <Button variant="danger" onClick={() => { const i = voiding; setVoiding(null); void act(window.starchef.commands.voidItem(current.command.id, i.id, auth), "Item cancelado."); setAuth({ reason: "", cashPassword: "" }); }}>Cancelar item</Button>
+        {current && (() => {
+          const live = current.items;
+          const unsent = live.filter((i) => !i.sent).length;
+          const toCharge = current.items.filter((i) => picked.has(i.id) && !taken.has(i.id));
+          return (
+            <div className="flex min-h-0 flex-1">
+              <div className="flex min-w-0 flex-1 flex-col gap-2 p-3">
+                <div className="grid shrink-0 grid-cols-[1fr_90px_auto] gap-2">
+                  <Input ref={productInput} autoFocus data-search aria-label="Produto da comanda" placeholder="Código, nome ou leitor — filtra os cartões" value={product} autoComplete="off" onChange={(e) => setProduct(e.target.value)} onKeyDown={enter} />
+                  <Input ref={qtyInput} aria-label="Quantidade da comanda" placeholder="Qtd / kg" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} onKeyDown={enter} />
+                  <Button loading={busy} onClick={() => void submitProduct()}>Lançar</Button>
+                </div>
+                <ProductGrid ref={grid} text={product.trim()} step={NO_STEP} stamp={stamp} onPick={(p) => void pickCard(p)} />
               </div>
-            )}
-            <div className="mt-3 flex items-center gap-2">
-              <select aria-label="Mesa" disabled={current.command.offline} className="input max-w-[170px]" value={current.command.tableId ?? ""} onFocus={() => { if (tables.length === 0) void call(window.starchef.commands.tables()).then((d) => { if (d) setTables(byNumber(d)); }); }}
-                onChange={(e) => void act(window.starchef.commands.linkTable(current.command.id, e.target.value || null), "Mesa alterada.")}>
-                <option value="">Sem mesa</option>
-                {current.command.tableId && !tables.some((m) => m.id === current.command.tableId) && <option value={current.command.tableId}>Mesa {current.command.table}</option>}
-                {tables.map((m) => <option key={m.id} value={m.id}>Mesa {m.number}</option>)}
-              </select>
-              <Button variant="secondary" data-action="send-to-kitchen" disabled={!current.items.some((i) => !i.sent)} onClick={() => void act(window.starchef.commands.kitchen(current.command.id), (d) => (!d.offline ? "Enviada à cozinha." : d.printed ? "Impressa na cozinha por este terminal." : "Guardada: a cozinha só recebe quando a conexão voltar. Avise a cozinha."))}>Enviar à cozinha <Kbd>{keyOf("send-to-kitchen")}</Kbd></Button>
-              <Button variant="success" className="ml-auto" disabled={!current.command.offline && current.items.some((i) => i.waiting)} onClick={charge}>Cobrar {brl(current.items.filter((i) => picked.has(i.id) && !taken.has(i.id)).reduce((a, i) => a + i.totalCents, 0))}</Button>
+              <aside aria-label="Itens da comanda" className="flex w-[340px] shrink-0 flex-col border-l border-line bg-sunken/40 xl:w-[400px]">
+                <div className="flex shrink-0 items-center gap-2 border-b border-line-subtle px-3 py-2.5">
+                  <span className="min-w-0 flex-1"><span className="eyebrow block">Comanda</span><strong className="num text-[22px] leading-none font-black text-strong">{current.command.number}</strong></span>
+                  <select aria-label="Mesa" disabled={current.command.offline} className="input max-w-[150px]" value={current.command.tableId ?? ""} onFocus={() => { if (tables.length === 0) void call(window.starchef.commands.tables()).then((d) => { if (d) setTables(byNumber(d)); }); }}
+                    onChange={(e) => void act(window.starchef.commands.linkTable(current.command.id, e.target.value || null), "Mesa alterada.")}>
+                    <option value="">Sem mesa</option>
+                    {current.command.tableId && !tables.some((m) => m.id === current.command.tableId) && <option value={current.command.tableId}>Mesa {current.command.table}</option>}
+                    {tables.map((m) => <option key={m.id} value={m.id}>Mesa {m.number}</option>)}
+                  </select>
+                </div>
+                {current.items.length === 0 ? <div className="m-auto"><Empty icon="pi pi-book" title="Comanda vazia">Escolha os produtos ao lado: clique, ou use as setas e o Espaço.</Empty></div> : (
+                  <ul className="min-h-0 flex-1 overflow-y-auto p-2">
+                    {current.items.map((i) => (
+                      <li key={i.id} data-command-item className="mb-1 flex items-start gap-2 rounded-lg border border-line-subtle bg-card px-2.5 py-2 text-[13px]">
+                        <input type="checkbox" className="mt-0.5" aria-label={`Cobrar ${i.description}`} title="Cobrar este item" disabled={!i.chargeable || taken.has(i.id)} checked={picked.has(i.id) && !taken.has(i.id)}
+                          onChange={(e) => { const n = new Set(picked); if (e.target.checked) n.add(i.id); else n.delete(i.id); setPicked(n); }} />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-start gap-2"><span className="min-w-0 flex-1 font-semibold text-strong">{i.description}</span><span className="num shrink-0 font-bold text-strong">{brl(i.totalCents)}</span></span>
+                          {noting?.item.id === i.id ? (
+                            <Input autoFocus className="mt-1 h-8" aria-label={`Observação de ${i.description}`} placeholder="Ex.: sem cebola — Enter salva" value={noting.text} maxLength={500}
+                              onChange={(e) => setNoting({ item: i, text: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); void saveNote(); } }} />
+                          ) : i.note && <small className="block text-muted"><i className="pi pi-comment mr-1 text-[11px]" />{i.note}</small>}
+                          <span className="mt-1 flex flex-wrap items-center gap-1">
+                            <span className="num mr-1 text-[12px] text-muted">{formatQty(i.qtyMilli, i.unit)}{i.unit === "KG" ? " kg" : " un"}</span>
+                            {taken.has(i.id) && <Tag tone="brand">Na venda</Tag>}
+                            <Tag tone={i.sent ? "success" : "warning"}>{i.waiting ? "Sem rede" : i.sent ? "Cozinha" : "Não enviado"}</Tag>
+                            {!i.sent && <button type="button" aria-label={`Observação de ${i.description}`} title="Observação (só antes de ir para a cozinha)" onClick={() => setNoting(noting?.item.id === i.id ? null : { item: i, text: i.note })}
+                              className="ml-auto inline-grid size-7 place-items-center rounded-md text-muted hover:bg-hover hover:text-strong"><i className="pi pi-pencil" /></button>}
+                            <button type="button" aria-label={`Cancelar ${i.description}`} title="Cancelar item" disabled={i.waiting} onClick={() => { setVoiding(i); setAuth({ reason: "", cashPassword: "" }); }}
+                              className={cx(i.sent && "ml-auto", "inline-grid size-7 place-items-center rounded-md text-muted hover:bg-danger-subtle hover:text-danger-text disabled:opacity-40")}><i className="pi pi-trash" /></button>
+                          </span>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div className="flex shrink-0 flex-col gap-2 border-t border-line-subtle p-3">
+                  {voiding && (
+                    <div className="flex flex-col gap-2 rounded-lg border border-danger-border bg-danger-subtle/40 p-2">
+                      <Input autoFocus aria-label="Motivo" placeholder={`Motivo (obrigatório): ${voiding.description}`} value={auth.reason} onChange={(e) => setAuth({ ...auth, reason: e.target.value })} />
+                      {needPassword && <Input aria-label="Senha do restaurante" type="password" placeholder="Senha do restaurante" autoComplete="off" value={auth.cashPassword} onChange={(e) => setAuth({ ...auth, cashPassword: e.target.value })} />}
+                      <span className="flex justify-end gap-2">
+                        <Button size="sm" variant="ghost" onClick={() => setVoiding(null)}>Voltar</Button>
+                        <Button size="sm" variant="danger" onClick={() => { const i = voiding; setVoiding(null); void act(window.starchef.commands.voidItem(current.command.id, i.id, auth), "Item cancelado."); setAuth({ reason: "", cashPassword: "" }); }}>Cancelar item</Button>
+                      </span>
+                    </div>
+                  )}
+                  {current.command.offline && <p className="text-[12px] font-semibold text-warning-text">Sem conexão: itens do último contato. Dá para lançar, mandar à cozinha e cobrar (o StarChef confere quando a conexão voltar). Trocar de mesa e cancelar item esperam o StarChef.</p>}
+                  {note && !error && <p className="text-[12.5px] font-semibold text-success-text">{note}</p>}
+                  {error && <p role="alert" className="text-[12.5px] font-semibold text-danger-text">{error}</p>}
+                  <div className="flex items-baseline justify-between rounded-lg bg-card px-3 py-2">
+                    <span className="text-[12.5px] text-muted">{live.length} {live.length === 1 ? "item" : "itens"} · a cobrar</span>
+                    <strong className="num text-[22px] font-extrabold text-strong">{brl(toCharge.reduce((a, i) => a + i.totalCents, 0))}</strong>
+                  </div>
+                  <Button variant="secondary" icon="pi pi-send" data-action="send-to-kitchen" title="Confirma os itens lançados e imprime nas impressoras de cada setor (também sem internet)" disabled={unsent === 0} onClick={sendKitchen}>
+                    Enviar à cozinha{unsent > 0 && ` (${unsent})`} <Kbd className="text-inherit">{keyOf("send-to-kitchen")}</Kbd>
+                  </Button>
+                  <span className="grid grid-cols-[auto_1fr] gap-2">
+                    <Button variant="ghost" title="Leva os itens marcados para a venda, sem abrir o pagamento" disabled={!current.command.offline && current.items.some((i) => i.waiting)} onClick={() => charge(false)}>Só incluir</Button>
+                    <Button variant="success" icon="pi pi-wallet" data-action="command-pay" disabled={!current.command.offline && current.items.some((i) => i.waiting)} onClick={() => charge(true)}>Ir para pagamento</Button>
+                  </span>
+                </div>
+              </aside>
             </div>
-          </>
-        )}
-        {current?.command.offline && <p className="mt-2 text-[12.5px] font-semibold text-warning-text">Sem conexão: os itens são os do último contato. Dá para lançar, mandar à cozinha e cobrar (o StarChef confere quando a conexão voltar; se outro caixa já cobrou, a venda aparece recusada no F9). Trocar de mesa e cancelar item esperam o StarChef.</p>}
-        {note && !error && <p className="mt-2 text-[12.5px] font-semibold text-success-text">{note}</p>}
-        {error && <p role="alert" className="mt-2 text-[12.5px] font-semibold text-danger-text">{error}</p>}
+          );
+        })()}
       </Dialog>
       <OptionsDialog product={choosing} initial={null} onClose={() => setChoosing(null)} onConfirm={(o) => { const p = choosing!; setChoosing(null); void launch(p, o); }} />
       <WeighDialog product={weighed} base={weighing?.product ?? null} onClose={() => setWeighing(null)} onWeight={(p, grams) => void launch(p, weighing?.options ?? null, grams)}

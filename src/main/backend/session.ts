@@ -14,7 +14,7 @@ import { syncCancelled } from "../fiscal/cancelled.ts";
 import { ApiClient, ApiError, type Fetch, OfflineError, SessionExpired, type Tokens } from "./api.ts";
 import { catalogState, syncCatalog } from "./catalog.ts";
 import { CatalogLive, pdvSocketUrl, type SocketFactory } from "./realtime.ts";
-import { fetchReference, saveReference } from "./reference.ts";
+import { fetchReference, loadReference, saveReference } from "./reference.ts";
 import { cashProof, Grants, type Purpose, verifyDjangoHash } from "../security/approval.ts";
 
 export type Identity = { userId: string; username: string; name: string; accountId: string; accountName: string; restaurantId: string; restaurantName: string; role?: string; superuser?: boolean; /** Códigos do StarChef. Ausente (login antigo): quem decide é o servidor. */ permissions?: string[] };
@@ -109,7 +109,7 @@ export class SessionService {
   info(): SessionInfo | null {
     if (!this.identity || !this.store) return null;
     const { userId, username, name, accountName, restaurantId, restaurantName } = this.identity;
-    return { userId, name: name || username, accountName, restaurantId, restaurantName, canDiscount: this.canDiscount, canEditProducts: this.can("menu.manage"), isAdmin: this.isAdmin, cashPassword: !!this.vault.cashAuth?.[restaurantId], terminal: this.d.installationId.replace(/-/g, "").slice(-6).toUpperCase(), cancelFree: this.cancelFree, mode: this.mode, catalog: catalogState(this.store) };
+    return { userId, name: name || username, accountName, restaurantId, restaurantName, canDiscount: this.canDiscount, canEditProducts: this.can("menu.manage"), isAdmin: this.isAdmin, cashPassword: !!this.vault.cashAuth?.[restaurantId], terminal: this.d.installationId.replace(/-/g, "").slice(-6).toUpperCase(), cancelFree: this.cancelFree, mode: this.mode, catalog: catalogState(this.store), layout: loadReference(this.store).layout ?? "restaurant" };
   }
 
   /** Ao abrir o app: retoma a sessão guardada, dentro da validade offline. */

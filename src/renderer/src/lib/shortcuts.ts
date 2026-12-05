@@ -57,7 +57,8 @@ export function useShortcuts(context: () => Omit<Context, "hasModal">, handlers:
     const onUp = (e: KeyboardEvent) => {
       const key = alone;
       alone = null;
-      if (!key || e.key !== key || document.querySelector(MODAL) || ref.current.context().screen !== "products") return;
+      const c = ref.current.context();
+      if (!key || e.key !== key || document.querySelector(MODAL) || (c.screen !== "products" && !c.grid)) return;
       run(key === "Control" ? "category-next" : "category-previous");
     };
     window.addEventListener("keydown", onKey);

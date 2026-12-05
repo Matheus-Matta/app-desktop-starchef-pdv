@@ -1,6 +1,7 @@
 /**
  * Como trocar a versão em cada jeito de instalar. Sem Electron: testável.
- *   win-setup  instalador NSIS em silêncio, depois que o app fecha, na MESMA pasta (/D) e no mesmo modo; reabre o app
+ *   win-setup  instalador NSIS em silêncio, depois que o app fecha, na MESMA pasta (/D) e no mesmo modo; ele reabre o app
+ *              (--force-run) e o roteiro confere que abriu, tentando de novo se não
  *   win-zip    zip portátil no Windows: extrai na pasta de atualizações do app e, depois que ele fecha, copia por cima da
  *              MESMA pasta (robocopy /MIR: substitui tudo e apaga o que saiu da versão). Atalhos e o caminho não mudam.
  *   linux-zip  o mesmo no Linux
@@ -58,16 +59,28 @@ export function plan(kind: UpdateKind, o: { pid: number; execPath: string; file:
     const tail = [
       "$tem = [string](Get-Item -LiteralPath $exe).VersionInfo.ProductVersion",
       "if ($tem -eq $versao -or $tem -eq \"$versao.0\") { Log \"ok: $versao instalada\" } else { Log \"ERRO: depois da troca o app ainda está na versão $tem\" }",
-      "Start-Process -FilePath $exe -WorkingDirectory $app",
+      // Reabrir é obrigatório: o caixa não pode ficar sem app. Abre, confere se subiu e tenta de novo (a última pelo
+      // Explorer, como o usuário daria dois cliques). Duas aberturas não fazem mal: a segunda só traz a primeira à frente.
+      "function Aberto($s) { for ($j = 0; $j -lt $s; $j++) { if (& $deApp) { return $true }; Start-Sleep -Seconds 1 }; return $false }",
+      "if (-not (Aberto 8)) {",
+      "  Start-Process -FilePath $exe -WorkingDirectory $app",
+      "  if (-not (Aberto 15)) { Log 'o app não abriu; tentando pelo Explorer'; Start-Process -FilePath 'explorer.exe' -ArgumentList ('\"' + $exe + '\"') }",
+      "  if (Aberto 15) { Log 'app reaberto' } else { Log 'ERRO: o app não reabriu sozinho; abra pelo atalho' }",
+      "} else { Log 'app reaberto' }",
     ];
     const body = kind === "win-setup"
       ? [
         // Na MESMA pasta do app aberto (/D, sempre o último e sem aspas) e no mesmo modo: sem isso o instalador em
         // silêncio podia ir para a pasta padrão, e o atalho continuava abrindo a versão antiga.
+        // --force-run: o próprio instalador abre o app ao terminar, como o usuário logado (mesmo quando roda elevado).
         `$setup = ${ps(o.file)}`,
-        `$argumentos = @('/S', '--updated', '${o.admin ? "/allusers" : "/currentuser"}', "/D=$app")`,
-        `$p = Start-Process -FilePath $setup -ArgumentList $argumentos -Wait -PassThru${o.admin ? " -Verb RunAs" : ""}`,
-        "if ($p) { Log \"instalador terminou com código $($p.ExitCode)\" } else { Log 'ERRO: o instalador não abriu (permissão de administrador negada?)' }",
+        `$argumentos = @('/S', '--updated', '--force-run', '${o.admin ? "/allusers" : "/currentuser"}', "/D=$app")`,
+        // Sem -Wait: no Windows PowerShell ele espera também os processos que o instalador abre (o próprio app, com
+        // --force-run) e o roteiro parava ali, sem nunca reabrir. Espera só o instalador, com limite.
+        `$p = Start-Process -FilePath $setup -ArgumentList $argumentos -PassThru${o.admin ? " -Verb RunAs" : ""}`,
+        "if ($p) {",
+        "  if ($p.WaitForExit(600000)) { Log \"instalador terminou com código $($p.ExitCode)\" } else { Log 'ERRO: o instalador não terminou em 10 minutos' }",
+        "} else { Log 'ERRO: o instalador não abriu (permissão de administrador negada?)' }",
         ...tail,
         "",
       ]
