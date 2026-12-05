@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { OrderDetail, Product, SaleSummary, SessionInfo } from "../../../shared/ipc.ts";
+import type { OrderDetail, Product, SaleSummary, SessionInfo, TerminalSync } from "../../../shared/ipc.ts";
 import { brl, formatQty, parseMoney, parseQty } from "../../../shared/money.ts";
 import * as S from "../../../shared/sale.ts";
 import { couponUndo, discountUndo, documentUndo, feeUndo, paymentUndo } from "../../../shared/undo.ts";
@@ -161,24 +161,34 @@ const MORE = [
   ["sync", "Envio ao StarChef", "pi pi-cloud-upload", "O que falta enviar e recusas", keyOf("notifications")], ["report", "Relatório", "pi pi-chart-bar", "Vendas deste terminal", ""], ["update", "Atualização", "pi pi-sync", "Versão do app e buscar atualização", ""], ["help", "Ajuda", "pi pi-question-circle", "Todos os atalhos", keyOf("help")],
 ] as const;
 
+/** O aviso do "Sincronizar terminal": o que veio, o que ficou com a cópia guardada e o que ainda falta enviar. */
+export function syncMessage(r: TerminalSync): { tone: "success" | "warning"; text: string } {
+  const at = new Date(r.at).toLocaleTimeString("pt-BR", { timeStyle: "short" });
+  const left = r.pending > 0 ? ` ${r.pending} envio(s) ainda na fila.` : "";
+  if (!r.online) return { tone: "warning", text: `Sem conexão com o StarChef: o terminal segue com o que está guardado (${r.products} produtos).${left}` };
+  if (r.failed.length) return { tone: "warning", text: `Sincronizado às ${at}, menos: ${r.failed.map((f) => `${f.label} (${f.why})`).join("; ")}.${left}` };
+  return { tone: "success", text: `Terminal sincronizado às ${at}: ${r.products} produtos, impressoras, balanças, comandas, mesas, pedidos e clientes.${left}` };
+}
+
 /**
- * Produtos e preços chegam sozinhos (aviso do StarChef em segundos e uma busca a cada 5 min). O botão busca agora, para
- * não depender só do aviso: rede que derruba o canal, PDV que acabou de voltar.
+ * Tudo chega sozinho (avisos do StarChef em segundos e buscas periódicas). O botão sincroniza agora, de uma vez: rede que
+ * derrubou o canal, PDV que acabou de voltar, cadastro mudado no StarChef.
  */
-function CatalogTile({ onDone }: { onDone: () => void }) {
+function SyncTile({ onDone }: { onDone: () => void }) {
   const [state, setState] = useState<{ busy: boolean; message: string | null; ok: boolean }>({ busy: false, message: null, ok: true });
   const run = async () => {
     if (state.busy) return;
     setState({ busy: true, message: null, ok: true });
-    const r = await window.starchef.catalog.sync().catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
-    setState({ busy: false, ok: r.ok, message: r.ok ? `Atualizado às ${new Date().toLocaleTimeString("pt-BR", { timeStyle: "short" })}: ${r.data.products} produto(s) no PDV.` : r.error });
-    if (r.ok) onDone();
+    const r = await window.starchef.catalog.syncAll().catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
+    const m = r.ok ? syncMessage(r.data) : { tone: "warning" as const, text: r.error };
+    setState({ busy: false, ok: m.tone === "success", message: m.text });
+    onDone();
   };
   return (
-    <button type="button" data-action="sync-catalog" disabled={state.busy} onClick={() => void run()} className="flex items-center gap-3 rounded-[10px] border border-line bg-card p-2.5 text-left transition hover:border-brand hover:shadow-sm disabled:opacity-70">
-      <span className="grid size-12 shrink-0 place-items-center rounded-[10px] border border-brand-border bg-brand-subtle text-[20px] text-brand-text"><i className={state.busy ? "pi pi-spin pi-spinner" : "pi pi-refresh"} /></span>
-      <span className="min-w-0 flex-1"><strong className="block text-[13.5px] text-strong">Atualizar produtos</strong>
-        <small role="status" className={cx("text-[11.5px]", state.message ? (state.ok ? "text-success-text" : "text-danger-text") : "text-muted")}>{state.busy ? "Buscando no StarChef…" : state.message ?? "Buscar agora preços e produtos do StarChef"}</small></span>
+    <button type="button" data-action="sync-terminal" disabled={state.busy} onClick={() => void run()} className="flex items-center gap-3 rounded-[10px] border border-line bg-card p-2.5 text-left transition hover:border-brand hover:shadow-sm disabled:opacity-70">
+      <span className="grid size-12 shrink-0 place-items-center rounded-[10px] border border-brand-border bg-brand-subtle text-[20px] text-brand-text"><i className={cx("pi pi-sync", state.busy && "pi-spin")} /></span>
+      <span className="min-w-0 flex-1"><strong className="block text-[13.5px] text-strong">Sincronizar terminal</strong>
+        <small role="status" className={cx("text-[11.5px]", state.message ? (state.ok ? "text-success-text" : "text-warning-text") : "text-muted")}>{state.busy ? "Sincronizando com o StarChef…" : state.message ?? "Produtos, impressoras, balanças, comandas, mesas, pedidos e clientes"}</small></span>
     </button>
   );
 }
@@ -187,7 +197,7 @@ function MoreDialog({ open, onClose, onPick, onCatalog }: { open: boolean; onClo
   return (
     <Dialog open={open} title="Mais" onClose={onClose} width={1100} page={{ hint: "Configurações e telas usadas com menos frequência." }}>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-2">
-        <CatalogTile onDone={onCatalog} />
+        <SyncTile onDone={onCatalog} />
         {MORE.map(([id, label, icon, hint, key]) => (
           <button key={id} type="button" onClick={() => onPick(id)} className="flex items-center gap-3 rounded-[10px] border border-line bg-card p-2.5 text-left transition hover:border-brand hover:shadow-sm">
             <span className="grid size-12 shrink-0 place-items-center rounded-[10px] border border-brand-border bg-brand-subtle text-[20px] text-brand-text"><i className={icon} /></span>
@@ -355,13 +365,18 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
     pdv.apply((s) => S.markKitchen(s));
     pdv.park(`Enviado para os setores: ${r.data.queued} cupom(ns). Pedido em rascunho no F2 (Pedidos).`);
   };
+  /** Sincronizar terminal (botão ao lado da leitura e Ctrl + R): envia a fila e baixa tudo o que o PDV usa. */
+  const [syncing, setSyncing] = useState(false);
   const refresh = async () => {
     press("refresh");
-    pdv.say("info", "Atualizando…");
-    const r = await window.starchef.catalog.sync().catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
-    void window.starchef.sync.now().catch(() => undefined);
+    if (syncing) return;
+    setSyncing(true);
+    pdv.say("info", "Sincronizando o terminal com o StarChef…");
+    const r = await window.starchef.catalog.syncAll().catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
+    setSyncing(false);
     void pdv.refresh();
-    pdv.say(r.ok ? "success" : "warning", r.ok ? "Atualizado." : r.error);
+    const m = r.ok ? syncMessage(r.data) : { tone: "warning" as const, text: r.error };
+    pdv.say(m.tone, m.text);
   };
 
   useShortcuts(() => {
@@ -591,7 +606,8 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
                 </ul>
               )}
             </div>
-            <Button variant="secondary" size="lg" icon="pi pi-search" onClick={() => setDlg("search")}>Buscar <Kbd>{keyOf("find-product")}</Kbd></Button>
+            <Button variant="secondary" size="lg" icon={cx("pi pi-sync", syncing && "pi-spin")} data-action="sync-terminal" disabled={syncing} onClick={() => void refresh()}
+              title="Envia o que está na fila e baixa de novo produtos, impressoras, balanças, comandas, mesas, pedidos e clientes">Sincronizar <Kbd>{keyOf("refresh")}</Kbd></Button>
           </div>
 
           {restaurant ? <ProductGrid ref={grid} text={term} step={category} stamp={session.catalog.at} onPick={pick} /> : (
@@ -670,7 +686,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
         <ReportDialog open={dlg === "report"} onClose={close} />
         <SyncDialog open={dlg === "sync"} operatorId={session.userId} onClose={close} />
         <FiscalDialog open={dlg === "fiscal"} onClose={close} onSaved={(m) => pdv.say("success", m)} />
-        <HardwareDialog open={dlg === "hardware"} link={link} onClose={close}
+        <HardwareDialog open={dlg === "hardware"} link={link} canManage={session.canManageDevices === true} onClose={close}
           onSaved={(s) => { pdv.setBarcode(s.barcode); pdv.say("success", "Equipamentos salvos."); }} />
         {dlg === "cash" && <CashPage cash={pdv.cash} operator={session.name} isAdmin={session.isAdmin} needPassword={session.cashPassword} saleInProgress={t.count > 0} onClose={close} onReport={() => go("report")}
           onDone={(message, ok) => { pdv.say(ok === false ? "warning" : "success", message); void pdv.refresh(); }} />}

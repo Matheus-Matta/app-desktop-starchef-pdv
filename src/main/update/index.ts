@@ -76,9 +76,9 @@ export function startUpdate(handle: Register, session: SessionService, window: (
       if (admin && ready.kind !== "win-setup" && ready.kind !== "linux-deb") throw new DomainError(`Sem permissão para atualizar a pasta ${dirname(process.execPath)}. Use o instalador ou mova o app para uma pasta sua.`);
       const p = plan(ready.kind, { pid: process.pid, execPath: process.execPath, file: ready.file, newDir, scriptDir: dir, version: ready.version, admin });
       mkdirSync(dir, { recursive: true });
-      if (p.script) {
-        writeFileSync(p.script.file, p.script.text, { mode: 0o700 });
-        if (readFileSync(p.script.file, "utf8") !== p.script.text) throw new DomainError("Não deu para preparar a troca de versão.");
+      for (const f of [...(p.extra ?? []), ...(p.script ? [p.script] : [])]) {
+        writeFileSync(f.file, f.text, { mode: 0o700 });
+        if (readFileSync(f.file, "utf8") !== f.text) throw new DomainError("Não deu para preparar a troca de versão.");
       }
       guard.begin(app.getVersion(), ready.version, await service.current());
       // Fora da pasta do app: a pasta atual de um processo não pode ser trocada no Windows.

@@ -8,10 +8,11 @@ import { PRINTER_DEFAULTS, type PrinterSettings } from "../../../shared/printer.
 import { fromStarChefPrinter, fromStarChefScale, sourceMissing } from "../../../shared/devices.ts";
 import { SCALE_BAUD_RATES, SCALE_PROTOCOLS, type ScaleLink, type ScaleSettings, type WeighEvent } from "../../../shared/scale.ts";
 import { Button, cx, Dialog, Input, Tag } from "../ui";
+import { StarChefPrinters } from "./StarChefPrinters.tsx";
 
 const NEW_SCALE: ScaleSettings = { port: "", baudRate: 9600, protocol: "generic", mode: "passive", autoConfirm: false, toleranceGrams: 2, settleMs: 2000 };
 const NEW_LABEL: LabelFormat = { prefix: "2", productDigits: 6, valueDigits: 5, kind: "price", checkDigit: true };
-const TABS = [["scale", "Balança"], ["printer", "Impressora e gaveta"], ["reader", "Leitor e etiquetas"], ["display", "Visor do cliente"]] as const;
+const TABS = [["scale", "Balança"], ["printer", "Impressora e gaveta"], ["cloud", "Impressoras do StarChef"], ["reader", "Leitor e etiquetas"], ["display", "Visor do cliente"]] as const;
 type Tab = (typeof TABS)[number][0];
 type Port = { path: string; label: string };
 
@@ -53,8 +54,8 @@ function Origin({ items, value, pick, what }: { items: { id: string; name: strin
   );
 }
 
-export function HardwareDialog({ open, link, onSaved, onClose }: {
-  open: boolean; link: ScaleLink; onSaved: (s: HardwareSettings) => void; onClose: () => void;
+export function HardwareDialog({ open, link, canManage = false, onSaved, onClose }: {
+  open: boolean; link: ScaleLink; /** Gerente ou administrador: edita as impressoras do StarChef. */ canManage?: boolean; onSaved: (s: HardwareSettings) => void; onClose: () => void;
 }) {
   const [tab, setTab] = useState<Tab>("scale");
   const [scale, setScale] = useState<ScaleSettings | null>(null);
@@ -176,7 +177,7 @@ export function HardwareDialog({ open, link, onSaved, onClose }: {
 
   return (
     <Dialog open={open} scan={tab === "reader" ? "allow" : undefined} title="Equipamentos" onClose={onClose} width={680} page={{ hint: "Balança, impressora, gaveta, leitor e visor deste computador." }}
-      footer={<Button loading={busy} onClick={() => void run(async () => { if (await save()) onClose(); })}>Salvar</Button>}>
+      footer={tab === "cloud" ? undefined : <Button loading={busy} onClick={() => void run(async () => { if (await save()) onClose(); })}>Salvar</Button>}>
       <div role="tablist" className="mb-3 flex gap-1 border-b border-line">
         {TABS.map(([id, label]) => (
           <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => { setTab(id); setMessage(null); }}
@@ -184,6 +185,8 @@ export function HardwareDialog({ open, link, onSaved, onClose }: {
         ))}
       </div>
 
+      {tab === "cloud" && <StarChefPrinters canManage={canManage} queues={queues} ports={ports}
+        onQueues={() => void window.starchef.printer.queues().then((r) => { if (r.ok) setQueues(r.data); }, () => undefined)} />}
       {tab === "scale" && (
         <div className="grid grid-cols-2 gap-2 text-[13px]">
           <div className="col-span-2"><Tag tone={link.state === "connected" ? "success" : link.state === "disconnected" ? "neutral" : "warning"}>{link.message}</Tag></div>

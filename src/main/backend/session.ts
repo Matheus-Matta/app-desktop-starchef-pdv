@@ -89,6 +89,8 @@ export class SessionService {
   }
   /** Administrador da conta: vê o dinheiro da gaveta (o resto fecha às cegas). */
   get isAdmin(): boolean { return this.identity?.superuser === true || this.identity?.role === "admin"; }
+  /** Editar as impressoras do StarChef: gerente ou administrador (o StarChef ainda confere `devices.manage`). */
+  get canManageDevices(): boolean { return this.canDiscount || !!this.identity?.permissions?.some((p) => p === "*" || p === "devices.manage"); }
   /** Prova da senha do restaurante para o caixa remoto (null: a loja não tem senha neste terminal). */
   cashProof(remoteCashId: string, nonce: string): string | null {
     const hash = this.identity && this.vault.cashAuth?.[this.identity.restaurantId];
@@ -109,7 +111,7 @@ export class SessionService {
   info(): SessionInfo | null {
     if (!this.identity || !this.store) return null;
     const { userId, username, name, accountName, restaurantId, restaurantName } = this.identity;
-    return { userId, name: name || username, accountName, restaurantId, restaurantName, canDiscount: this.canDiscount, canEditProducts: this.can("menu.manage"), isAdmin: this.isAdmin, cashPassword: !!this.vault.cashAuth?.[restaurantId], terminal: this.d.installationId.replace(/-/g, "").slice(-6).toUpperCase(), cancelFree: this.cancelFree, mode: this.mode, catalog: catalogState(this.store), layout: loadReference(this.store).layout ?? "restaurant" };
+    return { userId, name: name || username, accountName, restaurantId, restaurantName, canDiscount: this.canDiscount, canEditProducts: this.can("menu.manage"), canManageDevices: this.canManageDevices, isAdmin: this.isAdmin, cashPassword: !!this.vault.cashAuth?.[restaurantId], terminal: this.d.installationId.replace(/-/g, "").slice(-6).toUpperCase(), cancelFree: this.cancelFree, mode: this.mode, catalog: catalogState(this.store), layout: loadReference(this.store).layout ?? "restaurant" };
   }
 
   /** Ao abrir o app: retoma a sessão guardada, dentro da validade offline. */

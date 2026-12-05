@@ -18,7 +18,7 @@ Funciona como no PDV do StarChef: cada release do GitHub (`app-desktop-starchef-
 ## Como cada instalação troca de versão
 | Instalação | Arquivo | Como troca |
 |---|---|---|
-| Windows, instalador | `Setup-x.y.z.exe` | Instala em silêncio na mesma pasta; o instalador reabre o app (`--force-run`) e o roteiro confere que abriu, tentando de novo (e pelo Explorer) se não abriu. Tudo fica em `updates/atualizacao.log`. |
+| Windows, instalador | `Setup-x.y.z.exe` | Instala em silêncio na mesma pasta, com a janela **Atualizando…** na frente mostrando a etapa. Enquanto o roteiro trabalha, `updates/instalando.trava` impede o PDV de abrir (avisa "Atualização em andamento" e fecha). No fim o roteiro tira a trava, abre o app e confere que abriu, tentando de novo (e pelo Explorer). Tudo fica em `updates/atualizacao.log`. |
 | Windows, zip portátil | `win-x64-portatil.zip` | Extrai ao lado (`<pasta>.new`); depois que o app fecha, um script troca as pastas e reabre. Se a troca falhar, a pasta antiga volta e abre. |
 | Linux, zip portátil | `linux-x64-portatil.zip` | Igual ao portátil do Windows. |
 | Linux, .deb | `linux-amd64.deb` | Pede a senha de administrador (`pkexec`), instala e reabre. Cancelada a senha, reabre a versão antiga. |

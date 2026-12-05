@@ -2,9 +2,19 @@
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 
-import { app } from "electron";
+import { app, dialog } from "electron";
 
+import { LOCK, updateRunning } from "./apply.ts";
 import { UpdateGuard } from "./guard.ts";
+
+function blockedByUpdate(): boolean {
+  if (!app.isPackaged || process.platform !== "win32" || !updateRunning(join(app.getPath("userData"), "updates", LOCK))) return false;
+  void app.whenReady().then(async () => {
+    await dialog.showMessageBox({ type: "info", title: "StarChef Desktop", message: "Atualização em andamento", detail: "O StarChef Desktop está sendo atualizado. Ele abre sozinho quando terminar; não é preciso abrir de novo.", buttons: ["OK"], noLink: true });
+    app.exit(0);
+  });
+  return true;
+}
 
 function rollingBack(): boolean {
   if (!app.isPackaged) return false;
@@ -20,7 +30,7 @@ function rollingBack(): boolean {
 
 let back = false;
 try {
-  back = rollingBack();
+  back = blockedByUpdate() || rollingBack();
 } catch (e) {
   console.error("[update]", e instanceof Error ? e.message : "erro"); // nunca impede de abrir
 }

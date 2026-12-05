@@ -10,7 +10,8 @@ export type AppConfig = { theme: Theme; apiUrl: string; /** Servidor da loja que
 export const DEFAULT_CONFIG: AppConfig = { theme: "light", apiUrl: "https://api.starchef.com.br/api/v1" };
 
 export type Product = { id: string; code: string; ean: string; description: string; unit: Unit; unitCents: number; category: string; requiresVariation: boolean;
-  variations: { id: string; name: string; deltaCents: number }[]; addons: { id: string; name: string; priceCents: number }[]; allowsNotes: boolean };
+  variations: { id: string; name: string; deltaCents: number }[]; addons: { id: string; name: string; priceCents: number }[]; allowsNotes: boolean;
+  /** Setor de produção (StarChef): a impressora do setor recebe o cupom deste produto. */ sector?: string };
 /** `counter` falso: não se vende no balcão. */
 /** O que o PDV edita do produto (centavos). `promoCents` null: sem preço promocional. */
 export type ProductEdit = { name: string; priceCents: number; promoCents: number | null; code: string; ean: string; counter: boolean; active: boolean };
@@ -49,9 +50,22 @@ export type SyncItem = {
   priority: boolean;
 };
 export type CatalogState = { products: number; at: string | null };
+/** Impressora do cadastro do StarChef, como o PDV mostra e edita (F8 › Equipamentos › Impressoras do StarChef). */
+export type CloudPrinter = {
+  id: string; name: string; connection: "windows" | "network" | "serial"; driver: "escpos" | "browser";
+  /** Fila do Windows (USB) ou porta serial. */ endpoint: string; host: string; port: number;
+  sectorId: string | null; sectorName: string; autoPrint: boolean; active: boolean;
+  drawerPin: 2 | 5; drawerOnMs: number; drawerOffMs: number; baudRate: number;
+};
+/** Sem id: impressora nova. */
+export type CloudPrinterInput = Omit<CloudPrinter, "id" | "sectorName"> & { id?: string };
+export type Sector = { id: string; name: string };
+/** "Sincronizar terminal": o que foi baixado de novo (`done`) e o que ficou com a cópia guardada (`failed`, com o motivo). */
+export type TerminalSync = { at: string; online: boolean; done: string[]; failed: { label: string; why: string }[]; products: number; pending: number };
 export type SessionInfo = {
   userId: string; name: string; accountName: string; restaurantId: string; restaurantName: string; canDiscount: boolean;
   /** "Gerenciar cardápio" (`menu.manage`): edita nome e preço do produto pelo PDV. */ canEditProducts: boolean;
+  /** Gerente, administrador ou "Gerenciar equipamentos" (`devices.manage`): edita as impressoras do StarChef pelo PDV. */ canManageDevices?: boolean;
   /** Administrador: vê o valor da gaveta. */ isAdmin: boolean;
   /** A loja tem senha do restaurante: quem não é gerente a digita para cancelar item ou venda. */ cashPassword: boolean; /** Código curto deste terminal. */ terminal: string;
   /** A loja ligou "Cancelar item e pedido sem senha" no StarChef: cancelar pede só o motivo, para qualquer usuário. */ cancelFree: boolean;
@@ -169,6 +183,8 @@ export interface StarchefBridge {
     search(text: string): Promise<Result<Product[]>>;
     list(q: { text: string; category: string | null; offset: number; limit: number }): Promise<Result<ProductPage>>;
     sync(): Promise<Result<CatalogState>>;
+    /** Sincroniza o terminal inteiro: envia a fila e baixa produtos, impressoras, balanças, comandas, mesas, pedidos e clientes. */
+    syncAll(): Promise<Result<TerminalSync>>;
     /** O cadastro de agora no StarChef, para editar. Precisa de rede e de "Gerenciar cardápio". */
     editLoad(id: string): Promise<Result<ProductEdit>>;
     /** Salva direto no StarChef. null: o produto saiu da lista daqui (desativado ou fora do balcão). */
@@ -305,6 +321,10 @@ export interface StarchefBridge {
   };
   printer: {
     queues(): Promise<Result<string[]>>;
+    /** Impressoras do StarChef da loja (precisa de internet). */
+    cloud(): Promise<Result<{ printers: CloudPrinter[]; sectors: Sector[] }>>;
+    /** Gerente ou administrador: cria ou altera no StarChef e atualiza este terminal. */
+    saveCloud(p: CloudPrinterInput): Promise<Result<CloudPrinter>>;
     test(p: PrinterSettings): Promise<Result<null>>;
     drawer(p: PrinterSettings): Promise<Result<null>>;
     reprint(saleId?: string): Promise<Result<null>>;

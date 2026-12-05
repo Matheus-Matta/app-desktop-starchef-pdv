@@ -117,6 +117,8 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 - [ ] 7.7d Na comanda o produto entra direto (só variação obrigatória pergunta). Observação: lápis na linha, só antes de ir para a cozinha; **sem internet** também, e o cupom impresso aqui já sai com ela. Enter com o campo vazio vai ao pagamento; Enter dobrado do leitor logo após lançar não vai.
 - [ ] 7.7e Venda: **Enviar para os setores** imprime por setor, a venda vira **Rascunho · Nos setores** no F2 e o caixa fica livre; clicar no rascunho volta para a venda. Tudo também **sem internet** (nada vai ao StarChef até concluir a venda).
 - [ ] 7.7f Impressoras e balanças: só as do restaurante vinculado ao login (conta com duas lojas: a outra não aparece).
+- [ ] 7.7g Botão **Sincronizar** (Ctrl + R) ao lado da leitura: com internet traz produto, impressora, balança, comanda, mesa e cliente mudados no StarChef e esvazia a fila; **sem internet** avisa e o terminal segue vendendo com o guardado. O aviso diz o que não veio e por quê.
+- [ ] 7.7h F8 › Equipamentos › **Impressoras do StarChef**: gerente/admin cadastra a impressora USB escolhendo na lista do Windows, testa neste PC e salva no StarChef; aparece com o setor na lista e o cupom do setor sai nela. Caixa comum só vê. Lista de produtos (F7) e cartões mostram o setor de cada produto.
 - [ ] 7.7c F2 › pedido: "Recibo não fiscal" e "Nota fiscal (NFC-e)" saem na impressora; "Editar" abre o pedido na tela de venda só para ver, imprimir e cancelar; Esc volta à venda que estava em andamento.
 - [ ] 7.8 Entrega com cliente novo e endereço.
 - [ ] 7.9 **Taxa de 10%:** entra ao cobrar a comanda, dá para tirar no pagamento, e o total confere no StarChef. A de entrega continua pelo acréscimo.
@@ -149,6 +151,7 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 - [ ] 10.2 Antivírus da loja não bloqueia (sem assinatura digital, pode acusar).
 - [ ] 10.3 Desinstalar e reinstalar: vendas e configurações continuam.
 - [ ] 10.4 Ligar a atualização (`05-atualizacao.md`) e ir de uma versão para outra: pede para terminar a venda; abre na nova com os dados.
+- [ ] 10.4b Durante a instalação aparece a janela **Atualizando o StarChef Desktop para a versão X** com a etapa; dar dois cliques no atalho nesse meio-tempo só avisa "Atualização em andamento" e não atrapalha. Ao terminar, a janela some e o PDV abre sozinho, uma vez só.
 - [ ] 10.5 **Volta de versão:** em máquina de teste, com uma 3ª versão que fecha ao abrir. Na 4ª abertura deve reinstalar a anterior, e não tentar a ruim de novo. Só volta se a anterior também veio por atualização automática e se a nova **não** mudou o banco.
 - [ ] 10.6 Cópia diária aparece em `backups` e abre como em `03-instalacao.md`.
 

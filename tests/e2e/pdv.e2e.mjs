@@ -50,6 +50,11 @@ async function fakeBackend() {
       }
       if (path.startsWith("/cash-register/")) { b.pushed.push(path); return send(200, { id: "rc1", status: b.cashStatus ?? "closed" }); }
       if (path === "/printers/" && b.printer) return page(b.printer);
+      if (path === "/tables/sectors/") return page({ id: "sec", name: "Cozinha", restaurant: STORE }, { id: "bar", name: "Bar", restaurant: STORE });
+      if (b.printer && path === `/printers/${b.printer.id}/`) {
+        if (req.method === "PATCH") { b.printerSaved = JSON.parse(raw); Object.assign(b.printer, b.printerSaved, { sector_name: b.printerSaved.sector === "bar" ? "Bar" : "Cozinha" }); }
+        return send(200, b.printer);
+      }
       page();
     });
   });
@@ -604,8 +609,18 @@ try {
     const cards = "document.querySelectorAll('[data-product-grid] [data-index]').length";
     const panel = "document.querySelector('[aria-label=\"Itens da venda\"]')";
     backend.layout = "restaurant";
-    await app.js("window.starchef.catalog.sync()");
+    const pizza = backend.products.find((x) => x.internal_code === "900");
+    pizza.name = "Pizza com variação grande de calabresa, queijo e borda recheada";
+    // O botão Sincronizar (no lugar do Buscar) traz o layout novo, junto com o resto do cadastro.
+    assert.equal(await app.js("!![...document.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith('Buscar'))"), false, "sem o botão Buscar");
+    await app.js("document.querySelector('[data-action=sync-terminal]').click()");
+    await app.until("/Terminal sincronizado|Sincronizado às/.test(document.querySelector('[role=status]').textContent)", "terminal sincronizado");
     await app.until(`${cards} === 4`, "grade com os 4 produtos");
+    // Nome em duas linhas: nada do cartão cortado (nome, código e preço inteiros dentro dele).
+    await app.until("[...document.querySelectorAll('[data-product-grid] [data-index]')].some((c) => c.textContent.includes('borda recheada'))", "nome longo na grade");
+    const clipped = await app.js(`[...document.querySelectorAll('[data-product-grid] [data-index]')].flatMap((c) => { const box = c.getBoundingClientRect(); return [...c.querySelectorAll('strong, small, span.num')].filter((e) => { const r = e.getBoundingClientRect(); return r.bottom > box.bottom - 1 || r.top < box.top + 1; }).map((e) => c.dataset.product + ': ' + e.textContent.slice(0, 30)); })`);
+    assert.deepEqual(clipped, [], "texto cortado no cartão");
+    assert.ok(await app.js("[...document.querySelectorAll('[data-product-grid] strong')].every((e) => e.scrollHeight <= e.clientHeight + 1 || getComputedStyle(e).webkitLineClamp === '2')"));
     assert.equal(await app.js("!!document.querySelector('table')"), false, "sem a tabela da frente de caixa");
     await app.js("document.querySelector('[role=combobox]').focus()");
     // em ordem de nome: Água, Buffet (kg), Pizza, Refrigerante
@@ -662,9 +677,36 @@ try {
       backend.printer = null;
       kitchen.close();
     }
+    pizza.name = "Pizza com variação";
     backend.layout = "market";
     await app.js("window.starchef.catalog.sync()");
     await app.until("!!document.querySelector('table') && !document.querySelector('[data-product-grid]')", "de volta à frente de caixa");
+  });
+  await step("impressoras do StarChef: gerente vê o setor de cada uma, edita (IP, setor) e salva pelo PDV; produtos mostram o setor", async () => {
+    backend.printer = { id: "eeeeeeee-0000-4000-8000-000000000001", name: "Cozinha", restaurant: STORE, connection_type: "network", driver_type: "escpos", sector: "sec", sector_name: "Cozinha", auto_print: true, is_active: true, host: "127.0.0.1", port: 9100, settings: {} };
+    try {
+      await app.key("F8");
+      await app.js("[...document.querySelectorAll('[data-dialog] button')].find((b) => b.textContent.includes('Equipamentos')).click()");
+      await app.js("[...document.querySelectorAll('[role=tab]')].find((b) => b.textContent === 'Impressoras do StarChef').click()");
+      await app.until("!!document.querySelector('[data-cloud-printer=Cozinha]')", "impressora da loja na lista");
+      assert.match(await app.js("document.querySelector('[data-cloud-printer=Cozinha]').textContent"), /Setor: Cozinha/);
+      await app.js("document.querySelector('[aria-label=\"Editar Cozinha\"]').click()");
+      await app.until("!!document.querySelector('[data-cloud-printer-form]')", "formulário");
+      const set = (label, value) => app.js(`(() => { const e = document.querySelector('[aria-label="${label}"]'); const proto = e.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(e, '${value}'); e.dispatchEvent(new Event(e.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })); })()`);
+      await set("IP da impressora", "192.168.0.77");
+      await set("Setor da impressora", "bar");
+      await app.js("document.querySelector('[data-action=save-cloud-printer]').click()");
+      await app.until("!!document.querySelector('[data-cloud-printer]') && !document.querySelector('[data-cloud-printer-form]')", "salvou e voltou à lista");
+      assert.deepEqual([backend.printerSaved.host, backend.printerSaved.sector, backend.printerSaved.connection_type, backend.printerSaved.restaurant], ["192.168.0.77", "bar", "network", STORE]);
+      await app.until("document.querySelector('[data-cloud-printer=Cozinha]')?.textContent.includes('Setor: Bar')", "lista com o setor novo");
+      await app.key("Escape");
+      await app.key("Escape");
+      await app.key("F7");
+      await app.until("[...document.querySelectorAll('[data-product]')].some((r) => r.textContent.includes('Cozinha'))", "setor do produto na lista de produtos");
+      await app.key("F1");
+    } finally {
+      backend.printer = null;
+    }
   });
   console.log(`\n${steps.length} passos E2E ok`);
 } catch (error) {

@@ -12,13 +12,15 @@ import { cancelSale, type NoteCanceller, recentSales, saleDetail } from "./servi
 import { busyMessage, type CancelInput } from "../shared/ipc.ts";
 import * as commands from "./services/commands.ts";
 import { checkCoupon, suggestCoupons } from "./services/coupons.ts";
-import { getOrder, listOrders } from "./services/orders.ts";
+import { getOrder, listOrders, refreshOrders } from "./services/orders.ts";
 import { report } from "./services/reports.ts";
 import { parseOptions } from "../shared/sale.ts";
 import * as cash from "./services/cash.ts";
 import { audit, DomainError } from "./services/common.ts";
 import { ApiError, OfflineError } from "./backend/api.ts";
 import * as sales from "./services/sales.ts";
+import { syncTerminal } from "./services/terminalSync.ts";
+import { listCloudPrinters, listSectors, saveCloudPrinter } from "./services/cloudPrinters.ts";
 
 export type Register = (channel: string, fn: (...args: never[]) => unknown) => void;
 
@@ -241,4 +243,32 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
   handle("sync:prioritize", (id: string) => thenPush(result(() => { hooks.sync.prioritize(db(), String(id), who()); return null; })));
   handle("sync:discard", (id: string) => thenPush(result(() => { hooks.sync.discard(db(), String(id), who()); return null; })));
   handle("sync:now", () => resultAsync(async () => { await hooks.sync.run(); return null; }));
+  handle("printer:cloud", () => resultAsync(async () => { const c = ctx(); const [printers, sectors] = await Promise.all([listCloudPrinters(c), listSectors(c).catch(() => [])]); return { printers, sectors }; }));
+  handle("printer:save-cloud", (input: unknown) => resultAsync(async () => {
+    if (!session.canManageDevices) throw new DomainError("Só gerente ou administrador altera as impressoras.");
+    const c = ctx();
+    const saved = await saveCloudPrinter(c, (input ?? {}) as Parameters<typeof saveCloudPrinter>[1]);
+    audit(db().db, "printer.saved", "printer", saved.id, saved.name.slice(0, 120), who());
+    // O cadastro novo vale já neste terminal (e chega aos outros pela sincronização deles).
+    await session.refreshCatalog().catch(() => undefined);
+    return saved;
+  }));
+  // Tudo o que o PDV usa com e sem internet; cada parte que falhar segue com a cópia guardada (ver terminalSync.ts).
+  handle("terminal:sync", () => resultAsync(async () => {
+    const c = ctx();
+    const r = await syncTerminal({
+      push: () => hooks.sync.run(),
+      pulls: [
+        ["Produtos, impressoras e balanças", () => session.refreshCatalog()],
+        ["Comandas", () => commands.refreshCommands(c)],
+        ["Mesas", () => commands.listTables(c)],
+        ["Pedidos", () => refreshOrders(c)],
+        ["Clientes", () => commands.refreshCustomers(c)],
+      ],
+      products: () => (db().raw.prepare("SELECT count(*) n FROM products").get() as { n: number }).n,
+      pending: () => hooks.sync.counts(db()).pending,
+    });
+    audit(db().db, "terminal.sync", "terminal", "terminal", r.failed.length ? `falhou: ${r.failed.map((f) => f.label).join(", ")}`.slice(0, 200) : "completo", who());
+    return r;
+  }));
 }

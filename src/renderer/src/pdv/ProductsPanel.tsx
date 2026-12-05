@@ -74,7 +74,7 @@ export default function ProductsPanel({ input, stamp, text, setText, step, onClo
               {text || category ? "Tente outro nome, código ou categoria." : "Cadastre produtos no StarChef para vender aqui."}
             </Empty>
           ) : (
-            <Table cols={[["Código"], ["Cód. barras", "hidden 2xl:table-cell"], ["Produto"], ["Categoria", "hidden xl:table-cell"], ["Un"], ["Preço", "text-right"], ...(canEdit ? [["", "w-0"] as [string, string]] : [])]}>
+            <Table cols={[["Código"], ["Cód. barras", "hidden 2xl:table-cell"], ["Produto"], ["Categoria", "hidden xl:table-cell"], ["Setor"], ["Un"], ["Preço", "text-right"], ...(canEdit ? [["", "w-0"] as [string, string]] : [])]}>
               {items.map((p) => (
                 <tr key={p.id} data-product={p.code} 
                   className={cx("hover:bg-hover", !p.counter && "text-subtle")}>
@@ -82,6 +82,7 @@ export default function ProductsPanel({ input, stamp, text, setText, step, onClo
                   <td className="hidden font-mono text-[12px] whitespace-nowrap text-muted 2xl:table-cell">{p.ean || "—"}</td>
                   <td className={cx("font-semibold", p.counter && "text-strong")}>{p.description}{!p.counter && <Tag spaced>Fora do balcão</Tag>}</td>
                   <td className="hidden text-muted xl:table-cell">{p.category || "—"}</td>
+                  <td>{p.sector ? <Tag tone="brand">{p.sector}</Tag> : <span className="text-subtle" title="Sem setor: não sai em impressora de setor">—</span>}</td>
                   <td className="text-muted">{p.unit}</td>
                   <td className="num text-right font-bold whitespace-nowrap text-strong">
                     {p.requiresVariation && <small className="font-normal text-muted">a partir de </small>}{brl(p.unitCents + (p.requiresVariation && p.variations.length ? Math.min(...p.variations.map((v) => v.deltaCents)) : 0))}{p.unit === "KG" && <small className="font-normal text-muted"> / kg</small>}

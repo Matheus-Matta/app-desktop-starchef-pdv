@@ -81,14 +81,14 @@ export function catalogState(h: Handle): CatalogState {
   return { products: (h.raw.prepare("SELECT count(*) n FROM products").get() as { n: number }).n, at: at?.value ?? null };
 }
 
-type DbRow = { id: string; code: string; ean: string; name: string; unit: "UN" | "KG"; unit_cents: number; category: string; requires_variation: number; options: string };
+type DbRow = { id: string; code: string; ean: string; name: string; unit: "UN" | "KG"; unit_cents: number; category: string; requires_variation: number; options: string; sector_name?: string | null };
 type StoredOptions = { variations: { id: string; name: string; cents: number }[]; addons: { id: string; name: string; cents: number }[]; notes: boolean };
 const extras = (r: DbRow) => {
   const o = JSON.parse(r.options) as StoredOptions;
   return { variations: o.variations.map((v) => ({ id: v.id, name: v.name, deltaCents: v.cents })), addons: o.addons.map((a) => ({ id: a.id, name: a.name, priceCents: a.cents })), allowsNotes: o.notes };
 };
 const toProduct = (r: DbRow): Product => ({ ...extras(r), id: r.id, code: r.code || r.ean, ean: r.ean, description: r.name, unit: r.unit, unitCents: r.unit_cents,
-  category: r.category, requiresVariation: r.requires_variation === 1 });
+  category: r.category, requiresVariation: r.requires_variation === 1, ...(r.sector_name ? { sector: r.sector_name } : {}) });
 
 /** Produto vendável no balcão com este código. Código repetido é recusado: o caixa não escolhe em silêncio. */
 export function findProduct(h: Handle, code: string): Product | null {

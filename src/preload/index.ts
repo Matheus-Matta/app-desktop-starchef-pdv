@@ -32,6 +32,7 @@ const bridge: StarchefBridge = {
     search: (text) => ipcRenderer.invoke("catalog:search", text),
     list: (q) => ipcRenderer.invoke("catalog:list", q),
     sync: () => ipcRenderer.invoke("catalog:sync"),
+    syncAll: () => ipcRenderer.invoke("terminal:sync"),
     editLoad: (id) => ipcRenderer.invoke("catalog:edit-load", id),
     update: (id, input) => ipcRenderer.invoke("catalog:update", id, input),
   },
@@ -133,6 +134,8 @@ const bridge: StarchefBridge = {
   },
   printer: {
     queues: () => ipcRenderer.invoke("printer:queues"),
+    cloud: () => ipcRenderer.invoke("printer:cloud"),
+    saveCloud: (p) => ipcRenderer.invoke("printer:save-cloud", p),
     test: (p) => ipcRenderer.invoke("printer:test", p),
     drawer: (p) => ipcRenderer.invoke("printer:drawer", p),
     reprint: (saleId) => ipcRenderer.invoke("printer:reprint", saleId),

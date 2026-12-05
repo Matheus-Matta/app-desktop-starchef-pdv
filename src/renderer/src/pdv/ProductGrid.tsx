@@ -110,20 +110,20 @@ const ProductGrid = forwardRef<ProductGridHandle, Props>(function ProductGrid({ 
               {text || category ? "Tente outro nome, código ou categoria." : "Cadastre produtos no StarChef para vender aqui."}
             </Empty>
           ) : (
-            <div ref={cards} role="listbox" aria-label="Produtos" className="grid grid-cols-[repeat(auto-fill,minmax(min(230px,100%),1fr))] gap-2">
+            <div ref={cards} role="listbox" aria-label="Produtos" className="grid auto-rows-fr grid-cols-[repeat(auto-fill,minmax(min(230px,100%),1fr))] gap-2">
               {items.map((p, i) => {
                 const on = i === highlight;
                 return (
                   <div key={p.id} role="option" aria-selected={on} data-index={i} data-product={p.code} title={p.description}
                     onMouseDown={(e) => e.preventDefault() /* o foco fica no campo de leitura */}
                     onClick={() => { setHighlight(i); onPick(p); }}
-                    className={cx("flex h-[92px] min-w-0 cursor-pointer items-center gap-3 overflow-hidden rounded-[10px] border bg-card p-2.5 text-left transition select-none active:scale-[0.985]",
+                    className={cx("flex min-h-[96px] min-w-0 cursor-pointer items-center gap-3 overflow-hidden rounded-[10px] border bg-card p-2.5 text-left transition select-none active:scale-[0.985]",
                       on ? "border-brand shadow-[0_0_0_3px_color-mix(in_srgb,var(--ring)_25%,transparent)]" : "border-line hover:border-brand hover:shadow-sm")}>
                     <span className={cx("grid size-[70px] shrink-0 place-items-center rounded-[10px] border text-[20px] font-extrabold",
                       on ? "border-brand bg-brand text-on-brand" : "border-brand-border bg-brand-subtle text-brand-text")}>{initials(p.description)}</span>
                     <span className="flex min-w-0 flex-1 flex-col gap-[3px] self-stretch">
-                      <strong className="line-clamp-2 text-[13.5px] leading-tight font-bold text-strong">{p.description}</strong>
-                      <small className="truncate text-[11.5px] text-muted">{[p.code && `#${p.code}`, p.category || "Sem categoria"].filter(Boolean).join(" · ")}</small>
+                      <strong className="line-clamp-2 text-[13.5px] leading-snug font-bold break-words text-strong">{p.description}</strong>
+                      <small className="truncate text-[11.5px] text-muted">{[p.code && `#${p.code}`, p.category || "Sem categoria", p.sector].filter(Boolean).join(" · ")}</small>
                       <span className="num mt-auto text-[16px] font-extrabold whitespace-nowrap text-brand">
                         {p.requiresVariation && <small className="text-[11px] font-semibold">a partir de </small>}{brl(fromCents(p))}{p.unit === "KG" && <small className="text-[11px] font-semibold"> / kg</small>}
                       </span>
