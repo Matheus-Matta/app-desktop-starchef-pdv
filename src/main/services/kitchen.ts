@@ -107,10 +107,11 @@ export class KitchenService {
    * Manda aos setores o que falta da venda (`kitchenPending`): o novo como NOVO PEDIDO e o que saiu depois de enviado como
    * CANCELAMENTO. O item da comanda já foi (ou vai) pela rodada dela. Devolve quantos cupons entraram na fila daqui.
    */
-  private dispatch(h: Handle, sale: Sale, title: string, at: string, ref: string): number {
+  private dispatch(h: Handle, sale: Sale, title: string, at: string, ref: string, only?: "remove"): number {
     const { add, remove } = kitchenPending(sale);
-    const kind = sale.service?.kind === "delivery" ? "DELIVERY" : sale.service?.kind === "takeaway" ? "RETIRADA" : "BALCAO";
-    const customer = sale.service ? [sale.service.customerName, sale.service.addressText].filter(Boolean).join(" - ") : "";
+    if (only === "remove") add.length = 0;
+    const kind = sale.table ? "MESA" : sale.service?.kind === "delivery" ? "DELIVERY" : sale.service?.kind === "takeaway" ? "RETIRADA" : "BALCAO";
+    const customer = sale.table ? (sale.table.guests ? `${sale.table.guests} ${sale.table.guests === 1 ? "pessoa" : "pessoas"}` : "") : sale.service ? [sale.service.customerName, sale.service.addressText].filter(Boolean).join(" - ") : "";
     const items = (l: typeof add) => l.map(({ item: i, qtyMilli }) => ({ productId: i.productId!, qtyMilli, unit: i.unit, description: i.description, note: i.options?.note ?? "" }));
     const send = (l: typeof add, header: string) => this.route(h, items(l), (sector, list) => kitchenTicket({ header, sector, title, at, kind, customer, operator: this.d.operator(), items: list.map(line), ref }));
     return send(add, "NOVO PEDIDO") + send(remove, "CANCELAMENTO");
@@ -130,6 +131,13 @@ export class KitchenService {
   sendSale(h: Handle, sale: Sale): number {
     const at = new Date(this.now()).toISOString();
     const queued = this.dispatch(h, sale, "PEDIDO EM ABERTO", at, sale.id);
+    this.nudge(h);
+    return queued;
+  }
+
+  /** Pedido de mesa: a rodada (ou só o cancelamento de um item já enviado). Com ou sem rede. Devolve quantos cupons saíram daqui. */
+  sendTable(h: Handle, sale: Sale, label: string, only?: "remove"): number {
+    const queued = this.dispatch(h, sale, label, new Date(this.now()).toISOString(), sale.id, only);
     this.nudge(h);
     return queued;
   }

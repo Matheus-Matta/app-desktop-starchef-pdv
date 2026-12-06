@@ -5,7 +5,7 @@ import type { SyncItem } from "../../../shared/ipc.ts";
 import { brl } from "../../../shared/money.ts";
 import { Button, Dialog, Empty, Table, Tag } from "../ui";
 
-const TYPE: Record<string, string> = { "cash.opened": "Abertura de caixa", "cash.withdrawal": "Sangria", "cash.supply": "Suprimento", "cash.closed": "Fechamento de caixa", "cash.approval": "Autorização de caixa", "sale.completed": "Venda", "fiscal_document.updated": "Nota fiscal", "command.items": "Lançamento em comanda", "command.kitchen": "Cozinha da comanda" };
+const TYPE: Record<string, string> = { "cash.opened": "Abertura de caixa", "cash.withdrawal": "Sangria", "cash.supply": "Suprimento", "cash.closed": "Fechamento de caixa", "cash.approval": "Autorização de caixa", "sale.completed": "Venda", "fiscal_document.updated": "Nota fiscal", "command.items": "Lançamento em comanda", "command.kitchen": "Cozinha da comanda", "command.note": "Observação de comanda", "table.order": "Pedido de mesa", "table.void": "Cancelamento na mesa", "table.release": "Mesa liberada" };
 const STATUS: Record<SyncItem["status"], [string, string]> = { pending: ["Na fila", "brand"], sending: ["Enviando", "brand"], failed: ["Sem conexão", "warning"], blocked: ["Recusada", "danger"], sent: ["Enviada", "success"] };
 
 export function SyncDialog({ open, operatorId, onClose }: { open: boolean; operatorId: string; onClose: () => void }) {

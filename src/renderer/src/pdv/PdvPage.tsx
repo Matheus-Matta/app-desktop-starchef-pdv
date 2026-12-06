@@ -335,7 +335,18 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
 
   /** Pede só o motivo: tirar item da venda aberta não precisa de senha. */
   const cancelItem = (item: S.SaleItem | undefined = target) => { if (!item) return pdv.say("warning", "Não há item na venda."); pdv.setSelected(item.id); setDlg("cancelItem"); };
-  const cancelSale = () => (sale.items.length > 0 ? setDlg("cancelSale") : pdv.say("warning", "Não há venda para cancelar."));
+  const cancelSale = () => (sale.table ? pdv.say("warning", `É a conta da mesa ${sale.table.number}: use Voltar à mesa, ou cancele os itens.`) : sale.items.length > 0 ? setDlg("cancelSale") : pdv.say("warning", "Não há venda para cancelar."));
+  const toPay = () => { if (pdv.cash) setDlg("pay"); else { pdv.say("warning", "Abra o caixa para finalizar a venda."); setDlg("openCash"); } };
+  /** Ir para pagamento na mesa: a conta dela vira a venda atual (que precisa estar vazia) e abre o pagamento. */
+  const payTable = async (tableId: string): Promise<string | null> => {
+    if (sale.table?.id === tableId) { toPay(); return null; }
+    if (sale.items.length > 0) return "Termine ou guarde (Ctrl + G) a venda atual antes de cobrar a mesa.";
+    const r = await window.starchef.tables.take(tableId).catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
+    if (!r.ok) return r.error;
+    if (!pdv.adopt(withFee(r.data))) { void window.starchef.tables.giveBack(r.data); return "Termine a venda atual antes de cobrar a mesa."; }
+    toPay();
+    return null;
+  };
   const show = (v: "sale" | "products") => { ret.current = null; setLookup(""); setDlg(null); setView(v); setEditing(null); };
   const screen: Screen = dlg === "pay" ? "payment" : dlg === "orders" || (editing && !isPage) ? "orders" : dlg === "commands" || dlg === "tables" ? "commands" : dlg === "service" || dlg === "customers" ? "customers" : dlg === "cash" ? "cash" : isPage ? "settings" : view === "products" ? "products" : "order";
   /** A grade de produtos está na tela e o teclado é dela: setas, Espaço e Ctrl / Shift soltos (categoria). */
@@ -406,7 +417,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
     },
     "send-to-kitchen": () => { if (!press("send-to-kitchen")) pdv.say("info", "Nada novo para enviar aos setores."); },
     "print-receipt": () => { if (!press("print-receipt")) void window.starchef.printer.reprint().then((r) => pdv.say(r.ok ? "success" : "danger", r.ok ? "Reimpressão enviada." : r.error)); },
-    "new-sale": () => { show("sale"); if (sale.items.length > 0) setDlg("cancelSale"); },
+    "new-sale": () => { show("sale"); if (sale.items.length > 0) cancelSale(); },
     "pick-command": () => go("commands"),
     "read-clipboard": () => void window.starchef.barcode.readClipboard().then((r) => { if (r.ok && r.data) read(r.data); else pdv.say("warning", r.ok ? "O texto copiado não parece um código." : r.error); }, () => undefined),
     // No pagamento, como o botão: só antes de lançar recebimentos (o diálogo volta para o pagamento ao fechar).
@@ -668,8 +679,9 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
         </main>
 
         {view === "products" && !isPage && <ProductsPanel input={search} stamp={session.catalog.at} text={lookup} setText={setLookup} step={category} onClose={() => show("sale")} canEdit={session.canEditProducts} online={session.mode === "online"} say={pdv.say} />}
-        <CommandsDialog open={dlg === "commands" || dlg === "tables"} needPassword={!session.cancelFree} start={dlg === "tables" ? "tables" : "commands"} taken={taken} stamp={session.catalog.at} onClose={close}
-          onPay={() => { if (pdv.cash) setDlg("pay"); else { pdv.say("warning", "Abra o caixa para finalizar a venda."); setDlg("openCash"); } }} onCharge={(c, items) => {
+        <CommandsDialog open={dlg === "commands" || dlg === "tables"} start={dlg === "tables" ? "tables" : "commands"} taken={taken} stamp={session.catalog.at} onClose={close}
+          onPay={toPay} onTablePay={payTable} onCharge={(c, items) => {
+          if (sale.table) return `A conta da mesa ${sale.table.number} está na venda: cobre ou volte à mesa antes de incluir a comanda.`;
           // tudo ou nada: metade da comanda na venda por engano seria pior que nenhuma
           return pdv.apply((s) => withFee(items.reduce((acc, i) => S.addItem(acc, { productId: i.productId, code: `C${c.number}`, description: i.description.slice(0, 180), unit: i.unit, unitCents: i.unitCents, qtyMilli: i.qtyMilli,
             command: { id: c.id, itemId: i.id, label: c.number.slice(0, 40) } }, crypto.randomUUID()), s)), `Comanda ${c.number} incluída na venda.`);
@@ -710,7 +722,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
         {!isPage && !behindPay && !editing && view === "sale" && <SummaryPanel sale={sale} totals={t} parked={pdv.parked.length}
           items={restaurant ? <ItemsPanel sale={sale} selectedId={target?.id} onSelect={(i) => pdv.setSelected(i.id)}
             onQty={(i, q) => pdv.apply((s) => S.setQuantity(s, i.id, q))} onDiscount={(i) => { pdv.setSelected(i.id); discount(); }} onOptions={(i) => editOptions(i)} onCancel={(i) => cancelItem(i)} /> : undefined}
-          onCustomer={() => setDlg("service")} onDocument={() => setDlg("document")} onCancel={cancelSale}
+          onTableBack={() => void pdv.backToTable()} onCustomer={() => setDlg("service")} onDocument={() => setDlg("document")} onCancel={cancelSale}
           toSectors={toSectors} sending={sending} onSectors={() => void sendSectors()}
           onDiscount={discount} onQty={() => needItem("qty")} onSurcharge={() => needItem("surcharge")} onRecover={() => setDlg("recover")} onPark={() => pdv.park()} onPay={pay} />}
         </div>

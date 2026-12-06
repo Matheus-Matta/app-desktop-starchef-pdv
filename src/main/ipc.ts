@@ -11,6 +11,7 @@ import { ScaleError } from "./hardware/scales/manager.ts";
 import { cancelSale, type NoteCanceller, recentSales, saleDetail } from "./services/cancel.ts";
 import { busyMessage, type CancelInput } from "../shared/ipc.ts";
 import * as commands from "./services/commands.ts";
+import * as tables from "./services/tableOrders.ts";
 import { checkCoupon, suggestCoupons } from "./services/coupons.ts";
 import { getOrder, listOrders, refreshOrders } from "./services/orders.ts";
 import { report } from "./services/reports.ts";
@@ -44,7 +45,7 @@ export async function resultAsync<T>(fn: () => Promise<T>): Promise<Result<T>> {
   }
 }
 
-export function registerBusinessIpc(handle: Register, session: SessionService, hooks: { cashPaper?: { auto(d: cash.CashDocData): void; print(d: cash.CashDocData): Promise<void> }; seal?: (saleId: string, secret: string) => Promise<void>; onSale: (h: Handle, sale: Sale) => void; afterSale: (saleId: string) => void; cancelNote: NoteCanceller; printCommand: commands.OfflineTicket; sync: CommercialSync }) {
+export function registerBusinessIpc(handle: Register, session: SessionService, hooks: { cashPaper?: { auto(d: cash.CashDocData): void; print(d: cash.CashDocData): Promise<void> }; seal?: (saleId: string, secret: string) => Promise<void>; onSale: (h: Handle, sale: Sale) => void; afterSale: (saleId: string) => void; cancelNote: NoteCanceller; printCommand: commands.OfflineTicket; printTable: tables.TablePrint; sync: CommercialSync }) {
   const db = () => session.handle();
   const who = () => session.operatorId;
   const push = () => void hooks.sync.run().catch((e: unknown) => console.error("[sync]", e));
@@ -142,7 +143,18 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
   handle("commands:kitchen", (id: unknown) => resultAsync(() => commands.sendToKitchen(ctx(), id, hooks.printCommand)));
   handle("commands:note", (id: unknown, item: unknown, note: unknown) => resultAsync(() => commands.editNote(ctx(), id, item, note)));
   handle("commands:void", (id: unknown, item: unknown, i: { reason?: unknown; cashPassword?: unknown }) => resultAsync(() => none(commands.voidItem(ctx(), id, item, { reason: i?.reason, cashPassword: i?.cashPassword }))));
-  handle("commands:tables", () => resultAsync(() => commands.listTables(ctx())));
+  handle("commands:tables", () => resultAsync(() => tables.tablesMap(ctx())));
+  // Pedido de mesa (sem comanda): tudo grava aqui primeiro e vai pela fila; por isso cada passo já pede o envio.
+  const later = async <T>(p: Promise<T>) => { const r = await p; push(); return r; };
+  handle("tables:open", (id: unknown) => resultAsync(() => tables.openTable(ctx(), id)));
+  handle("tables:launch", (id: unknown, i: { productId?: unknown; qtyMilli?: unknown; options?: unknown }) => resultAsync(() => later(tables.launchTable(ctx(), id, { productId: i?.productId, qtyMilli: i?.qtyMilli, options: i?.options == null ? null : parseOptions(i.options) }))));
+  handle("tables:guests", (id: unknown, n: unknown) => resultAsync(() => later(tables.setGuests(ctx(), id, n))));
+  handle("tables:note", (id: unknown, item: unknown, note: unknown) => resultAsync(() => tables.noteTable(ctx(), id, item, note)));
+  handle("tables:void", (id: unknown, item: unknown, i: { reason?: unknown; cashPassword?: unknown }) => resultAsync(() => later(tables.voidTableItem(ctx(), id, item, { reason: i?.reason, cashPassword: i?.cashPassword }, hooks.printTable))));
+  handle("tables:kitchen", (id: unknown) => resultAsync(() => later(tables.tableKitchen(ctx(), id, hooks.printTable))));
+  handle("tables:take", (id: unknown) => resultAsync(() => later(tables.takeTable(ctx(), id))));
+  handle("tables:give-back", (sale: unknown) => result(() => tables.giveBackTable(db(), sale)));
+  handle("tables:release", (id: unknown) => resultAsync(() => later(tables.releaseTable(ctx(), id))));
   handle("commands:link-table", (id: unknown, table: unknown) => resultAsync(() => none(commands.linkTable(ctx(), id, table))));
   handle("commands:transfer-table", (from: unknown, to: unknown) => resultAsync(() => none(commands.transferTable(ctx(), from, to))));
   handle("coupons:suggest", (text: unknown) => resultAsync(() => suggestCoupons(ctx(), text)));

@@ -116,7 +116,11 @@ export type XmlFolder = { path: string | null; pending: number; error: string | 
 
 export type Command = { id: string; number: string; code: string; occupied: boolean; customer: string; table: string | null; tableId: string | null; items: number; totalCents: number; /** Sem servidor: só o que foi lançado aqui. */ offline?: boolean };
 export type CommandItem = { id: string; productId: string; description: string; unit: Unit; qtyMilli: number; unitCents: number; totalCents: number; note: string; sent: boolean; chargeable: boolean; /** Lançado aqui e ainda não enviado ao StarChef. */ waiting?: boolean };
-export type Table = { id: string; number: string; sector: string; status: string; commands: Command[] };
+export type Table = { id: string; number: string; sector: string; status: string; commands: Command[]; /** Cadeiras da mesa. */ capacity: number;
+  /** Pedido da mesa (sem comanda). `here`: aberto neste terminal (inclui o ainda não enviado); `charging`: está no pagamento do PDV. */
+  order: { id: string; guests: number; totalCents: number; items: number; here: boolean; charging?: boolean; offline?: boolean } | null };
+/** A mesa aberta na tela do pedido. `sent`: ids já na cozinha (e no StarChef). `offline`: sem conexão, o que está guardado aqui. */
+export type TableOrderView = { table: { id: string; number: string; sector: string; capacity: number }; sale: Sale; guests: number; saved: boolean; charging: boolean; offline?: boolean };
 /** Cupom vigente sugerido no pagamento. */
 export type CouponSuggestion = { code: string; name: string };
 export type Customer = { id: string; name: string; phone: string; addresses: { id: string; text: string; parts?: Address }[] };
@@ -238,6 +242,22 @@ export interface StarchefBridge {
     /** null desvincula. */
     linkTable(id: string, tableId: string | null): Promise<Result<null>>;
     transferTable(from: string, to: string): Promise<Result<null>>;
+  };
+  /** Pedido de mesa sem comanda: lançar, pessoas, cozinha e cobrar — também sem internet. */
+  tables: {
+    open(tableId: string): Promise<Result<TableOrderView>>;
+    launch(tableId: string, input: { productId: string; qtyMilli: number; options: ItemOptions | null }): Promise<Result<TableOrderView>>;
+    guests(tableId: string, guests: number): Promise<Result<TableOrderView>>;
+    note(tableId: string, itemId: string, note: string): Promise<Result<TableOrderView>>;
+    /** Antes da cozinha sai na hora; depois vai ao StarChef com o motivo (e a senha, se ele pedir). */
+    voidItem(tableId: string, itemId: string, input: { reason: string; cashPassword: string }): Promise<Result<TableOrderView>>;
+    kitchen(tableId: string): Promise<Result<{ view: TableOrderView; printed: boolean }>>;
+    /** Leva o pedido para a venda do PDV (pagamento). */
+    take(tableId: string): Promise<Result<Sale>>;
+    /** A venda da mesa volta para a mesa (desistiu do pagamento). */
+    giveBack(sale: Sale): Promise<Result<null>>;
+    /** Mesa aberta sem consumo: libera. */
+    release(tableId: string): Promise<Result<null>>;
   };
   customers: {
     list(input: { text: string; page: number }): Promise<Result<{ items: Customer[]; total: number; /** Sem rede: os clientes guardados neste terminal. */ offline?: boolean }>>;

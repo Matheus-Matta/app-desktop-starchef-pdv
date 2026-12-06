@@ -8,6 +8,7 @@ import { audit, DomainError, enqueue, nowIso, terminalId } from "./common.ts";
 import { loadReference } from "../backend/reference.ts";
 import { claimTef } from "../tef/service.ts";
 import { currentCash } from "./cash.ts";
+import { settleTableSale } from "./tableOrders.ts";
 
 export type CompletedSale = { id: string; number: number; totalCents: number; changeCents: number; duplicate: boolean };
 
@@ -43,8 +44,9 @@ export function completeSale(h: Handle, raw: unknown, operatorId: string | null 
     for (const p of sale.payments) tx.insert(t.payments).values({ id: p.id, saleId: sale.id, method: p.method, amountCents: p.amountCents, reference: p.reference ?? null, tefId: p.tefId ?? null }).run();
     // a venda deixa de ser rascunho NA MESMA transação em que é gravada
     tx.delete(t.saleDrafts).where(eq(t.saleDrafts.id, "current")).run();
+    settleTableSale(h, tx, sale, operatorId); // mesa: cancelamentos antes da venda na fila, e a mesa sai deste terminal
     enqueue(tx, { eventType: "sale.completed", entityType: "sale", entityId: sale.id, operatorId,
-      payload: { id: sale.id, number, cashSessionId: cash.id, document: sale.document, totals: tt, items: sale.items, payments: sale.payments, completedAt: at, service: sale.service ?? null, ...(sale.coupon ? { coupon: sale.coupon.code } : {}), ...(approved && tt.discounts > 0 ? { approved: true } : {}) } });
+      payload: { id: sale.id, number, cashSessionId: cash.id, document: sale.document, totals: tt, items: sale.items, payments: sale.payments, completedAt: at, service: sale.service ?? null, ...(sale.table ? { table: sale.table } : {}), ...(sale.coupon ? { coupon: sale.coupon.code } : {}), ...(approved && tt.discounts > 0 ? { approved: true } : {}) } });
     for (const i of sale.items) if (i.cancelled) audit(tx, "sale.item.cancel", "sale_item", i.id, `#${number} item ${i.seq} ${i.description}: ${i.cancelReason ?? "sem motivo"}`.slice(0, 250), operatorId);
     audit(tx, "sale.complete", "sale", sale.id, `#${number} total ${tt.total}`, operatorId);
     onSale?.(sale); // documento fiscal na MESMA transação: venda e número nascem juntos ou não nascem

@@ -5,22 +5,25 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { Command, CommandItem, Product, Table as StoreTable } from "../../../shared/ipc.ts";
+import type { Command, CommandItem, Product, Table as StoreTable, TableOrderView } from "../../../shared/ipc.ts";
 import { brl, formatQty, parseQty } from "../../../shared/money.ts";
 import { configure, type ItemOptions } from "../../../shared/sale.ts";
 import { Button, cx, Dialog, Empty, Input, Kbd, Tag } from "../ui";
 import { keyOf } from "../lib/pdvShortcuts.ts";
 import { OptionsDialog } from "./OptionsDialog.tsx";
 import ProductGrid, { type ProductGridHandle, useGridKeys } from "./ProductGrid.tsx";
+import { TableOrderPage, VoidItemDialog } from "./TableOrderPage.tsx";
 import { WeighDialog } from "./WeighDialog.tsx";
 
 type Props = {
-  open: boolean; /** Falso: a loja cancela sem senha. */ needPassword?: boolean; start: "commands" | "tables"; taken: ReadonlySet<string>;
+  open: boolean; start: "commands" | "tables"; taken: ReadonlySet<string>;
   /** Muda quando o catálogo é baixado de novo (a grade relê). */
   stamp: string | null;
   onCharge: (command: Command, items: CommandItem[]) => string | null;
   /** Depois de levar os itens para a venda: abrir o pagamento. */
   onPay: () => void;
+  /** Pedido de mesa: a conta vai para a venda e abre o pagamento. Devolve o erro, ou null. */
+  onTablePay: (tableId: string) => Promise<string | null>;
   onClose: () => void;
 };
 const HAS_LETTER = /[a-zà-ú]/i;
@@ -50,34 +53,51 @@ function CommandCard({ c, onOpen }: { c: Command; onOpen: () => void }) {
   );
 }
 
-/** Cartão em forma de mesa: o tampo com as cadeiras em volta; as comandas da mesa embaixo. */
-function TableCard({ m, onOpen, children }: { m: StoreTable; onOpen: (commandId: string) => void; children?: React.ReactNode }) {
-  const busy = m.commands.length > 0;
-  const total = m.commands.reduce((a, c) => a + c.totalCents, 0);
-  const chair = cx("absolute rounded-full", busy ? "bg-secondary/70" : "bg-line-strong");
+const busyTable = (m: StoreTable) => m.commands.length > 0 || m.order !== null;
+
+/**
+ * Cartão em forma de mesa: o tampo com uma cadeira por lugar em volta, preenchidas pelas pessoas sentadas. A mesa com
+ * comanda abre a comanda; a livre ou com pedido de mesa abre o pedido da mesa (sem comanda).
+ */
+function TableCard({ m, onOpen, onTable, children }: { m: StoreTable; onOpen: (commandId: string) => void; onTable: () => void; children?: React.ReactNode }) {
+  const busy = busyTable(m), guests = m.order?.guests ?? 0, seats = Math.min(Math.max(m.capacity, guests, 1), 12);
+  const total = m.commands.reduce((a, c) => a + c.totalCents, 0) + (m.order?.totalCents ?? 0);
+  const row = (from: number, n: number) => (
+    <span className="flex justify-center gap-1.5">
+      {Array.from({ length: n }, (_, k) => from + k).map((i) => <span key={i} className={cx("h-2.5 w-5 rounded-full", i < guests ? "bg-secondary" : i < m.capacity ? (busy ? "bg-secondary/30" : "bg-line-strong") : "border border-dashed border-line-strong")} />)}
+    </span>
+  );
+  const top = Math.ceil(seats / 2);
+  const open = () => (m.commands.length ? onOpen(m.commands[0]!.id) : onTable());
   return (
     <div data-table={m.number} data-copy className={cx("flex flex-col gap-2 rounded-[12px] border-2 bg-card p-3 text-[13px] shadow-sm", busy ? "border-secondary" : "border-line-strong")}>
-      <div className="flex items-center justify-between gap-2"><span className="eyebrow truncate">{m.sector || "Salão"}</span><Tag tone={busy ? "secondary" : "neutral"}>{busy ? "Ocupada" : "Livre"}</Tag></div>
-      <div className="relative mx-auto my-1 h-[86px] w-[124px]">
-        <span className={cx(chair, "top-0 left-1/2 h-2.5 w-12 -translate-x-1/2")} /><span className={cx(chair, "bottom-0 left-1/2 h-2.5 w-12 -translate-x-1/2")} />
-        <span className={cx(chair, "top-1/2 left-0 h-10 w-2.5 -translate-y-1/2")} /><span className={cx(chair, "top-1/2 right-0 h-10 w-2.5 -translate-y-1/2")} />
-        <button type="button" onClick={() => busy && onOpen(m.commands[0]!.id)} disabled={!busy} title={busy ? "Abrir a comanda da mesa" : undefined}
-          className={cx("absolute inset-x-4 inset-y-4 grid place-items-center rounded-xl border-2 text-center", busy ? "border-secondary-hover bg-secondary text-on-secondary" : "border-line-strong bg-sunken text-strong")}>
+      <div className="flex items-center justify-between gap-2"><span className="eyebrow truncate">{m.sector || "Salão"}</span><Tag tone={m.order?.charging ? "brand" : busy ? "secondary" : "neutral"}>{m.order?.charging ? "No pagamento" : busy ? "Ocupada" : "Livre"}</Tag></div>
+      <div className="mx-auto my-1 flex w-[150px] flex-col gap-1.5" data-seats={`${Math.min(guests, seats)}/${m.capacity}`}>
+        {row(0, top)}
+        <button type="button" onClick={open} title={m.commands.length ? "Abrir a comanda da mesa" : busy ? "Abrir o pedido da mesa" : "Abrir a mesa: lançar sem comanda"}
+          className={cx("grid h-[60px] place-items-center rounded-xl border-2 text-center transition-transform hover:-translate-y-0.5", busy ? "border-secondary-hover bg-secondary text-on-secondary" : "border-line-strong bg-sunken text-strong hover:border-secondary")}>
           <span><small className="block text-[10px] font-bold tracking-wide uppercase opacity-80">Mesa</small><strong className="num text-[22px] leading-none font-black">{m.number}</strong></span>
         </button>
+        {row(top, seats - top)}
       </div>
-      {busy ? (
+      {m.commands.length > 0 ? (
         <div className="flex flex-col gap-1.5">
           <div className="flex flex-wrap gap-1">{m.commands.map((c) => <button key={c.id} type="button" onClick={() => onOpen(c.id)} className="rounded-md border border-secondary-border bg-secondary-subtle px-2 py-0.5 text-[12px] font-bold text-secondary-text hover:border-secondary">Comanda {c.number}</button>)}</div>
           <div className="flex items-baseline justify-between"><small className="text-muted">{m.commands.length} {m.commands.length === 1 ? "comanda" : "comandas"}</small><strong className="num text-[16px] text-secondary-text">{brl(total)}</strong></div>
         </div>
-      ) : <small className="text-center text-subtle">Sem comanda</small>}
+      ) : m.order ? (
+        <div className="flex items-baseline justify-between gap-2">
+          <small className="text-muted">{guests} {guests === 1 ? "pessoa" : "pessoas"} · {m.capacity} lugares{!m.order.here && " · outro terminal"}</small>
+          <strong className="num text-[16px] text-secondary-text">{brl(total)}</strong>
+        </div>
+      ) : <small className="text-center text-subtle">{m.capacity} lugares · livre</small>}
       {children && <div className="flex justify-end gap-1.5">{children}</div>}
     </div>
   );
 }
 
-export function CommandsDialog({ open, needPassword = true, start, taken, stamp, onCharge, onPay, onClose }: Props) {
+export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onTablePay, onClose }: Props) {
+  const [table, setTable] = useState<TableOrderView | null>(null);
   const [tab, setTab] = useState<"commands" | "tables">("commands");
   const [list, setList] = useState<Command[]>([]);
   const [show, setShow] = useState<"all" | "busy" | "free">("all");
@@ -98,7 +118,6 @@ export function CommandsDialog({ open, needPassword = true, start, taken, stamp,
   const launchedAt = useRef(0); // Enter dobrado do leitor, logo depois de lançar, não abre o pagamento
   const [voiding, setVoiding] = useState<CommandItem | null>(null);
   const [noting, setNoting] = useState<{ item: CommandItem; text: string } | null>(null);
-  const [auth, setAuth] = useState({ reason: "", cashPassword: "" });
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -132,12 +151,12 @@ export function CommandsDialog({ open, needPassword = true, start, taken, stamp,
   }, [call]);
   useEffect(() => {
     if (!open) return;
-    setTab(start); setCurrent(null); setText(""); setNote(null); setError(null); setMoving(null); setVoiding(null); setWeighing(null); setChoosing(null);
+    setTab(start); setCurrent(null); setTable(null); setText(""); setNote(null); setError(null); setMoving(null); setVoiding(null); setWeighing(null); setChoosing(null);
     if (start === "tables") void loadTables(); else void loadList();
   }, [open, start, loadList, loadTables]);
 
   // Comanda lançada ou cobrada em outro lugar: a lista ou o mapa de mesas relê na hora (a comanda aberta fica como está).
-  useEffect(() => (open && !current ? window.starchef.orders.onChange(() => void (tab === "tables" ? loadTables() : loadList())) : undefined), [open, current, tab, loadList, loadTables]);
+  useEffect(() => (open && !current && !table ? window.starchef.orders.onChange(() => void (tab === "tables" ? loadTables() : loadList())) : undefined), [open, current, table, tab, loadList, loadTables]);
 
   const find = async () => {
     const c = await call(window.starchef.commands.find(text));
@@ -220,12 +239,16 @@ export function CommandsDialog({ open, needPassword = true, start, taken, stamp,
   const back = () => { seq.current++; setCurrent(null); setVoiding(null); setNoting(null); setError(null); void (tab === "tables" ? loadTables() : loadList()); };
   const shown = list.filter((c) => show === "all" || c.occupied === (show === "busy"));
   const title = current ? `Comanda ${current.command.number}${current.command.table ? ` — mesa ${current.command.table}` : ""}` : tab === "tables" ? "Mesas" : "Comandas";
-  const shownTables = tables.filter((m) => show === "all" || (m.commands.length > 0) === (show === "busy"));
-  const counts = tab === "tables" ? [tables.length, tables.filter((m) => m.commands.length).length] : [list.length, list.filter((c) => c.occupied).length];
+  const shownTables = tables.filter((m) => show === "all" || busyTable(m) === (show === "busy"));
+  const counts = tab === "tables" ? [tables.length, tables.filter(busyTable).length] : [list.length, list.filter((c) => c.occupied).length];
+  const openTable = async (id: string) => { const v = await call(window.starchef.tables.open(id)); if (v) setTable(v); };
+  const closeTable = () => { setTable(null); void loadTables(); };
 
   return (
     <>
-      <Dialog open={open} title={title} scan={voiding ? undefined : "allow"} onClose={weighing ? () => setWeighing(null) : choosing ? () => setChoosing(null) : noting ? () => setNoting(null) : current ? back : onClose} width={1100} page={{ full: !!current, hint: current ? "Escolha os produtos nos cartões (setas e Espaço) ou leia o código; envie à cozinha e cobre." : tab === "tables" ? "As mesas da loja e as comandas em cada uma." : "Todas as comandas da loja. Clique para abrir." }}>
+      <TableOrderPage view={open ? table : null} stamp={stamp} onView={setTable} onBack={closeTable}
+        onPay={async (id) => { const e = await onTablePay(id); if (!e) setTable(null); return e; }} />
+      <Dialog open={open && !table} title={title} scan={voiding ? undefined : "allow"} onClose={voiding ? () => setVoiding(null) : weighing ? () => setWeighing(null) : choosing ? () => setChoosing(null) : noting ? () => setNoting(null) : current ? back : onClose} width={1100} page={{ full: !!current, hint: current ? "Escolha os produtos nos cartões (setas e Espaço) ou leia o código; envie à cozinha e cobre." : tab === "tables" ? "As mesas da loja: clique numa livre para lançar direto nela (sem comanda), com as pessoas sentadas." : "Todas as comandas da loja. Clique para abrir." }}>
         {!current && (
           <>
             <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -243,7 +266,7 @@ export function CommandsDialog({ open, needPassword = true, start, taken, stamp,
               {tab === "commands" && shown.map((c) => <CommandCard key={c.id} c={c} onOpen={() => void openCommand(c.id)} />)}
               {tab === "tables" && shownTables.length === 0 && <p className="col-span-full p-4 text-center text-[13px] text-muted">{busy ? "Consultando…" : "Nenhuma mesa."}</p>}
               {tab === "tables" && shownTables.map((m) => (
-                <TableCard key={m.id} m={m} onOpen={(id) => void openCommand(id)}>
+                <TableCard key={m.id} m={m} onOpen={(id) => void openCommand(id)} onTable={() => void openTable(m.id)}>
                   {moving && moving.id !== m.id && <Button size="sm" onClick={() => { const from = moving; setMoving(null); void act(window.starchef.commands.transferTable(from.id, m.id), `Mesa ${from.number} transferida para ${m.number}.`); }}>Para cá</Button>}
                   {!moving && m.commands.length > 0 && <Button size="sm" variant="secondary" icon="pi pi-arrow-right-arrow-left" onClick={() => setMoving(m)}>Transferir</Button>}
                 </TableCard>
@@ -295,7 +318,7 @@ export function CommandsDialog({ open, needPassword = true, start, taken, stamp,
                             <Tag tone={i.sent ? "success" : "warning"}>{i.waiting ? "Sem rede" : i.sent ? "Cozinha" : "Não enviado"}</Tag>
                             {!i.sent && <button type="button" aria-label={`Observação de ${i.description}`} title="Observação (só antes de ir para a cozinha)" onClick={() => setNoting(noting?.item.id === i.id ? null : { item: i, text: i.note })}
                               className="ml-auto inline-grid size-7 place-items-center rounded-md text-muted hover:bg-hover hover:text-strong"><i className="pi pi-pencil" /></button>}
-                            <button type="button" aria-label={`Cancelar ${i.description}`} title="Cancelar item" disabled={i.waiting} onClick={() => { setVoiding(i); setAuth({ reason: "", cashPassword: "" }); }}
+                            <button type="button" aria-label={`Cancelar ${i.description}`} title="Cancelar item" disabled={i.waiting} onClick={() => setVoiding(i)}
                               className={cx(i.sent && "ml-auto", "inline-grid size-7 place-items-center rounded-md text-muted hover:bg-danger-subtle hover:text-danger-text disabled:opacity-40")}><i className="pi pi-trash" /></button>
                           </span>
                         </span>
@@ -304,16 +327,6 @@ export function CommandsDialog({ open, needPassword = true, start, taken, stamp,
                   </ul>
                 )}
                 <div className="flex shrink-0 flex-col gap-2 border-t border-line-subtle p-3">
-                  {voiding && (
-                    <div className="flex flex-col gap-2 rounded-lg border border-danger-border bg-danger-subtle/40 p-2">
-                      <Input autoFocus aria-label="Motivo" placeholder={`Motivo (obrigatório): ${voiding.description}`} value={auth.reason} onChange={(e) => setAuth({ ...auth, reason: e.target.value })} />
-                      {needPassword && <Input aria-label="Senha do restaurante" type="password" placeholder="Senha do restaurante" autoComplete="off" value={auth.cashPassword} onChange={(e) => setAuth({ ...auth, cashPassword: e.target.value })} />}
-                      <span className="flex justify-end gap-2">
-                        <Button size="sm" variant="ghost" onClick={() => setVoiding(null)}>Voltar</Button>
-                        <Button size="sm" variant="danger" onClick={() => { const i = voiding; setVoiding(null); void act(window.starchef.commands.voidItem(current.command.id, i.id, auth), "Item cancelado."); setAuth({ reason: "", cashPassword: "" }); }}>Cancelar item</Button>
-                      </span>
-                    </div>
-                  )}
                   {current.command.offline && <p className="text-[12px] font-semibold text-warning-text">Sem conexão: itens do último contato. Dá para lançar, mandar à cozinha e cobrar (o StarChef confere quando a conexão voltar). Trocar de mesa e cancelar item esperam o StarChef.</p>}
                   {note && !error && <p className="text-[12.5px] font-semibold text-success-text">{note}</p>}
                   {error && <p role="alert" className="text-[12.5px] font-semibold text-danger-text">{error}</p>}
@@ -334,6 +347,15 @@ export function CommandsDialog({ open, needPassword = true, start, taken, stamp,
           );
         })()}
       </Dialog>
+      <VoidItemDialog item={voiding && { description: voiding.description, qtyMilli: voiding.qtyMilli, unit: voiding.unit, totalCents: voiding.totalCents }} onClose={() => setVoiding(null)}
+        onConfirm={async (reason) => {
+          if (!current || !voiding) return null;
+          const r = await window.starchef.commands.voidItem(current.command.id, voiding.id, { reason, cashPassword: "" }).catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
+          if (!r.ok) return r.error;
+          setNote(`${voiding.description} cancelado: ${reason}.`);
+          await openCommand(current.command.id);
+          return null;
+        }} />
       <OptionsDialog product={choosing} initial={null} onClose={() => setChoosing(null)} onConfirm={(o) => { const p = choosing!; setChoosing(null); void launch(p, o); }} />
       <WeighDialog product={weighed} base={weighing?.product ?? null} onClose={() => setWeighing(null)} onWeight={(p, grams) => void launch(p, weighing?.options ?? null, grams)}
         onManual={() => { setWeighing(null); setNote("Digite o peso em kg e tecle Enter."); setTimeout(() => qtyInput.current?.focus()); }} />

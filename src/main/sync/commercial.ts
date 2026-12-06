@@ -16,7 +16,7 @@ import { getProduct } from "../backend/catalog.ts";
 import { loadReference } from "../backend/reference.ts";
 import { lineTotal } from "../../shared/money.ts";
 import { configure, NO_OPTIONS } from "../../shared/sale.ts";
-import { Hold, money, Refused, type SalePayload, saleBody } from "./body.ts";
+import { Hold, itemsBody, money, Refused, type SalePayload, saleBody } from "./body.ts";
 import { approval } from "../services/cash.ts";
 import { launchBody } from "../services/commands.ts";
 import type { Handle } from "../database/index.ts";
@@ -26,7 +26,7 @@ import { audit, DomainError, nowIso, type Q } from "../services/common.ts";
 const UNISSUED = new Set(["rejected", "blocked", "pending", "sending", "uncertain"]);
 const STATUS_TEXT: Record<string, string> = { rejected: "Nota recusada.", blocked: "Nota bloqueada.", pending: "Nota na fila do terminal.", sending: "Nota sendo enviada.", uncertain: "Nota conferindo na SEFAZ." };
 
-export const SUPPORTED = ["cash.opened", "cash.withdrawal", "cash.supply", "cash.closed", "cash.approval", "sale.completed", "fiscal_document.updated", "command.items", "command.kitchen", "command.note"] as const;
+export const SUPPORTED = ["cash.opened", "cash.withdrawal", "cash.supply", "cash.closed", "cash.approval", "sale.completed", "fiscal_document.updated", "command.items", "command.kitchen", "command.note", "table.order", "table.void", "table.release"] as const;
 const IN = SUPPORTED.map((t) => `'${t}'`).join(",");
 
 type Row = { id: string; seq: number; event_type: string; entity_id: string; operator_id: string | null; payload: string; attempts: number };
@@ -84,7 +84,7 @@ export class CommercialSync {
     // Só o que ESTE operador fez: o backend grava a venda em nome de quem está autenticado. Lançamento de comanda não mexe
     // em dinheiro e trava a cobrança dela: vai com quem estiver (quem lançou fica na auditoria daqui).
     const rows = c.h.raw.prepare(`SELECT id, seq, event_type, entity_id, operator_id, payload, attempts FROM sync_outbox
-      WHERE event_type IN (${IN}) AND status IN ('pending','failed','sending') AND (operator_id = ? OR event_type LIKE 'command.%') AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY priority DESC, seq LIMIT 200`).all(c.operatorId, new Date(this.now()).toISOString()) as Row[];
+      WHERE event_type IN (${IN}) AND status IN ('pending','failed','sending') AND (operator_id = ? OR event_type LIKE 'command.%' OR event_type LIKE 'table.%') AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY priority DESC, seq LIMIT 200`).all(c.operatorId, new Date(this.now()).toISOString()) as Row[];
     let lanes = [rows.filter((r) => r.event_type.startsWith("cash.")), rows.filter((r) => !r.event_type.startsWith("cash."))];
     // Uma pista pode esperar a outra (a venda espera a abertura; o fechamento espera as vendas). Se a outra andou, quem
     // esperava tenta de novo na mesma passada, em vez de esperar 20 s.
@@ -176,6 +176,7 @@ export class CommercialSync {
       return;
     }
     if (row.event_type === "command.kitchen") return this.commandKitchen(h, api, row, p);
+    if (row.event_type.startsWith("table.")) return this.table(h, api, restaurantId, row, p);
     if (row.event_type === "command.note") {
       const before = h.raw.prepare("SELECT count(*) n FROM sync_outbox WHERE seq < ? AND event_type IN ('command.items','command.kitchen') AND entity_id=? AND status NOT IN ('sent','blocked')").get(row.seq, row.entity_id) as { n: number };
       if (before.n > 0) throw new Hold("A observação espera os lançamentos desta comanda.");
@@ -212,6 +213,7 @@ export class CommercialSync {
       const cards = [...new Set((p as unknown as SalePayload).items.flatMap((i) => (i.command && !i.cancelled ? [i.command.id] : [])))];
       const ahead = cards.length ? (h.raw.prepare(`SELECT count(*) n FROM sync_outbox WHERE seq < ? AND event_type='command.items' AND status IN ('pending','sending','failed') AND entity_id IN (${cards.map(() => "?").join(",")})`).get(row.seq, ...cards) as { n: number }).n : 0;
       if (ahead > 0) throw new Hold(`A venda espera ${ahead} lançamento(s) de comanda feitos sem rede chegarem ao StarChef.`);
+      if (this.tableAhead(h, row)) throw new Hold("A venda espera o pedido da mesa chegar ao StarChef.");
       return this.sale(h, api, restaurantId, cash.remote_id, p as unknown as SalePayload);
     }
     if (row.event_type === "cash.closed") {
@@ -252,6 +254,32 @@ export class CommercialSync {
     }
     await api.request("POST", `/cash-register/${cash.remote_id}/approve/`, body, row.id);
     if (p.kind === "opening") h.raw.prepare("UPDATE cash_sessions SET remote_note=NULL WHERE id=?").run(sessionId);
+  }
+
+  /** Eventos anteriores do mesmo pedido de mesa ainda não entregues (o recusado não segura: está na F9 com o motivo). */
+  private tableAhead(h: Handle, row: Row) {
+    return (h.raw.prepare("SELECT count(*) n FROM sync_outbox WHERE seq < ? AND event_type LIKE 'table.%' AND entity_id=? AND status NOT IN ('sent','blocked')").get(row.seq, row.entity_id) as { n: number }).n > 0;
+  }
+
+  /**
+   * Pedido de mesa (ver services/tableOrders.ts), sempre pelo mesmo UUID e na ordem: abrir/atualizar (pessoas e o que já
+   * foi à cozinha, com a rodada), cancelar item já enviado, descartar a mesa aberta sem consumo.
+   */
+  private async table(h: Handle, api: ApiClient, restaurantId: string, row: Row, p: Record<string, unknown>) {
+    if (this.tableAhead(h, row)) throw new Hold("Espera o envio anterior desta mesa.");
+    const refuse = (e: unknown, ok: number[] = []) => {
+      if (e instanceof ApiError && ok.includes(e.status)) return;
+      if (e instanceof ApiError && [400, 409].includes(e.status)) throw new Refused(e.message);
+      throw e;
+    };
+    if (row.event_type === "table.order") {
+      await api.request("POST", "/orders/submit/", { id: row.entity_id, restaurant: restaurantId, order_type: "table", table: str(p.tableId), guests: Number(p.guests) || 0,
+        items: itemsBody((p.items ?? []) as SalePayload["items"]), payments: [], ...(p.kitchen ? { kitchen: { client_batch_serial: str((p.kitchen as Record<string, unknown>).serial), offline_printed: (p.kitchen as Record<string, unknown>).printed === true } } : {}) }, undefined).catch((e: unknown) => refuse(e));
+      return;
+    }
+    // Item que nunca chegou, ou pedido já descartado: não há o que cancelar lá.
+    if (row.event_type === "table.void") await api.request("DELETE", `/orders/${row.entity_id}/items/${str(p.itemId)}/void/`, { reason: str(p.reason), offline_printed: true }, undefined).catch((e: unknown) => refuse(e, [404]));
+    else await api.request("POST", `/orders/${row.entity_id}/cancel/`, { reason: str(p.reason) || "Mesa liberada sem consumo" }, undefined).catch((e: unknown) => refuse(e, [404]));
   }
 
   /** O servidor manda TUDO o que está pendente na comanda: só vale "já impresso" se os pendentes forem todos daqui. */

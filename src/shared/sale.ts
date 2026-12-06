@@ -65,7 +65,13 @@ export type Sale = {
   kitchen?: Record<string, number>;
   /** Quando foi guardada (suspensa ou enviada aos setores): é o rascunho na lista de pedidos (F2). */
   parkedAt?: string;
+  /** Pedido de mesa (sem comanda): o id da venda é o do pedido no StarChef; `guests` = pessoas sentadas. */
+  table?: TableRef;
 };
+export type TableRef = { id: string; number: string; guests: number };
+
+/** Item do pedido de mesa que já foi à cozinha: o StarChef já o conhece, então quantidade e escolhas não mudam mais. */
+export const sentToTable = (s: Sale, id: string) => !!s.table && (s.kitchen?.[id] ?? 0) > 0;
 
 /**
  * O que falta mandar aos setores: o que entrou ou aumentou desde o último envio (`add`) e o que, já enviado, foi
@@ -150,7 +156,7 @@ const sameOptions = (a: ItemOptions | null, b: ItemOptions | null) => JSON.strin
 
 /**
  * O mesmo produto de novo soma na linha que já existe (mesmo preço, mesmas escolhas, por unidade, sem desconto nem acréscimo).
- * Ficam em linhas próprias: produto por peso (cada pesagem é uma), item de comanda e linha com desconto/acréscimo.
+ * Ficam em linhas próprias: produto por peso (cada pesagem é uma), item de comanda, linha com desconto/acréscimo e a linha da mesa que já foi à cozinha.
  * `lastItemId` aponta a linha que recebeu a quantidade.
  */
 export function addItem(sale: Sale, input: NewItem, id: string): Sale {
@@ -161,7 +167,7 @@ export function addItem(sale: Sale, input: NewItem, id: string): Sale {
   if (input.command && sale.items.some((i) => !i.cancelled && i.command?.itemId === input.command!.itemId)) throw new Error("Este item da comanda já está na venda.");
   const same = input.unit === "UN" && !input.command && input.productId
     ? sale.items.find((i) => !i.cancelled && !i.command && i.unit === "UN" && i.productId === input.productId && i.unitCents === input.unitCents && i.description === input.description
-      && i.discountCents === 0 && i.surchargeCents === 0 && sameOptions(i.options, input.options ?? null))
+      && i.discountCents === 0 && i.surchargeCents === 0 && sameOptions(i.options, input.options ?? null) && !sentToTable(sale, i.id))
     : undefined;
   if (same) return { ...sale, items: sale.items.map((i) => (i === same ? { ...i, qtyMilli: i.qtyMilli + qtyMilli } : i)), lastItemId: same.id };
   const seq = sale.items.reduce((max, i) => Math.max(max, i.seq), 0) + 1;
@@ -187,7 +193,7 @@ export function removeItem(sale: Sale, id: string): Sale {
 
 export function cancelItem(sale: Sale, id: string, reason?: string): Sale {
   const next = mapItem(sale, id, (i) => ({ ...i, cancelled: true, ...(reason?.trim() ? { cancelReason: reason.trim().slice(0, 200) } : {}) }));
-  return next.items.some((i) => i.command && !i.cancelled) ? next : setFee(next, null); // sem comanda não há taxa
+  return next.table || next.items.some((i) => i.command && !i.cancelled) ? next : setFee(next, null); // sem comanda nem mesa não há taxa
 }
 
 export function setFee(sale: Sale, fee: Sale["fee"] | null): Sale {
@@ -198,6 +204,7 @@ export function setFee(sale: Sale, fee: Sale["fee"] | null): Sale {
 
 export function setQuantity(sale: Sale, id: string, qtyMilli: Milli): Sale {
   if (!Number.isInteger(qtyMilli) || qtyMilli <= 0) throw new RangeError("Quantidade inválida.");
+  if (sentToTable(sale, id)) throw new Error("Este item da mesa já foi para a cozinha: cancele e lance de novo.");
   return mapItem(sale, id, (i) => {
     if (i.command) throw new Error("Item de comanda: altere na própria comanda.");
     const next = { ...i, qtyMilli };
@@ -208,6 +215,7 @@ export function setQuantity(sale: Sale, id: string, qtyMilli: Milli): Sale {
 /** Troca as escolhas de um item já lançado (preço e descrição vêm de `configure`). */
 export function setOptions(sale: Sale, id: string, o: { options: ItemOptions; description: string; unitCents: Cents }): Sale {
   if (!Number.isInteger(o.unitCents) || o.unitCents < 0) throw new RangeError("Preço inválido.");
+  if (sentToTable(sale, id)) throw new Error("Este item da mesa já foi para a cozinha: cancele e lance de novo.");
   return mapItem(sale, id, (i) => {
     if (i.command) throw new Error("Item de comanda: altere na própria comanda.");
     const next = { ...i, ...o };
@@ -270,6 +278,7 @@ export const removePayment = (sale: Sale, id: string): Sale => ({ ...sale, payme
 export const setDocument = (sale: Sale, digits: string | null): Sale => ({ ...sale, document: digits });
 
 export const setService = (sale: Sale, service: Service | null): Sale => {
+  if (sale.table && service) throw new Error("Conta de mesa não leva cliente de entrega ou retirada.");
   const { service: _old, ...rest } = sale;
   return service ? { ...rest, service, customerName: service.customerName } : { ...rest, customerName: null };
 };
@@ -378,5 +387,11 @@ export function parseSale(input: unknown): Sale {
     for (const [itemId, q] of Object.entries(k)) if (ids.has(itemId)) kitchen[itemId] = int(q, "setores");
   }
   const parkedAt = typeof root.parkedAt === "string" && !Number.isNaN(Date.parse(root.parkedAt)) ? root.parkedAt.slice(0, 40) : undefined;
-  return { id: str(root.id, "id"), ...(parkedAt ? { parkedAt } : {}), ...(service ? { service } : {}), ...(fee ? { fee } : {}), ...(approval ? { approval } : {}), ...(coupon ? { coupon } : {}), ...(kitchen ? { kitchen } : {}), items, payments, document: doc as string | null, customerName: (name as string | null) ?? null, lastItemId: (last as string | null) ?? null };
+  let table: TableRef | undefined;
+  if (root.table != null) {
+    const t = o(root.table, "mesa");
+    table = { id: str(t.id, "mesa", 64), number: str(t.number, "mesa", 40), guests: Number.isSafeInteger(t.guests) && (t.guests as number) >= 0 && (t.guests as number) <= 99 ? (t.guests as number) : bad("pessoas") };
+    if (service) bad("mesa com entrega/retirada");
+  }
+  return { id: str(root.id, "id"), ...(parkedAt ? { parkedAt } : {}), ...(table ? { table } : {}), ...(service ? { service } : {}), ...(fee ? { fee } : {}), ...(approval ? { approval } : {}), ...(coupon ? { coupon } : {}), ...(kitchen ? { kitchen } : {}), items, payments, document: doc as string | null, customerName: (name as string | null) ?? null, lastItemId: (last as string | null) ?? null };
 }

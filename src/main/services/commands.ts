@@ -304,8 +304,12 @@ export async function listTables(c: Ctx): Promise<Table[]> {
   const q = new URLSearchParams({ restaurant: c.restaurantId, is_active: "true", page_size: "100" });
   try {
     const d = (await c.api.request("GET", `/tables/?${q}`)) as { results?: unknown };
-    const tables = ((Array.isArray(d.results) ? d.results : []) as Obj[]).map((r) => ({ id: str(r.id), number: str(r.number), sector: str(r.sector_name), status: str(r.status),
-      commands: ((Array.isArray(r.active_commands) ? r.active_commands : []) as Obj[]).map(toCommand) }));
+    const tables = ((Array.isArray(d.results) ? d.results : []) as Obj[]).map((r): Table => {
+      const o = r.current_order as Obj | null | undefined;
+      return { id: str(r.id), number: str(r.number), sector: str(r.sector_name), status: str(r.status), capacity: Number(r.capacity) > 0 ? Math.min(Number(r.capacity), 99) : 4,
+        commands: ((Array.isArray(r.active_commands) ? r.active_commands : []) as Obj[]).map(toCommand),
+        order: o && str(o.id) ? { id: str(o.id), guests: Number(o.guests) || 0, totalCents: cents(o.total), items: 0, here: false } : null };
+    });
     save(c.h, "tables.cache", tables);
     return tables;
   } catch (e) {
@@ -314,7 +318,7 @@ export async function listTables(c: Ctx): Promise<Table[]> {
     const cards = cached(c.h).map((x) => offlineCommand(c.h, x));
     return old.map((t) => {
       const here = cards.filter((x) => x.tableId === t.id && x.occupied);
-      return { ...t, status: here.length ? "occupied" : t.status, commands: here.length ? here : t.commands.map((x) => cards.find((y) => y.id === x.id) ?? { ...x, offline: true }) };
+      return { ...t, capacity: t.capacity || 4, order: t.order ? { ...t.order, offline: true } : null, status: here.length ? "occupied" : t.status, commands: here.length ? here : t.commands.map((x) => cards.find((y) => y.id === x.id) ?? { ...x, offline: true }) };
     });
   }
 }

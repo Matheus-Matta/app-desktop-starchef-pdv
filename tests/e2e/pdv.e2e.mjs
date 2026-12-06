@@ -18,7 +18,7 @@ const ACC = "aaaaaaaa-0000-4000-8000-000000000001", STORE = "bbbbbbbb-0000-4000-
 async function fakeBackend() {
   const p = (id, name, ean, cents, unit = "unit", over = {}) => ({ id: `cccccccc-0000-4000-8000-${id.padStart(12, "0")}`, name, internal_code: id, ean, current_price: (cents / 100).toFixed(2), pricing_unit: unit,
     is_active: true, restaurants: [STORE], available_for_counter: true, requires_variation: false, category_name: "Geral", ...over });
-  const b = { notes: [], hits: 0, pushed: [], terminal: new Set(), products: [p("101", "Refrigerante Cola 350 ml", "7891000100103", 650), p("102", "Água mineral 500 ml", "7891000200202", 350),
+  const b = { notes: [], hits: 0, pushed: [], terminal: new Set(), tables: [], tableSubmits: [], products: [p("101", "Refrigerante Cola 350 ml", "7891000100103", 650), p("102", "Água mineral 500 ml", "7891000200202", 350),
     p("301", "Buffet por kg", "", 6990, "kg"), p("900", "Pizza com variação", "7891000900906", 5000, "unit", { requires_variation: true, allows_notes: true, variations: [{ id: "vg", name: "Grande", price_delta: "15.00", is_active: true }], addons: [{ id: "ab", name: "Borda", price: "8.00", is_active: true }] })] };
   const server = createHttp((req, res) => {
     let raw = "";
@@ -41,7 +41,12 @@ async function fakeBackend() {
       if (path === "/cash-stations/") return page({ id: "st1", name: "Caixa 1", restaurant: STORE, operators: ["u1"] });
       if (path === "/payments/methods/") return page({ id: "m1", name: "Dinheiro", method_type: "cash", restaurant: STORE }, { id: "m2", name: "PIX", method_type: "pix", restaurant: STORE });
       if (path === "/cash-register/open/") { b.pushed.push(path); return send(201, { id: "rc1", status: b.cashStatus ?? "open" }); }
-      if (path === "/orders/submit/") { const o = JSON.parse(raw); b.pushed.push(path); return send(201, { order: { sequence: 1, total: o.expected_total, payment_status: "paid" } }); }
+      if (path === "/orders/submit/") {
+        const o = JSON.parse(raw);
+        if (o.order_type === "table" && !o.payments?.length) { b.tableSubmits.push(o); return send(201, { order: { id: o.id, status: "open" } }); } // pedido de mesa aberto: não é venda
+        b.pushed.push(path); return send(201, { order: { sequence: 1, total: o.expected_total, payment_status: "paid" } });
+      }
+      if (path === "/tables/") return page(...b.tables);
       const CARD = { id: "dddddddd-0000-4000-8000-000000000007", number: 7, code: "7000007", status: "occupied", pending_items: b.notes.length, pending_total: "0.00" };
       if (path === "/commands/") return page(...(!new URL(req.url, "http://x").searchParams.get("search") || [CARD.code, "7"].includes(new URL(req.url, "http://x").searchParams.get("search")) ? [CARD] : []));
       if (path === `/commands/${CARD.id}/items/`) {
@@ -202,7 +207,7 @@ try {
   });
   await step("renderer isolado: sem require/process e só a ponte tipada", async () => {
     assert.equal(await app.js("typeof require + typeof process"), "undefinedundefined");
-    assert.deepEqual(await app.js("Object.keys(window.starchef).sort()"), ["app", "approval", "barcode", "cash", "catalog", "commands", "config", "coupons", "customers", "display", "fiscal", "hardware", "kitchen", "orders", "printer", "reports", "sales", "scale", "session", "sync", "tef", "update"]);
+    assert.deepEqual(await app.js("Object.keys(window.starchef).sort()"), ["app", "approval", "barcode", "cash", "catalog", "commands", "config", "coupons", "customers", "display", "fiscal", "hardware", "kitchen", "orders", "printer", "reports", "sales", "scale", "session", "sync", "tables", "tef", "update"]);
   });
   await step("caixa aberto: a leitura entra na venda", async () => {
     await app.scan("7891000100103");
@@ -485,6 +490,15 @@ try {
     await app.key(" ", 0, 32);
     await items(4);
     assert.ok(await app.js("[...document.querySelectorAll('[data-dialog] button')].some((b) => b.textContent.includes('Enviar à cozinha') && b.dataset.action === 'send-to-kitchen') && [...document.querySelectorAll('[data-dialog] button')].some((b) => b.textContent.includes('Ir para pagamento'))"), "botões da comanda");
+    // cancelar item da comanda: o diálogo padrão, motivo obrigatório e sem senha
+    await app.js("document.querySelector('aside[aria-label=\"Itens da comanda\"] [aria-label^=\"Cancelar \"]').click()");
+    await app.until("!!document.querySelector('[data-approval]')", "diálogo Cancelar item");
+    assert.match(await app.js("(document.querySelector('[data-approval]').closest('[data-dialog]') ?? document.querySelector('[data-approval]')).textContent"), /Cancelar item/);
+    assert.equal(await app.js("!!document.querySelector('[data-approval] input[type=password]')"), false, "sem senha");
+    await app.js("document.querySelector('[data-dialog] footer [data-variant=danger]').click()");
+    assert.match(await app.js("document.querySelector('[data-approval] [role=alert]')?.textContent ?? ''"), /motivo/, "sem motivo não cancela");
+    await confirmReason();
+    await app.until("/cancelado/.test(document.querySelector('aside[aria-label=\"Itens da comanda\"]').textContent)", "comanda: item cancelado");
     await app.key("Escape");
     await app.key("Escape");
     assert.equal(await app.dialog(), null);
@@ -707,6 +721,68 @@ try {
     } finally {
       backend.printer = null;
     }
+  });
+  await step("pedido de mesa sem comanda: abre a mesa livre, pessoas preenchem as cadeiras, lança, cozinha, vai ao pagamento e volta à mesa", async () => {
+    const T5 = "aaaaaaaa-0000-4000-8000-000000000005";
+    backend.tables = [{ id: T5, number: "5", sector_name: "Salão", status: "free", capacity: 4, active_commands: [], current_order: null }];
+    const card = "document.querySelector('[data-table=\"5\"]')";
+    const money = "Number(document.querySelector('[aria-live=polite]').textContent.replace(/[^0-9]/g, ''))";
+    await app.key("F3");
+    assert.equal(await app.dialog(), "Mesas");
+    await app.until(`${card}?.querySelector('[data-seats]')?.dataset.seats === '0/4'`, "mesa 5 livre, 4 lugares");
+    await app.js(`${card}.querySelector('button[title^="Abrir a mesa"]').click()`);
+    await app.until("!!document.querySelector('[data-table-order=\"5\"]')", "tela do pedido da mesa");
+    assert.equal(await app.dialog(), "Mesa 5");
+    for (let i = 0; i < 2; i++) {
+      await app.js("document.querySelector('[aria-label=\"Mais uma pessoa\"]').click()");
+      await app.until(`document.querySelector('[data-guests]').dataset.guests === '${i + 1}'`, "pessoas");
+    }
+    assert.equal(await app.js("document.querySelector('[data-table-order] aside [data-chairs]').dataset.chairs"), "2/4", "2 das 4 cadeiras preenchidas");
+    await app.js("document.querySelector('[aria-label=\"Produto da mesa\"]').focus()");
+    await app.type("101");
+    await app.key("Enter");
+    await app.until("[...document.querySelectorAll('[data-table-item]')].some((li) => li.textContent.includes('Refrigerante') && li.textContent.includes('Não enviado'))", "item lançado, ainda não enviado");
+    // cancelar item ainda não enviado: o mesmo diálogo, com motivo, sem senha; não vai à cozinha
+    await app.js("document.querySelector('[aria-label=\"Produto da mesa\"]').focus()");
+    await app.type("102");
+    await app.key("Enter");
+    await app.until("[...document.querySelectorAll('[data-table-item]')].some((li) => li.textContent.includes('Água'))", "água lançada");
+    await app.js("[...document.querySelectorAll('[data-table-item]')].find((li) => li.textContent.includes('Água')).querySelector('[aria-label^=\"Cancelar \"]').click()");
+    await app.until("!!document.querySelector('[data-approval]')", "diálogo Cancelar item");
+    assert.match(await app.js("(document.querySelector('[data-approval]').closest('[data-dialog]') ?? document.querySelector('[data-approval]')).textContent"), /Cancelar item/);
+    assert.equal(await app.js("!!document.querySelector('[data-approval] input[type=password]')"), false, "sem senha");
+    await confirmReason();
+    await app.until("![...document.querySelectorAll('[data-table-item]')].some((li) => li.textContent.includes('Água'))", "água cancelada");
+    await app.js("document.querySelector('[data-table-order] [data-action=send-to-kitchen]').click()");
+    await app.until("[...document.querySelectorAll('[data-table-item]')].every((li) => li.textContent.includes('Cozinha'))", "item na cozinha");
+    await app.shot(join(tmpdir(), "starchef-pedido-de-mesa.png"));
+    for (let i = 0; i < 100 && !backend.tableSubmits.some((s) => s.kitchen); i++) await sleep(100);
+    const sent = backend.tableSubmits.find((s) => s.kitchen);
+    assert.deepEqual([sent?.order_type, sent?.table, sent?.guests, sent?.items.length], ["table", T5, 2, 1], "o StarChef recebe a mesa com as pessoas e o item, junto da rodada");
+    // a venda do caixa (rascunho recuperado no passo do layout) está aberta: a mesa não a atropela
+    await app.js("document.querySelector('[data-action=table-pay]').click()");
+    await app.until("/Termine ou guarde/.test(document.querySelector('[data-table-order] [role=alert]')?.textContent ?? '')", "pede para terminar a venda atual");
+    await app.key("Escape");
+    assert.equal(await app.dialog(), "Mesas", "Esc volta ao mapa de mesas");
+    await app.until(`${card}?.querySelector('[data-seats]')?.dataset.seats === '2/4' && ${card}.textContent.includes('2 pessoas')`, "mapa: ocupada, 2 pessoas");
+    await app.shot(join(tmpdir(), "starchef-mapa-de-mesas.png"));
+    await app.key("Escape");
+    await app.key("g", 2, 71); // guarda a venda do caixa
+    await app.until(`${money} === 0`, "caixa livre");
+    await app.key("F3");
+    await app.until(`!!${card}`, "mapa de mesas");
+    await app.js(`${card}.querySelector('button[title^="Abrir o pedido"]').click()`);
+    await app.until("!!document.querySelector('[data-table-order=\"5\"]')", "a mesa abre de novo, com o pedido");
+    await app.js("document.querySelector('[data-action=table-pay]').click()");
+    await app.until("!document.querySelector('[data-table-order]')", "foi para o pagamento");
+    for (let i = 0; i < 4 && (await app.dialog()); i++) await app.key("Escape");
+    await app.until("document.querySelector('[data-sale-table=\"5\"]')?.textContent.includes('2 pessoas')", "a venda é a conta da mesa 5");
+    await app.until(`${money} === 650`, "com o refrigerante");
+    await app.js("document.querySelector('[data-action=table-back]').click()");
+    await app.until(`${money} === 0`, "Voltar à mesa libera o caixa");
+    await app.key("F3");
+    await app.until(`${card}?.textContent.includes('2 pessoas') && ${card}.textContent.includes('6,50')`, "a conta continua na mesa");
+    await app.key("Escape");
   });
   console.log(`\n${steps.length} passos E2E ok`);
 } catch (error) {

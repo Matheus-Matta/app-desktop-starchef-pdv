@@ -186,7 +186,7 @@ function registerIpc(s: SessionService) {
   const tef = startTef(handle as unknown as Register, s, () => win);
   sync = new CommercialSync({ current: () => s.context(), secrets: sealed, cashProof: (remote, nonce) => s.cashProof(remote, nonce), simulated: () => f.simulated(), onChange: () => { if (win && !win.isDestroyed()) win.webContents.send("sync:change"); } });
   registerBusinessIpc(handle as unknown as Register, s, {
-    onSale: (h, sale) => { f.service.onSale(h, sale); hw.kitchen.onSale(h, sale); }, sync, printCommand: (h, o) => hw.kitchen.printCommand(h, o), cancelNote: (h, id, reason) => f.service.cancel(h, id, reason),
+    onSale: (h, sale) => { f.service.onSale(h, sale); hw.kitchen.onSale(h, sale); }, sync, printCommand: (h, o) => hw.kitchen.printCommand(h, o), printTable: (h, sale, label, only) => hw.kitchen.sendTable(h, sale, label, only), cancelNote: (h, id, reason) => f.service.cancel(h, id, reason),
     seal: (id, secret) => sealed.set(id, secret),
     cashPaper: { auto: (d) => hw.print.autoCash(d, s.info()?.terminal ?? ""), print: (d) => hw.print.cash(d, s.info()?.terminal ?? "", true) },
     afterSale: (id) => {

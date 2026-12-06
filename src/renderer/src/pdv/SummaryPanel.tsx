@@ -18,6 +18,8 @@ type Props = {
   items?: ReactNode;
   /** "Enviar para os setores": quantos itens (novos ou cancelados) faltam ir às impressoras dos setores. */
   toSectors: number; sending: boolean; onSectors: () => void;
+  /** Conta de mesa: desistir de cobrar agora, ela volta para a mesa. */
+  onTableBack?: () => void;
 };
 
 const KIND = { delivery: "Entrega: ", takeaway: "Retirada: ", counter: "" } as const;
@@ -37,10 +39,18 @@ export default function SummaryPanel(p: Props) {
           <div className="eyebrow">Total da venda{withItems && <span className="mt-0.5 block text-left normal-case">{t.count} {t.count === 1 ? "item" : "itens"}</span>}</div>
           <div className={cx("num leading-none font-extrabold text-strong", withItems ? "text-[34px] short:text-[28px]" : "text-[44px] short:text-[34px]")} aria-live="polite">{brl(t.total)}</div>
         </div>
-        <button type="button" onClick={p.onCustomer} className={cx(line, lineTone(!!service))}>
-          <i className={service?.kind === "delivery" ? "pi pi-truck" : service ? "pi pi-user" : "pi pi-user-plus"} />
-          <span className="min-w-0 flex-1 truncate text-left" title={service?.addressText}>{service ? `${KIND[service.kind]}${service.customerName}` : "Cliente, retirada ou entrega"}</span><Kbd>{keyOf("sale-customer")}</Kbd>
-        </button>
+        {sale.table ? (
+          <div data-sale-table={sale.table.number} className={cx(line, "border-secondary-border bg-secondary-subtle text-strong")}>
+            <i className="pi pi-table text-secondary-text" />
+            <span className="min-w-0 flex-1 truncate">Mesa {sale.table.number}{sale.table.guests > 0 && ` · ${sale.table.guests} ${sale.table.guests === 1 ? "pessoa" : "pessoas"}`}</span>
+            <button type="button" data-action="table-back" title="Não cobrar agora: a conta volta para a mesa (F3)" onClick={p.onTableBack} className="rounded-md px-2 py-0.5 text-[12px] font-bold text-secondary-text hover:bg-hover">Voltar à mesa</button>
+          </div>
+        ) : (
+          <button type="button" onClick={p.onCustomer} className={cx(line, lineTone(!!service))}>
+            <i className={service?.kind === "delivery" ? "pi pi-truck" : service ? "pi pi-user" : "pi pi-user-plus"} />
+            <span className="min-w-0 flex-1 truncate text-left" title={service?.addressText}>{service ? `${KIND[service.kind]}${service.customerName}` : "Cliente, retirada ou entrega"}</span><Kbd>{keyOf("sale-customer")}</Kbd>
+          </button>
+        )}
         <button type="button" onClick={p.onDocument} className={cx(line, lineTone(!!sale.document))}>
           <i className="pi pi-id-card" /><span className="min-w-0 flex-1 truncate text-left">{sale.document ? `Na nota: ${sale.document}` : "CPF/CNPJ na nota"}</span><Kbd>{keyOf("document")}</Kbd>
         </button>

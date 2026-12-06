@@ -169,6 +169,7 @@ export function usePdv(canDiscount: boolean) {
   const park = useCallback((message?: string) => {
     const { sale, parked } = ref.current;
     if (sale.items.length === 0) return say("warning", "Não há venda para guardar.");
+    if (sale.table) return say("warning", `É a conta da mesa ${sale.table.number}: use Voltar à mesa.`);
     commit({ sale: S.newSale(uid()), parked: [...parked, { ...sale, parkedAt: new Date().toISOString() }] });
     setSelected(null);
     say("success", message ?? "Venda guardada. Ctrl + Shift + G retoma.");
@@ -182,6 +183,25 @@ export function usePdv(canDiscount: boolean) {
     const { parkedAt: _, ...back } = found;
     commit({ sale: back, parked: parked.filter((x) => x.id !== id) });
     say("success", "Venda recuperada.");
+  }, [commit, say]);
+
+  /** A conta da mesa vem para a venda (pagamento). Só com a venda atual vazia. */
+  const adopt = useCallback((s: S.Sale) => {
+    if (ref.current.sale.items.length > 0 && ref.current.sale.id !== s.id) return false;
+    commit({ ...ref.current, sale: s });
+    setSelected(null);
+    return true;
+  }, [commit]);
+
+  /** Desistiu de cobrar a mesa agora: a venda (com o que mudou aqui) volta para a mesa e o caixa fica livre. */
+  const backToTable = useCallback(async () => {
+    const s = ref.current.sale;
+    if (!s.table) return;
+    const r = await window.starchef.tables.giveBack(s).catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
+    if (!r.ok) return say("warning", r.error);
+    commit({ ...ref.current, sale: S.newSale(uid()) });
+    setSelected(null);
+    say("success", `Mesa ${s.table.number} de volta: continua nas mesas (F3).`);
   }, [commit, say]);
 
   const discard = useCallback(() => {
@@ -242,5 +262,5 @@ export function usePdv(canDiscount: boolean) {
     return r?.ok ? r.data : null;
   }, [say]);
 
-  return { reprice, productOf, setBarcode, sale: state.sale, parked: state.parked, ready, cash, pending, openings, feedback, selected, setSelected, say, refresh, apply, undo, add, submitCode, park, recover, discard, finish };
+  return { reprice, productOf, setBarcode, sale: state.sale, parked: state.parked, ready, cash, pending, openings, feedback, selected, setSelected, say, refresh, apply, undo, add, submitCode, park, recover, discard, finish, adopt, backToTable };
 }
