@@ -7,7 +7,7 @@ import * as t from "../database/schema.ts";
 import { audit, DomainError, enqueue, nowIso, terminalId } from "./common.ts";
 import { loadReference } from "../backend/reference.ts";
 import { claimTef } from "../tef/service.ts";
-import { currentCash } from "./cash.ts";
+import { currentCash, openingWaits } from "./cash.ts";
 import { settleTableSale } from "./tableOrders.ts";
 
 export type CompletedSale = { id: string; number: number; totalCents: number; changeCents: number; duplicate: boolean };
@@ -25,6 +25,7 @@ export function completeSale(h: Handle, raw: unknown, operatorId: string | null 
     if (!canFinalize(sale)) throw new DomainError("Venda não está totalmente paga.");
     const cash = currentCash(tx);
     if (!cash) throw new DomainError("Abra o caixa antes de vender.");
+    if (openingWaits(h, cash.id)) throw new DomainError("A abertura do caixa tem diferença no fundo de troco e espera autorização: autorize na página do Caixa antes de vender.");
     claimTef(h, sale); // mesma transação: venda recusada devolve a cobrança a "aprovada"
     if (sale.fee?.on && sale.fee.bp !== (loadReference(h).feeBp ?? 0)) throw new DomainError("A taxa de serviço da loja mudou. Retire a taxa e inclua de novo.");
     const tt = totals(sale);

@@ -76,7 +76,7 @@ function CashLock({ onOpen, onMore }: { onOpen: () => void; onMore: () => void }
   );
 }
 /** Abertura com diferença esperando autorização: bloqueia o PDV e pede observação e senha do restaurante. */
-function OpeningLock({ opening, hasPassword, onDone, onMore, onSync }: { opening: { id: string; openedAt: string; current: boolean; kind: "opening" | "closing" }; hasPassword: boolean; onDone: () => void; onMore: () => void; onSync: () => void }) {
+function OpeningLock({ opening, hasPassword, onDone, onMore, onSync }: { opening: { id: string; openedAt: string; current: boolean; kind: "opening" | "closing"; differenceCents: number | null }; hasPassword: boolean; onDone: () => void; onMore: () => void; onSync: () => void }) {
   const [reason, setReason] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -95,7 +95,7 @@ function OpeningLock({ opening, hasPassword, onDone, onMore, onSync }: { opening
   const at = new Date(opening.openedAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
   const submit = async () => {
     if (busy) return;
-    const why = reason.replace(/s+/g, " ").trim();
+    const why = reason.replace(/\s+/g, " ").trim();
     if (why.length < 3) return setError(`Escreva a observação (por que ${closing ? "a contagem" : "o troco"} não confere).`);
     if (hasPassword && !password) return setError("Digite a senha do restaurante.");
     setBusy(true);
@@ -120,6 +120,11 @@ function OpeningLock({ opening, hasPassword, onDone, onMore, onSync }: { opening
       <form onSubmit={(e) => { e.preventDefault(); void submit(); }} className="flex w-[min(480px,100%)] flex-col gap-3 rounded-2xl border border-line bg-card px-8 py-7 shadow-panel short:py-5">
         <span className="mx-auto mb-1 grid size-16 place-items-center rounded-2xl bg-warning-subtle text-[30px] text-warning-text"><i className="pi pi-lock" /></span>
         <h2 className="text-center text-[22px] font-extrabold text-strong">{closing ? "Autorize o fechamento do caixa" : "Autorize a abertura do caixa"}</h2>
+        {!!opening.differenceCents && (
+          <p className="text-center text-[15px] font-bold text-strong" data-difference={opening.differenceCents}>
+            Diferença: <span className={opening.differenceCents < 0 ? "text-danger-text" : "text-success-text"}>{opening.differenceCents > 0 ? "+" : ""}{brl(opening.differenceCents)} ({opening.differenceCents > 0 ? "sobra" : "falta"})</span>
+          </p>
+        )}
         <p className="text-center text-[13.5px] text-muted">
           {closing
             ? <>O valor contado no fechamento do turno aberto em {at} não confere com o esperado. O StarChef só libera o caixa (e as vendas dos turnos seguintes) depois da autorização, e o PDV fica bloqueado até lá.</>
@@ -557,8 +562,9 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
         <span className="hidden min-w-0 items-center gap-1.5 whitespace-nowrap xl:inline-flex"><i className="pi pi-user text-[11px] text-nav-muted" /> <span className="max-w-[140px] truncate">{session.name}</span></span>
         <span className="num hidden items-center gap-1.5 whitespace-nowrap 2xl:inline-flex" title="Terminal" data-terminal><i className="pi pi-desktop text-[11px] text-nav-muted" /> T-{session.terminal}</span>
         <div className="ml-auto flex shrink-0 items-center gap-1 xl:gap-1.5">
-          <span className={cx("inline-flex items-center gap-1.5 px-1.5 font-semibold whitespace-nowrap", session.mode === "online" ? "text-success-text" : session.mode === "offline" ? "text-warning-text" : "text-danger-text")}>
-            <i className={session.mode === "online" ? "pi pi-wifi" : "pi pi-exclamation-triangle"} /> {session.mode === "online" ? "Online" : session.mode === "offline" ? "Offline" : "Sessão vencida: entre de novo"}
+          <span title={session.mode === "online" ? (session.live ? "Canal ao vivo conectado: cadastros, comandas e mesas chegam sozinhos" : "Canal ao vivo desligado: só o Sincronizar (Ctrl + R) atualiza cadastros, comandas e mesas") : undefined}
+            data-live={session.live ? "on" : "off"} className={cx("inline-flex items-center gap-1.5 px-1.5 font-semibold whitespace-nowrap", session.mode === "online" ? "text-success-text" : session.mode === "offline" ? "text-warning-text" : "text-danger-text")}>
+            <i className={session.mode === "online" ? "pi pi-wifi" : "pi pi-exclamation-triangle"} /> {session.mode === "online" ? (session.live ? "Online · ao vivo" : "Online") : session.mode === "offline" ? "Offline" : "Sessão vencida: entre de novo"}
           </span>
           <button type="button" title="Nota fiscal" onClick={() => setDlg("fiscal")}>
             <Tag tone={!fiscal ? "neutral" : fiscal.pending ? "warning" : fiscal.ready ? "success" : "neutral"}>Fiscal: {!fiscal ? "—" : fiscal.pending ? `${fiscal.pending} pendente${fiscal.pending > 1 ? "s" : ""}` : fiscal.ready ? "ok" : fiscal.enabled ? "com problema" : "desligado"}</Tag>

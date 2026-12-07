@@ -166,7 +166,7 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
     if (grams === undefined && p.unit === "KG" && !qty.trim()) return setWeighing({ product: p, options });
     const q = grams ?? (qty.trim() ? parseQty(qty) : 1000);
     if (!q || !current) return setError("Quantidade inválida.");
-    if (await act(window.starchef.commands.launch(current.command.id, { productId: p.id, qtyMilli: q, options }), (d) => (d.offline ? `${p.description} guardado aqui: vai ao StarChef quando a conexão voltar.` : `${p.description} lançado.`))) { setProduct(""); setQty(""); }
+    if (await act(window.starchef.commands.launch(current.command.id, { productId: p.id, qtyMilli: q, options }), () => `${p.description} lançado.`)) { setProduct(""); setQty(""); }
     launchedAt.current = Date.now();
   };
   const submitProduct = async () => {
@@ -224,7 +224,7 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
     if (!noting || !current) return;
     const { item, text: note } = noting;
     setNoting(null);
-    await act(window.starchef.commands.editNote(current.command.id, item.id, note), (d) => (d.offline ? "Observação guardada: vai ao StarChef quando a conexão voltar." : "Observação salva."));
+    await act(window.starchef.commands.editNote(current.command.id, item.id, note), () => "Observação salva.");
     setTimeout(() => productInput.current?.focus());
   };
   /** Enter com o campo do produto vazio: leva os itens para a venda e abre o pagamento. */
@@ -235,7 +235,7 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
     if (e.repeat || working.current || Date.now() - launchedAt.current < 700) return;
     charge(true);
   };
-  const sendKitchen = () => current && void act(window.starchef.commands.kitchen(current.command.id), (d) => (d.printed ? (d.offline ? "Impressa na cozinha por este terminal; o StarChef recebe quando a conexão voltar." : "Enviada à cozinha e impressa nas impressoras do setor.") : !d.offline ? "Enviada à cozinha." : "Guardada: a cozinha só recebe quando a conexão voltar. Avise a cozinha."));
+  const sendKitchen = () => current && void act(window.starchef.commands.kitchen(current.command.id), (d) => (d.printed ? "Enviada à cozinha e impressa nas impressoras do setor." : "Enviada à cozinha: sem impressora do setor neste terminal, o StarChef imprime quando receber a rodada."));
   const back = () => { seq.current++; setCurrent(null); setVoiding(null); setNoting(null); setError(null); void (tab === "tables" ? loadTables() : loadList()); };
   const shown = list.filter((c) => show === "all" || c.occupied === (show === "busy"));
   const title = current ? `Comanda ${current.command.number}${current.command.table ? ` — mesa ${current.command.table}` : ""}` : tab === "tables" ? "Mesas" : "Comandas";
@@ -259,7 +259,6 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
               <Input autoFocus data-search className="ml-auto max-w-[240px]" aria-label="Comanda" placeholder="Leia ou digite a comanda" value={text} autoComplete="off" onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void find(); } }} />
             </div>
-            {list.some((c) => c.offline) && <p className="mb-2 text-[12.5px] font-semibold text-warning-text"><i className="pi pi-wifi mr-1.5" />Sem conexão: comandas como estavam no último contato com o StarChef.</p>}
             {moving && <p className="mb-2 text-[13px] font-semibold text-brand-text">Transferir a mesa {moving.number}: escolha a mesa de destino. <button type="button" className="underline" onClick={() => setMoving(null)}>Desistir</button></p>}
             <div className={cx("grid gap-3", tab === "tables" ? "grid-cols-[repeat(auto-fill,minmax(200px,1fr))]" : "grid-cols-[repeat(auto-fill,minmax(176px,1fr))]")}>
               {tab === "commands" && shown.length === 0 && <p className="col-span-full p-4 text-center text-[13px] text-muted">{busy ? "Consultando…" : show === "busy" ? "Nenhuma comanda em uso." : "Nenhuma comanda."}</p>}
@@ -293,7 +292,7 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
               <aside aria-label="Itens da comanda" className="flex w-[340px] shrink-0 flex-col border-l border-line bg-sunken/40 xl:w-[400px]">
                 <div className="flex shrink-0 items-center gap-2 border-b border-line-subtle px-3 py-2.5">
                   <span className="min-w-0 flex-1"><span className="eyebrow block">Comanda</span><strong className="num text-[22px] leading-none font-black text-strong">{current.command.number}</strong></span>
-                  <select aria-label="Mesa" disabled={current.command.offline} className="input max-w-[150px]" value={current.command.tableId ?? ""} onFocus={() => { if (tables.length === 0) void call(window.starchef.commands.tables()).then((d) => { if (d) setTables(byNumber(d)); }); }}
+                  <select aria-label="Mesa" className="input max-w-[150px]" value={current.command.tableId ?? ""} onFocus={() => { if (tables.length === 0) void call(window.starchef.commands.tables()).then((d) => { if (d) setTables(byNumber(d)); }); }}
                     onChange={(e) => void act(window.starchef.commands.linkTable(current.command.id, e.target.value || null), "Mesa alterada.")}>
                     <option value="">Sem mesa</option>
                     {current.command.tableId && !tables.some((m) => m.id === current.command.tableId) && <option value={current.command.tableId}>Mesa {current.command.table}</option>}
@@ -327,7 +326,6 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
                   </ul>
                 )}
                 <div className="flex shrink-0 flex-col gap-2 border-t border-line-subtle p-3">
-                  {current.command.offline && <p className="text-[12px] font-semibold text-warning-text">Sem conexão: itens do último contato. Dá para lançar, mandar à cozinha e cobrar (o StarChef confere quando a conexão voltar). Trocar de mesa e cancelar item esperam o StarChef.</p>}
                   {note && !error && <p className="text-[12.5px] font-semibold text-success-text">{note}</p>}
                   {error && <p role="alert" className="text-[12.5px] font-semibold text-danger-text">{error}</p>}
                   <div className="flex items-baseline justify-between rounded-lg bg-card px-3 py-2">
@@ -338,8 +336,8 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
                     Enviar à cozinha{unsent > 0 && ` (${unsent})`} <Kbd className="text-inherit">{keyOf("send-to-kitchen")}</Kbd>
                   </Button>
                   <span className="grid grid-cols-[auto_1fr] gap-2">
-                    <Button variant="ghost" title="Leva os itens marcados para a venda, sem abrir o pagamento" disabled={!current.command.offline && current.items.some((i) => i.waiting)} onClick={() => charge(false)}>Só incluir</Button>
-                    <Button variant="success" icon="pi pi-wallet" data-action="command-pay" disabled={!current.command.offline && current.items.some((i) => i.waiting)} onClick={() => charge(true)}>Ir para pagamento</Button>
+                    <Button variant="ghost" title="Leva os itens marcados para a venda, sem abrir o pagamento" onClick={() => charge(false)}>Só incluir</Button>
+                    <Button variant="success" icon="pi pi-wallet" data-action="command-pay" onClick={() => charge(true)}>Ir para pagamento</Button>
                   </span>
                 </div>
               </aside>

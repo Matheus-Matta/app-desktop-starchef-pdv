@@ -7,7 +7,7 @@ import { fetchReference, saveReference } from "../src/main/backend/reference.ts"
 import { open } from "../src/main/database/index.ts";
 import { ascii, drawerPulse, qrCode, ticket } from "../src/main/hardware/printers/escpos.ts";
 import { danfe, saleReceipt, wrap } from "../src/main/hardware/printers/receipts.ts";
-import { PrintService } from "../src/main/hardware/printers/service.ts";
+import { fit, PrintService } from "../src/main/hardware/printers/service.ts";
 import { PrinterError, send } from "../src/main/hardware/printers/transport.ts";
 import type { Snapshot } from "../src/main/fiscal/ini.ts";
 import { openCash } from "../src/main/services/cash.ts";
@@ -255,4 +255,17 @@ test("impressora com falha avisa, não trava a fila e reimprime depois", async (
   await r.svc.reprint(r.h);
   assert.ok(r.jobs[0]!.includes("2a VIA"));
   assert.equal(has(r.jobs[0]!, [0x1b, 0x70]), false, "reimprimir não abre a gaveta");
+});
+
+test("comprovante de cancelamento do StarChef (48 colunas) na largura desta impressora: centraliza, valor à direita, nada quebra no meio", () => {
+  const t = ["LOJA DO ZE".padStart(29).padEnd(48), "-".repeat(48), "Pedido nº 77", "2 x Refrigerante lata 350ml gelado".padEnd(40) + "13.00".padStart(8), "TOTAL CANCELADO".padEnd(42) + "13.00".padStart(6), "Motivo: cliente desistiu da compra e foi embora agora"].join("\n");
+  const out = fit(t, 32).split("\n");
+  assert.ok(out.every((l) => l.length <= 32), out.join("|"));
+  assert.equal(out[0], `${" ".repeat(11)}LOJA DO ZE`);
+  assert.equal(out[1], "-".repeat(32));
+  assert.equal(out[3], "2 x Refrigerante lata 350m 13.00");
+  assert.equal(out[4], "TOTAL CANCELADO            13.00");
+  assert.deepEqual(out.slice(5), ["Motivo: cliente desistiu da comp", "ra e foi embora agora"]);
+  const wide = t.split("\n").slice(0, -1).join("\n"); // o StarChef corta cada linha em 48
+  assert.equal(fit(wide, 48), wide.split("\n").map((l) => l.trimEnd()).join("\n"), "na largura do StarChef fica como veio");
 });

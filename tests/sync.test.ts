@@ -7,6 +7,7 @@ import { methodFor, saveReference } from "../src/main/backend/reference.ts";
 import { open } from "../src/main/database/index.ts";
 import { update } from "../src/main/fiscal/documents.ts";
 import { addMovement, closeCash, openCash } from "../src/main/services/cash.ts";
+import { enqueue, type Q } from "../src/main/services/common.ts";
 import { completeSale } from "../src/main/services/sales.ts";
 import { CommercialSync } from "../src/main/sync/commercial.ts";
 import type { Reference } from "../src/shared/ipc.ts";
@@ -21,12 +22,13 @@ type Call = { method: string; path: string; body: Record<string, unknown>; key?:
 function rig() {
   const h = open(":memory:"), calls: Call[] = [], clock = { t: Date.parse("2026-11-24T15:00:00Z") }, op = { id: "u1" };
   saveReference(h, REF);
-  const b = { fail: null as null | ((c: Call) => Error | null), openStatus: "open", remoteStatus: "open", total: "", paid: "paid", current: null as Record<string, unknown> | null };
+  const b = { fail: null as null | ((c: Call) => Error | null), openStatus: "open", remoteStatus: "open", total: "", paid: "paid", current: null as Record<string, unknown> | null, methods: [] as Record<string, unknown>[] };
   const api = { request: async (method: string, path: string, body: Record<string, unknown>, key?: string) => {
     const c = { method, path, body, key };
     calls.push(c);
     const e = b.fail?.(c);
     if (e) throw e;
+    if (path.startsWith("/payments/methods/")) return { results: b.methods };
     if (path === "/cash-register/open/") return { id: "rc1", status: b.openStatus, cash_station: body.cash_station };
     if (path.startsWith("/cash-register/current/")) { if (b.current) return b.current; throw new ApiError(404, "nada"); }
     if (path === "/orders/submit/") return { order: { sequence: 77, total: b.total || body.expected_total, payment_status: b.paid } };
@@ -60,7 +62,7 @@ test("caixa, venda, sangria e fechamento: o caixa em ordem (a venda em paralelo)
   assert.deepEqual(r.calls[0]!.body, { cash_station: "st", opening_amount: "100.00" });
   for (const i of [0, 1, 3]) assert.match(r.calls[i]!.key!, /^[0-9a-f-]{36}$/);
   const b = r.calls[2]!.body as { id: string; items: unknown[]; payments: Record<string, unknown>[]; close: unknown; expected_total: string; order_type: string };
-  assert.deepEqual([b.id, b.order_type, b.expected_total, b.items, b.close], ["v1", "counter", "13.00", [{ id: "v1i", product: "p", quantity: "2" }], { discount: "0.00", service_fee_enabled: false }]);
+  assert.deepEqual([b.id, b.order_type, b.expected_total, b.items, b.close], ["v1", "counter", "13.00", [{ id: "v1i", product: "p", quantity: "2", unit_price: "6.50" }], { discount: "0.00", service_fee_enabled: false }]);
   assert.deepEqual([b.payments[0]!.id, b.payments[0]!.amount, b.payments[0]!.payment_method, b.payments[0]!.cash_register], ["v1p", "20.00", "m-cash", "rc1"]);
   assert.deepEqual(r.calls[3]!.body, { actual_amount: "108.00" });
   await r.run(1e9);
@@ -79,7 +81,8 @@ test("peso, desconto, acréscimo, CPF e cartão no corpo da venda; item cancelad
   completeSale(r.h, s, "u1");
   await r.run();
   const b = r.calls[1]!.body as { items: unknown; close: unknown; payments: Record<string, unknown>[] };
-  assert.deepEqual(b.items, [{ id: "i1", product: "k", weight_kg: "0.450" }, { id: "i2", product: "p", quantity: "1" }]);
+  assert.deepEqual(b.items, [{ id: "i1", product: "k", weight_kg: "0.450", unit_price: "69.90" }, { id: "i2", product: "p", quantity: "1", unit_price: "6.50" }]);
+  assert.equal((r.calls[1]!.body as { precos_do_terminal?: boolean }).precos_do_terminal, true, "venda paga aqui: vale o preço cobrado");
   assert.deepEqual(b.close, { discount: "0.46", service_fee_enabled: true, service_fee: "0.50", fiscal_customer_cpf: "52998224725" });
   assert.deepEqual([b.payments[0]!.card_subtype, b.payments[0]!.payment_method], ["debit", "m-deb"]);
 });
@@ -139,6 +142,38 @@ test("500 numa operação não impede as seguintes; 503 para a fila", async () =
     await r.run();
     assert.equal(r.status()[2], `sale.completed:${sent ? "sent" : "pending"}`);
   }
+});
+
+test("comanda cobrada depois de cancelar um item dela sem rede: a venda espera o cancelamento chegar (lá o item ainda está)", async () => {
+  const r = rig();
+  r.cash();
+  const card = "dddddddd-0000-4000-8000-000000000007";
+  enqueue(r.h.db as unknown as Q, { eventType: "command.void", entityType: "command", entityId: card, operatorId: "u1", payload: { itemId: "x", reason: "errado" } });
+  completeSale(r.h, addPayment(addItem(newSale("v1"), { productId: "p", code: "1", description: "Cola", unit: "UN", unitCents: 650, command: { id: card, itemId: "ci", label: "7" } }, "i"), "cash", 650, "pg"), "u1");
+  r.b.fail = (c) => (c.path.endsWith("/void/") ? new OfflineError("x", 500) : null);
+  await r.run();
+  assert.deepEqual(r.status(), ["cash.opened:sent", "command.void:failed", "sale.completed:pending"]);
+  assert.match(r.sync.list(r.h).find((i) => i.type === "sale.completed")!.reason!, /cancelamento/);
+  assert.ok(!r.calls.some((c) => c.path === "/orders/submit/"));
+  r.b.fail = null;
+  await r.run(1e9);
+  await r.run(1e9);
+  assert.deepEqual(r.status(), ["cash.opened:sent", "command.void:sent", "sale.completed:sent"]);
+});
+
+test("fechamento espera o cancelamento de item feito antes dele (sem senha, só vale com o caixa aberto lá)", async () => {
+  const r = rig();
+  r.cash();
+  enqueue(r.h.db as unknown as Q, { eventType: "table.void", entityType: "table_order", entityId: "aaaaaaaa-0000-4000-8000-000000000077", operatorId: "u1", payload: { itemId: "i1", reason: "errado" } });
+  closeCash(r.h, { countedCents: 0, operatorId: "u1" });
+  r.b.fail = (c) => (c.path.endsWith("/void/") ? new OfflineError("x", 500) : null);
+  await r.run();
+  assert.deepEqual(r.status(), ["cash.opened:sent", "table.void:failed", "cash.closed:pending"]);
+  assert.match(r.sync.list(r.h).find((i) => i.type === "cash.closed")!.reason!, /cancelamentos de item/);
+  assert.ok(!r.calls.some((c) => c.path.endsWith("/close/")));
+  r.b.fail = null;
+  await r.run(1e9);
+  assert.deepEqual(r.status(), ["cash.opened:sent", "table.void:sent", "cash.closed:sent"]);
 });
 
 test("fechamento espera as vendas que ainda vão; a recusada não trava o caixa", async () => {
@@ -205,16 +240,23 @@ test("sessão vencida para a fila sem bloquear nada", async () => {
   assert.deepEqual(r.status(), ["cash.opened:pending"]);
 });
 
-test("total ou pagamento diferente no StarChef não passa por enviado", async () => {
-  for (const set of [(b: ReturnType<typeof rig>["b"]) => { b.total = "12.99"; }, (b: ReturnType<typeof rig>["b"]) => { b.paid = "partial"; }]) {
-    const r = rig();
-    set(r.b);
-    r.cash();
-    r.sell();
-    await r.run();
-    assert.equal(r.status()[1], "sale.completed:blocked");
-    assert.match(r.reason(), /Confira o pedido 77/);
-  }
+test("pagamento incompleto no StarChef não passa por enviado; pago com outro total (venda assinada) é enviada, com registro", async () => {
+  const r = rig();
+  r.b.paid = "partial";
+  r.cash();
+  r.sell();
+  await r.run();
+  assert.equal(r.status()[1], "sale.completed:blocked");
+  assert.match(r.reason(), /Confira o pedido 77/);
+  // A venda existe e está paga lá: reenviar não mudaria nada, e "Recusada" para sempre seria mentira.
+  const s = rig();
+  s.b.total = "12.99";
+  s.cash();
+  s.sell();
+  await s.run();
+  assert.equal(s.status()[1], "sale.completed:sent");
+  const a = s.h.raw.prepare("SELECT detail FROM audit_logs WHERE action='sale.total_diverged'").get() as { detail: string } | undefined;
+  assert.match(a?.detail ?? "", /StarChef R\$ 12\.99, aqui R\$ 13\.00 \(pedido 77\)/);
 });
 
 function note(r: ReturnType<typeof rig>, status: string, xml: string | null) {
@@ -317,4 +359,156 @@ test("Refazer a venda recusada porque o produto mudou: cadastro de agora, mesmo 
   await r.run();
   const b2 = r.calls.at(-1)!.body as { close: Record<string, unknown>; expected_total: string };
   assert.deepEqual([b2.expected_total, b2.close.discount], ["6.50", "0.50"]);
+});
+
+test("F9 em páginas, pela data: pendentes, enviadas ou todas; mais recentes ou mais antigas primeiro", async () => {
+  const r = rig();
+  r.cash();
+  for (let i = 0; i < 130; i++) {
+    r.sell(`v${String(i).padStart(3, "0")}`);
+    r.h.raw.prepare("UPDATE sync_outbox SET created_at=? WHERE entity_id=?").run(new Date(Date.UTC(2026, 11, 1, 0, i)).toISOString(), `v${String(i).padStart(3, "0")}`);
+  }
+  const all = r.sync.page(r.h, { filter: "open", pageSize: 50 });
+  assert.deepEqual([all.total, all.pages, all.items.length], [131, 3, 50], "mais de 100: todas aparecem, em páginas");
+  const last = r.sync.page(r.h, { filter: "open", pageSize: 50, page: 3 });
+  assert.equal(last.items.length, 31);
+  const newest = r.sync.page(r.h, { filter: "all", order: "newest", pageSize: 10 }).items.map((i) => i.createdAt);
+  assert.deepEqual(newest, [...newest].sort().reverse());
+  const oldest = r.sync.page(r.h, { filter: "all", order: "oldest", pageSize: 10 }).items;
+  assert.equal(oldest[0]!.createdAt, "2026-12-01T00:00:00.000Z");
+  assert.equal(r.sync.page(r.h, { page: 99, pageSize: 50 }).page, 3, "página além da última vira a última");
+  await r.run();
+  assert.equal(r.sync.page(r.h, { filter: "open" }).total, 0);
+  assert.equal(r.sync.page(r.h, { filter: "sent" }).total, 131);
+});
+
+test("venda presa num caixa já fechado: 'Enviar no caixa aberto' manda no turno de agora sem mexer na venda daqui", async () => {
+  const r = rig();
+  const first = r.cash();
+  r.sell("v1");
+  r.sell("v2");
+  r.b.fail = (c) => (c.body?.id === "v1" ? new ApiError(400, "preço mudou") : null);
+  await r.run();
+  closeCash(r.h, { countedCents: 12600, operatorId: "u1" });
+  await r.run(1e9);
+  // agora o StarChef recusa a venda: o caixa dela fechou lá
+  r.b.fail = (c) => ((c.body?.payments as { cash_register?: string }[] | undefined)?.[0]?.cash_register === "rc1" ? new ApiError(400, "A sessão de caixa usada neste pagamento não está mais aberta para este operador.") : null);
+  const v1 = () => r.sync.page(r.h, { filter: "open" }).items.find((i) => i.type === "sale.completed")!;
+  assert.equal(v1().move, false, "sem caixa aberto, não há para onde ir");
+  assert.throws(() => r.sync.moveToOpenCash(r.h, v1().id, "u1"), /Abra o caixa/);
+  const second = r.cash();
+  assert.notEqual(second.id, first.id);
+  assert.equal(v1().move, true);
+  r.b.fail = (c) => (c.path === "/cash-register/open/" ? null : (c.body?.payments as { cash_register?: string }[] | undefined)?.[0]?.cash_register === "rc1" && c.body?.id === "v1" ? new ApiError(400, "não está mais aberta") : null);
+  assert.match(r.sync.moveToOpenCash(r.h, v1().id, "u1"), /vai no caixa aberto/);
+  const sent = JSON.parse((r.h.raw.prepare("SELECT payload FROM sync_outbox WHERE entity_id='v1'").get() as { payload: string }).payload) as { cashSessionId: string };
+  assert.equal(sent.cashSessionId, second.id);
+  assert.equal((r.h.raw.prepare("SELECT cash_session_id c FROM sales WHERE id='v1'").get() as { c: string }).c, first.id, "a venda daqui continua no turno dela");
+  r.b.fail = null;
+  await r.run(1e9);
+  assert.equal(r.sync.page(r.h, { filter: "open" }).total, 0);
+  assert.ok(r.h.raw.prepare("SELECT 1 FROM audit_logs WHERE action='sync.move_cash'").get());
+});
+
+test("abertura recusada: a venda diz o motivo (não espera calada); reenviada a abertura, quem dependia volta sozinho", async () => {
+  const r = rig();
+  const c = r.cash();
+  r.sell("v1");
+  r.b.fail = (x) => (x.path === "/cash-register/open/" ? new ApiError(400, "Estação inativa.") : null);
+  await r.run();
+  await r.run(30_000); // a venda corre junto da abertura: na passada seguinte já sabe que ela foi recusada
+  assert.deepEqual(r.status(), ["cash.opened:blocked", "sale.completed:blocked"]);
+  assert.match(r.sync.page(r.h, { filter: "open" }).items.find((i) => i.type === "sale.completed")!.reason!, /abertura deste caixa foi recusada.*Estação inativa/);
+  r.b.fail = null;
+  r.sync.retry(r.h, r.sync.page(r.h).items.find((i) => i.type === "cash.opened")!.id, "u1");
+  await r.run();
+  assert.deepEqual(r.status(), ["cash.opened:sent", "sale.completed:sent"]);
+  assert.ok(c.id);
+});
+
+test("caixa que nunca abriu no StarChef e já fechou aqui: vendas no caixa aberto e as operações dele descartadas", async () => {
+  const r = rig();
+  r.cash();
+  r.sell("v1");
+  r.b.fail = (x) => (x.path === "/cash-register/open/" ? new ApiError(400, "Estação inativa.") : null);
+  await r.run();
+  closeCash(r.h, { countedCents: 11300, operatorId: "u1" });
+  await r.run(1e9);
+  assert.deepEqual(r.status(), ["cash.opened:blocked", "sale.completed:blocked", "cash.closed:blocked"]);
+  const opening = () => r.sync.page(r.h, { order: "oldest" }).items.find((i) => i.type === "cash.opened")!.id;
+  assert.throws(() => r.sync.discard(r.h, opening(), "u1"), /1 venda\(s\) por enviar/);
+  r.b.fail = null;
+  r.cash();
+  r.sync.moveToOpenCash(r.h, r.sync.page(r.h).items.find((i) => i.type === "sale.completed")!.id, "u1");
+  await r.run(1e9);
+  r.sync.discard(r.h, opening(), "u1");
+  r.sync.discard(r.h, r.sync.page(r.h).items.find((i) => i.type === "cash.closed" && i.status === "blocked")!.id, "u1");
+  assert.deepEqual(r.sync.counts(r.h), { pending: 0, blocked: 0 });
+});
+
+test("voucher cadastrado com outro tipo: vale o nome (Vale refeição, Ticket...); sem nada parecido, não inventa", () => {
+  const only = (methods: Reference["methods"]) => methodFor({ ...REF, methods }, "voucher");
+  assert.equal(only([{ id: "o", name: "Vale Refeição", type: "other", reference: false }, { id: "c", name: "Dinheiro", type: "cash", reference: false }]), "o");
+  assert.equal(only([{ id: "t", name: "Ticket", type: "card", reference: false }]), "t");
+  assert.equal(only([{ id: "v", name: "Voucher", type: "voucher", reference: false }, { id: "o", name: "Vale", type: "other", reference: false }]), "v", "o tipo certo vem antes");
+  assert.equal(only([{ id: "x", name: "Avaliação", type: "other", reference: false }, { id: "c", name: "Cartão de crédito", type: "card", reference: false }]), null);
+});
+
+const voucherSale = (r: ReturnType<typeof rig>, id: string) => completeSale(r.h, addPayment(addItem(newSale(id), { productId: "p", code: "1", description: "Cola", unit: "UN", unitCents: 650 }, `${id}i`), "voucher", 650, `${id}p`), "u1");
+
+test("voucher que não estava no cadastro guardado (criado depois do login): baixa as formas e envia, sem recusar", async () => {
+  const r = rig();
+  saveReference(r.h, { ...REF, methods: REF.methods.filter((m) => m.type !== "voucher") });
+  r.b.methods = [{ id: "m-vr", name: "Voucher Refeição", method_type: "voucher", restaurant: "R" }, { id: "m-cash", name: "Dinheiro", method_type: "cash", restaurant: "R" }];
+  r.cash();
+  voucherSale(r, "v1");
+  await r.run();
+  assert.ok(r.status().every((s) => s.endsWith(":sent")), String(r.status()));
+  const sale = r.calls.find((c) => c.path === "/orders/submit/")!.body as { payments: { payment_method: string }[] };
+  assert.equal(sale.payments[0]!.payment_method, "m-vr");
+});
+
+test("voucher com id velho (apagado e recriado no StarChef): baixa as formas e reenvia uma vez com o id de agora", async () => {
+  const r = rig();
+  r.b.methods = [{ id: "m-vou-novo", name: "Voucher", method_type: "voucher", restaurant: "R" }];
+  r.b.fail = (c) => (c.path === "/orders/submit/" && (c.body.payments as { payment_method: string }[])[0]?.payment_method === "m-vou" ? new ApiError(400, "Forma de pagamento inválida, inativa ou de outro restaurante.") : null);
+  r.cash();
+  voucherSale(r, "v1");
+  await r.run();
+  assert.ok(r.status().every((s) => s.endsWith(":sent")), String(r.status()));
+  assert.deepEqual(r.calls.filter((c) => c.path === "/orders/submit/").map((c) => (c.body.payments as { payment_method: string }[])[0]!.payment_method), ["m-vou", "m-vou-novo"]);
+});
+
+test("sem voucher nem no StarChef: recusa dizendo o que cadastrar", async () => {
+  const r = rig();
+  saveReference(r.h, { ...REF, methods: REF.methods.filter((m) => m.type !== "voucher") });
+  r.cash();
+  voucherSale(r, "v1");
+  await r.run();
+  assert.deepEqual(r.status(), ["cash.opened:sent", "sale.completed:blocked"]);
+  assert.match(r.reason(), /tipo Voucher vinculada a este restaurante/);
+});
+
+test("Reenviar tudo: recusadas e sem conexão voltam à fila e vão da mais antiga para a mais nova", async () => {
+  const r = rig();
+  r.cash();
+  for (const id of ["v1", "v2", "v3"]) r.sell(id);
+  r.b.fail = (c) => (c.path === "/orders/submit/" ? new ApiError(409, "O total mudou") : null);
+  await r.run();
+  assert.equal(r.sync.counts(r.h).blocked, 3);
+  r.sync.prioritize(r.h, r.sync.page(r.h, { order: "newest" }).items.find((i) => i.type === "sale.completed")!.id, "u1");
+  r.b.fail = null;
+  const before = r.calls.length;
+  assert.equal(r.sync.retryAll(r.h, "u1"), 3);
+  await r.run();
+  assert.deepEqual(r.calls.slice(before).map((c) => c.body.id), ["v1", "v2", "v3"], "a ordem do que aconteceu, sem a prioridade antiga");
+  assert.deepEqual(r.sync.counts(r.h), { pending: 0, blocked: 0 });
+});
+
+test("fila com mais de 200: a passada emenda o próximo lote sem esperar o intervalo", async () => {
+  const r = rig();
+  r.cash();
+  for (let i = 0; i < 230; i++) r.sell(`v${i}`);
+  await r.run();
+  assert.deepEqual(r.sync.counts(r.h), { pending: 0, blocked: 0 });
 });

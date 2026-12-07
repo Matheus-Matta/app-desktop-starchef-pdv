@@ -12,6 +12,7 @@ export const cashSessions = sqliteTable("cash_sessions", {
   operatorId: text("operator_id"), terminalId: text("terminal_id").notNull(),
   stationId: text("station_id"), remoteId: text("remote_id"), remoteNote: text("remote_note"),
   openApproval: text("open_approval"), closeApproval: text("close_approval"), operatorName: text("operator_name"),
+  openExpectedCents: integer("open_expected_cents"),
 });
 
 export const cashMovements = sqliteTable("cash_movements", {

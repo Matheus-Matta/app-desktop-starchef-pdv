@@ -109,3 +109,43 @@ test("perfil fiscal ou loja mudou: relê tudo (kit da nota); pedido ou comanda m
   assert.deepEqual(read, ["tudo", "produtos"], "pedido não relê o catálogo");
   live.stop();
 });
+
+test("recusado no aperto de mão (o StarChef responde 403 e o cliente só vê 1006): renova o token antes de tentar de novo; avisa abriu/caiu", async () => {
+  const { made, socket } = fakes();
+  const asked: boolean[] = [], states: boolean[] = [];
+  let orders = 0;
+  const live = new CatalogLive({ url: () => "wss://h/", token: async (renew) => { asked.push(renew); return renew ? "NOVO" : "VELHO"; }, refresh: async () => undefined, orders: () => { orders++; }, state: (up) => states.push(up), socket, quietMs: 5 });
+  live.start();
+  await wait(5);
+  made[0]!.onclose!({ code: 1006 }); // nunca abriu: token vencido (ou recusado)
+  await wait(1100);
+  assert.deepEqual(asked, [false, true], "caiu sem abrir: o próximo vai com token novo");
+  made[1]!.onopen!();
+  made[1]!.onclose!({ code: 1006 }); // abriu e caiu (rede): não precisa de token novo
+  await wait(1100);
+  assert.deepEqual(asked, [false, true, false]);
+  made[2]!.onopen!();
+  await wait(400);
+  assert.equal(orders, 1, "voltou: baixa comandas e mesas (o que mudou enquanto esteve fora)");
+  assert.deepEqual(states, [true, false, true]);
+  live.stop();
+});
+
+test("canal que nunca abre (proxy sem WebSocket): renova o token no máximo uma vez a cada 2 min, não a cada tentativa", async () => {
+  const { made, socket } = fakes();
+  const asked: boolean[] = [];
+  let clock = 0;
+  const live = new CatalogLive({ url: () => "wss://h/", token: async (renew) => { asked.push(renew); return "T"; }, refresh: async () => undefined, socket, quietMs: 5, now: () => clock });
+  live.start();
+  await wait(5);
+  made[0]!.onclose!({ code: 1006 });
+  await wait(1100);
+  made[1]!.onclose!({ code: 1006 }); // de novo, 1 s depois: não renova outra vez
+  await wait(2100);
+  assert.deepEqual(asked, [false, true, false]);
+  clock = 121_000;
+  made[2]!.onclose!({ code: 1006 });
+  await wait(4100);
+  assert.deepEqual(asked, [false, true, false, true], "passados 2 min, renova de novo");
+  live.stop();
+});

@@ -22,7 +22,7 @@ export function usePdv(canDiscount: boolean) {
   const [cash, setCash] = useState<CashSummary | null>(null);
   const [pending, setPending] = useState({ pending: 0, blocked: 0 });
   /** Turnos (aberto ou já fechado) com a abertura esperando autorização: o PDV fica bloqueado até autorizar. */
-  const [openings, setOpenings] = useState<{ id: string; openedAt: string; current: boolean; kind: "opening" | "closing" }[]>([]);
+  const [openings, setOpenings] = useState<{ id: string; openedAt: string; current: boolean; kind: "opening" | "closing"; differenceCents: number | null }[]>([]);
   const [feedback, setFeedback] = useState<Feedback>({ tone: "info", text: "Carregando…" });
   const [selected, setSelected] = useState<string | null>(null);
   const finishing = useRef(false);
@@ -37,7 +37,7 @@ export function usePdv(canDiscount: boolean) {
     const [c, p, d] = await Promise.all([window.starchef.cash.current(), window.starchef.sync.counts(), window.starchef.cash.detail()]);
     if (c.ok) setCash(c.data);
     if (p.ok) setPending(p.data);
-    if (d.ok) setOpenings(d.data.history.filter((s) => s.openingPending || s.closingPending).reverse().map((s) => ({ id: s.id, openedAt: s.openedAt, current: s.status === "open", kind: s.closingPending ? "closing" as const : "opening" as const })));
+    if (d.ok) setOpenings(d.data.history.filter((s) => s.openingPending || s.closingPending).reverse().map((s) => ({ id: s.id, openedAt: s.openedAt, current: s.status === "open", kind: s.closingPending ? "closing" as const : "opening" as const, differenceCents: (s.closingPending ? s.differenceCents : s.openingDifferenceCents) ?? null })));
   }, []);
 
   /** Troca o estado e grava o rascunho. Falha de gravação é avisada: a venda não pode viver só na memória. */

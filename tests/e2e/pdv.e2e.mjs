@@ -327,7 +327,7 @@ try {
   await step("servidor fora do ar: reabre na sessão, vende do catálogo local", async () => {
     await inPdv();
     assert.ok(await app.js("document.body.textContent.includes('Offline')"));
-    await openCashNow("50,00"); // abrir o caixa não depende do servidor
+    await openCashNow("126,00"); // abrir o caixa não depende do servidor (o fundo é o contado no último fechamento: confere aqui)
     await app.scan("7891000200202");
     await app.until("document.querySelector('[aria-live=polite]').textContent.includes('3,50')", "vender offline");
     await app.key("Delete");
@@ -726,6 +726,10 @@ try {
     const T5 = "aaaaaaaa-0000-4000-8000-000000000005";
     backend.tables = [{ id: T5, number: "5", sector_name: "Salão", status: "free", capacity: 4, active_commands: [], current_order: null }];
     const card = "document.querySelector('[data-table=\"5\"]')";
+    // A operação não pergunta ao StarChef: a mesa nova chega pelo Sincronizar (ou pelo canal ao vivo).
+    await app.js("document.querySelector('[data-action=sync-terminal]').click()");
+    await sleep(300);
+    await app.until("!/Sincronizando/.test(document.querySelector('[role=status]')?.textContent ?? '')", "terminal sincronizado");
     const money = "Number(document.querySelector('[aria-live=polite]').textContent.replace(/[^0-9]/g, ''))";
     await app.key("F3");
     assert.equal(await app.dialog(), "Mesas");
@@ -782,6 +786,18 @@ try {
     await app.until(`${money} === 0`, "Voltar à mesa libera o caixa");
     await app.key("F3");
     await app.until(`${card}?.textContent.includes('2 pessoas') && ${card}.textContent.includes('6,50')`, "a conta continua na mesa");
+    await app.key("Escape");
+  });
+  await step("F9: fila em páginas, filtro pendentes/enviadas/todas e ordem por data", async () => {
+    await app.key("F9");
+    await app.until("!!document.querySelector('[data-sync-toolbar]')", "F9 com filtros");
+    await app.js("document.querySelector('[data-filter=all]').click()");
+    await app.until("document.querySelector('[data-filter=all]').getAttribute('aria-pressed') === 'true' && document.querySelectorAll('tr[data-sync]').length > 0", "todas");
+    assert.ok((await app.js("document.querySelectorAll('tr[data-sync]').length")) <= 50, "no máximo 50 por página");
+    assert.match(await app.js("document.querySelector('[data-pager]').textContent"), /Página 1 de \d+/);
+    await app.js("document.querySelector('[data-order]').click()");
+    await app.until("document.querySelector('[data-order]').dataset.order === 'oldest'", "mais antigas primeiro");
+    await app.shot(join(tmpdir(), "starchef-fila-de-envio.png"));
     await app.key("Escape");
   });
   console.log(`\n${steps.length} passos E2E ok`);

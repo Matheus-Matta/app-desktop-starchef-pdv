@@ -16,7 +16,10 @@ import { startFiscal } from "./fiscal/index.ts";
 import { startHardware } from "./hardware/index.ts";
 import { registerBusinessIpc, type Register } from "./ipc.ts";
 import { sealed, vault, warmVault } from "./security/vault.ts";
-import { listTables, refreshCommands, refreshCustomers } from "./services/commands.ts";
+import { makeSigner } from "./security/signing.ts";
+import { isOffline, refreshCommands, refreshCustomers } from "./services/commands.ts";
+import { refreshCoupons } from "./services/coupons.ts";
+import { refreshTableOrders } from "./services/tableOrders.ts";
 import { refreshOrders } from "./services/orders.ts";
 import { nowIso } from "./services/common.ts";
 import type { UpdateGuard } from "./update/guard.ts";
@@ -33,6 +36,10 @@ let guard: UpdateGuard | null = null;
 let loaded = false;
 
 /** Envio ao StarChef: ao entrar, ao voltar a conexão e a cada 20 s. */
+/** Aviso do canal ao vivo (pedido, comanda, mesa): baixa as cópias da operação. Ligado em `registerIpc`. */
+let live: (() => void) | null = null;
+/** Entrou de novo depois da sessão vencida (o banco aberto é o mesmo): a carga do login é refeita. Ligado em `registerIpc`. */
+let relogged: (() => void) | null = null;
 function pushNow() { void sync?.run().catch((e: unknown) => console.error("[sync]", e)); }
 
 /** Cópia do dia e limpeza técnica. A limpeza só roda depois da cópia. */
@@ -166,27 +173,49 @@ function registerIpc(s: SessionService) {
   }));
   const hw = (hardware = startHardware(handle as unknown as Register, () => s.handle(), () => ({ name: s.info()?.restaurantName ?? "", operator: s.info()?.name ?? "" }), () => win));
   guard = startUpdate(handle as unknown as Register, s, () => win);
-  let cards = { h: null as Handle | null, at: 0 }, people = { h: null as Handle | null, at: 0 };
+  /**
+   * As cópias que a operação usa (comandas, mesas, pedidos, clientes, cupons): baixadas ao entrar, no Sincronizar e a
+   * cada aviso do canal ao vivo. NUNCA no meio de uma operação, e nunca por relógio: o caixa só lê o que está aqui.
+   */
+  let loaded: Handle | null = null, retryAt = 0, pulling: Promise<void> | null = null, again: boolean | null = null;
+  let endedAt = 0, waiting: NodeJS.Timeout | null = null;
+  const pullShared = (people: boolean): Promise<void> => {
+    if (pulling) { again = (again ?? false) || people; return pulling; }
+    const c = s.context();
+    if (!c || s.info()?.mode !== "online") return Promise.resolve();
+    pulling = (async () => {
+      await sync?.run().catch(() => undefined); // o lançado aqui chega antes de baixar a comanda de novo
+      const r = await Promise.allSettled([refreshCommands(c), refreshOrders(c), refreshTableOrders(c), ...(people ? [refreshCustomers(c), refreshCoupons(c)] : [])]);
+      // A rede caiu no meio: a carga do login não aconteceu. Tenta de novo em 1 min (não é releitura por relógio).
+      if (people && r.some((x) => x.status === "rejected" && isOffline(x.reason))) { loaded = null; retryAt = Date.now() + 60_000; }
+    })().finally(() => {
+      pulling = null;
+      endedAt = Date.now();
+      if (win && !win.isDestroyed()) win.webContents.send("orders:change");
+      if (again !== null) { const p = again; again = null; if (p) void pullShared(true); else live?.(); }
+    });
+    return pulling;
+  };
+  // Aviso do canal: no máximo uma carga a cada 5 s. Com o salão cheio os avisos não param, e cada carga relê as comandas
+  // em uso e as mesas abertas: emendar uma na outra era um PDV consultando o StarChef sem parar.
+  relogged = () => { loaded = null; retryAt = 0; };
+  live = () => {
+    if (waiting) return;
+    waiting = setTimeout(() => { waiting = null; void pullShared(false); }, Math.max(0, endedAt + 5_000 - Date.now()));
+    waiting.unref();
+  };
   const cook = () => {
     const c = s.context();
-    if (c && (cards.h !== c.h || Date.now() - cards.at > 5 * 60_000)) {
-      cards = { h: c.h, at: Date.now() };
-      refreshCommands(c).catch(() => { cards.at = Date.now() - 4 * 60_000; }); // sem rede: vale a lista guardada; tenta de novo em 1 min
-      refreshOrders(c).catch(() => undefined); // sem rede ou sem permissão: vale o que está guardado
-      listTables(c).catch(() => undefined); // guarda as mesas para consultar sem rede
-    }
-    // clientes: para vender entrega e retirada sem rede (até 5 mil, a cada 30 min)
-    if (c && (people.h !== c.h || Date.now() - people.at > 30 * 60_000)) {
-      people = { h: c.h, at: Date.now() };
-      refreshCustomers(c).catch(() => { people.at = Date.now() - 25 * 60_000; });
-    }
+    // Entrou (ou trocou de loja): baixa tudo uma vez. Entrou sem rede: baixa quando a conexão voltar.
+    if (c && loaded !== c.h && s.info()?.mode === "online" && Date.now() >= retryAt) { loaded = c.h; void pullShared(true); }
+    // impressão da nuvem (o garçom pediu a cozinha neste terminal): em segundo plano, não segura nenhuma tela
     if (c) void hw.kitchen.run(c.h, c.api, c.restaurantId).catch((e: unknown) => console.error("[cozinha]", e instanceof Error ? e.message : "erro"));
   };
   setInterval(cook, 10_000).unref();
   const tef = startTef(handle as unknown as Register, s, () => win);
-  sync = new CommercialSync({ current: () => s.context(), secrets: sealed, cashProof: (remote, nonce) => s.cashProof(remote, nonce), simulated: () => f.simulated(), onChange: () => { if (win && !win.isDestroyed()) win.webContents.send("sync:change"); } });
+  sync = new CommercialSync({ current: () => s.context(), secrets: sealed, sign: makeSigner(sealed), cashProof: (remote, nonce) => s.cashProof(remote, nonce), simulated: () => f.simulated(), onChange: () => { if (win && !win.isDestroyed()) win.webContents.send("sync:change"); } });
   registerBusinessIpc(handle as unknown as Register, s, {
-    onSale: (h, sale) => { f.service.onSale(h, sale); hw.kitchen.onSale(h, sale); }, sync, printCommand: (h, o) => hw.kitchen.printCommand(h, o), printTable: (h, sale, label, only) => hw.kitchen.sendTable(h, sale, label, only), cancelNote: (h, id, reason) => f.service.cancel(h, id, reason),
+    onSale: (h, sale) => { f.service.onSale(h, sale); hw.kitchen.onSale(h, sale); }, sync, printCommand: (h, o) => hw.kitchen.printCommand(h, o), printTable: (h, sale, label, only) => hw.kitchen.sendTable(h, sale, label, only), cancelNote: (h, id, reason) => f.service.cancel(h, id, reason), printText: (t) => hw.print.autoText(t),
     seal: (id, secret) => sealed.set(id, secret),
     cashPaper: { auto: (d) => hw.print.autoCash(d, s.info()?.terminal ?? ""), print: (d) => hw.print.cash(d, s.info()?.terminal ?? "", true) },
     afterSale: (id) => {
@@ -213,12 +242,18 @@ if (!app.requestSingleInstanceLock()) {
     session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
     void warmVault();
-    let store: string | null = null;
+    let store: string | null = null, lastMode: string | null = null;
     operator = new SessionService({
       apiUrl: () => getConfig().apiUrl, installationId: installationId(), vault, openStore, onLocalServer: saveLocalServer, live: true,
-      onOrders: () => { if (win && !win.isDestroyed()) win.webContents.send("orders:change"); },
+      // Pedido, comanda ou mesa mudou no StarChef (garçom, outro caixa): baixa as cópias e avisa as telas.
+      onOrders: () => live?.(),
       onCsc: (restaurant, csc) => (csc ? sealed.set(`fiscal.csc:${restaurant}`, JSON.stringify(csc)) : sealed.drop(`fiscal.csc:${restaurant}`)),
       onChange: (info) => {
+        // Sessão vencida → entrou de novo: o canal ao vivo esteve fora, e o que mudou nesse tempo não chegou. Sem rede →
+        // com rede: a carga leve do aviso ao vivo (limitada a uma a cada 5 s).
+        if (info?.mode === "online" && lastMode === "expired") relogged?.();
+        else if (info?.mode === "online" && lastMode === "offline") live?.();
+        lastMode = info?.mode ?? null;
         if (info && store !== info.restaurantId) {
           hardware?.load(operator!.handle());
           maintain();

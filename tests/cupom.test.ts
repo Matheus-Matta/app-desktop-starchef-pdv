@@ -6,7 +6,7 @@ import { checkTotals, spread } from "../src/main/fiscal/ini.ts";
 import { snapshot } from "../src/main/fiscal/ini.ts";
 import type { FiscalKit } from "../src/main/fiscal/kit.ts";
 import { openCash } from "../src/main/services/cash.ts";
-import { checkCoupon } from "../src/main/services/coupons.ts";
+import { checkCoupon, refreshCoupons, suggestCoupons } from "../src/main/services/coupons.ts";
 import { completeSale, loadSale } from "../src/main/services/sales.ts";
 import { saleBody } from "../src/main/sync/body.ts";
 import { addItem, addPayment, couponKey, newSale, setCoupon, setDiscount, setDocument, totals, type Sale } from "../src/shared/sale.ts";
@@ -54,18 +54,30 @@ test("cupom: a venda grava o código e a parte dele; venda que mudou depois do c
   assert.throws(() => completeSale(h, addPayment(stale, "cash", 9000, "p2")), /mudou depois do cupom/);
 });
 
-test("cupom: a conferência manda os números da venda e devolve o desconto do StarChef", async () => {
-  const calls: { path: string; body: Record<string, unknown> }[] = [];
-  const api = { request: async (_m: string, path: string, body: Record<string, unknown>) => {
-    calls.push({ path, body });
-    return body.code === "RUIM" ? { valid: false, reason: "Este CPF já usou este cupom." } : { valid: true, coupon: { code: "NATAL10", name: "Natal" }, discount: "3.00" };
+test("cupom conferido AQUI: baixado no Sincronizar, regras do cadastro e o desconto como no StarChef, sem perguntar ao servidor", async () => {
+  const h = open(":memory:");
+  const remote = { request: async (_m: string, path: string) => {
+    assert.match(path, /^\/promotions\/coupons\/\?/);
+    return { results: [
+      { code: "natal10", name: "Natal", discount_kind: "percent", discount_value: "10.00", max_discount_amount: "2.50", minimum_order_value: "20.00", is_enabled: true, order_types: [], restaurant: "R", usage_count: 9 },
+      { code: "CPF5", name: "Por CPF", discount_kind: "amount", discount_value: "5.00", is_enabled: true, single_use_per_customer: true, restaurant: null },
+      { code: "ACABOU", discount_kind: "amount", discount_value: "5.00", is_enabled: true, remaining_uses: 0 },
+      { code: "VENCEU", discount_kind: "amount", discount_value: "5.00", is_enabled: true, ends_at: "2020-01-01T00:00:00Z" },
+      { code: "OUTRALOJA", discount_kind: "amount", discount_value: "5.00", is_enabled: true, restaurant: "X" },
+    ] };
   } };
-  const c = { h: open(":memory:"), api, operatorId: "u", restaurantId: "R" } as never;
-  const s = setDocument(two(), "52998224725");
+  await refreshCoupons({ h, api: remote, operatorId: "u", restaurantId: "R" } as never);
+  const offline = { request: () => { throw new Error("a operação não pergunta ao servidor"); } };
+  const c = { h, api: offline, operatorId: "u", restaurantId: "R" } as never;
+  const s = two();
   const r = await checkCoupon(c, "natal10", s);
-  assert.deepEqual([r.code, r.cents, r.key], ["NATAL10", 300, couponKey(s)]);
-  assert.deepEqual(calls[0], { path: "/promotions/coupons/validate/", body: { code: "NATAL10", subtotal: "30.00", delivery_fee: "0.00", order_type: "counter", cpf: "52998224725", restaurant: "R", products: ["p1", "p2"] } });
-  await assert.rejects(checkCoupon(c, "RUIM", s), /já usou/);
+  assert.deepEqual([r.code, r.cents, r.key], ["NATAL10", 250, couponKey(s)], "10% de 30,00 com teto de 2,50");
+  await assert.rejects(checkCoupon(c, "CPF5", s), /informe o CPF/);
+  assert.equal((await checkCoupon(c, "CPF5", setDocument(s, "52998224725"))).cents, 500, "com CPF: a pessoa o StarChef confere");
+  await assert.rejects(checkCoupon(c, "ACABOU", s), /limite de usos/);
+  await assert.rejects(checkCoupon(c, "VENCEU", s), /venceu/);
+  await assert.rejects(checkCoupon(c, "OUTRALOJA", s), /Sincronizar/);
+  assert.deepEqual((await suggestCoupons(c, "")).map((x) => x.code)[0], "NATAL10", "o mais usado primeiro");
 });
 
 test("Esc desfaz: no pagamento tira o último pagamento, depois o cupom; na venda, o último item", () => {
@@ -91,4 +103,13 @@ test("Esc desfaz: no pagamento tira o último pagamento, depois o cupom; na vend
   assert.equal(esc("sale"), "Cola retirado.");
   assert.deepEqual([sale.items.length, sale.lastItemId], [0, null]);
   assert.equal(esc("sale"), null);
+});
+
+test("cupom: o tipo do pedido é o que ele terá no StarChef (comanda, mesa, atendimento)", async () => {
+  const { orderTypeOf, refusal } = await import("../src/main/services/coupons.ts");
+  const balcao = two();
+  const comanda = addItem(newSale("c"), { ...cola, command: { id: "k", itemId: "ki", label: "7" } }, "ci");
+  assert.deepEqual([orderTypeOf(balcao), orderTypeOf(comanda), orderTypeOf({ ...balcao, table: { id: "t", number: "5", guests: 2 } })], ["counter", "command", "table"]);
+  const soBalcao = { code: "B", name: "", kind: "amount" as const, value: 5, maxCents: null, minCents: 0, enabled: true, startsAt: null, endsAt: null, orderTypes: ["counter"], requiresDocument: false, byPerson: false, remaining: null, uses: 0 };
+  assert.match(refusal(soBalcao, { subtotalCents: 650, orderType: orderTypeOf(comanda), cpf: "" }) ?? "", /tipo de pedido/);
 });

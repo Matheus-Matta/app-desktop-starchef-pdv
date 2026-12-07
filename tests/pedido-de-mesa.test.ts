@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { ApiError, OfflineError, type ApiClient } from "../src/main/backend/api.ts";
 import { loadReference, saveReference } from "../src/main/backend/reference.ts";
 import { open } from "../src/main/database/index.ts";
-import type { Q } from "../src/main/services/common.ts";
+import { enqueue, type Q } from "../src/main/services/common.ts";
 import { KitchenService } from "../src/main/services/kitchen.ts";
 import * as T from "../src/main/services/tableOrders.ts";
 import { saleBody } from "../src/main/sync/body.ts";
@@ -17,7 +17,7 @@ const P1 = { id: "p1", name: "Cozinha", connection: "network", driver: "escpos",
 
 function rig() {
   const h = open(":memory:"), calls: [string, string, Record<string, unknown>][] = [], papers: string[] = [];
-  const b = { offline: false, refuse: "" };
+  const b = { offline: false, refuse: "", more: [] as Record<string, unknown>[], gone: false };
   saveReference(h, { stations: [], scales: [], methods: [], printers: [P1] });
   h.raw.prepare("INSERT INTO products (id,code,ean,name,search,unit,unit_cents,category,requires_variation,counter,synced_at,options,sector_id,sector_name) VALUES ('p','1','','Cola','cola','UN',650,'',0,1,'t','{\"variations\":[],\"addons\":[],\"notes\":true}','sec','Cozinha')").run();
   const api = { request: async (m: string, path: string, body: Record<string, unknown>) => {
@@ -27,7 +27,10 @@ function rig() {
       { id: T6, number: "6", sector_name: "Salão", status: "occupied", capacity: 2, active_commands: [], current_order: { id: O6, guests: 2, total: "13.00" } },
       { id: T7, number: "7", sector_name: "Varanda", status: "occupied", capacity: 6, active_commands: [{ id: "dddddddd-0000-4000-8000-000000000009", number: 9, status: "occupied" }], current_order: null },
     ] };
-    if (m === "GET" && path === `/orders/${O6}/`) return { id: O6, status: "open", guests: 2, items: [{ id: I6, product: "p", product_name: "Cola", quantity: "2.000", unit_price: "6.50", total_price: "13.00", status: "queued" }] };
+    if (m === "GET" && path === `/orders/${O6}/`) {
+      if (b.gone) throw new ApiError(404, "Não encontrado.");
+      return { id: O6, status: "open", guests: 2, items: [{ id: I6, product: "p", product_name: "Cola", quantity: "2.000", unit_price: "6.50", total_price: "13.00", status: "queued" }, ...b.more] };
+    }
     calls.push([m, path, body]);
     if (b.refuse) throw new ApiError(409, b.refuse);
     return { order: { id: body?.id, status: "open" } };
@@ -89,7 +92,7 @@ test("cancelar sempre com motivo: antes da cozinha é só daqui; depois vai ao S
   r.calls.length = 0;
   await assert.rejects(T.voidTableItem(r.c, T5, v.view.sale.items[0]!.id, { reason: "x", cashPassword: "" }, r.print), /motivo/);
   const after = await T.voidTableItem(r.c, T5, v.view.sale.items[0]!.id, { reason: "cliente desistiu", cashPassword: "" }, r.print);
-  assert.deepEqual(r.calls.map(([m, p, body]) => [m, p, body.reason, body.offline_printed]), [["DELETE", `/orders/${v.view.sale.id}/items/${v.view.sale.items[0]!.id}/void/`, "cliente desistiu", true]]);
+  assert.deepEqual(r.calls.map(([m, p, body]) => [m, p, body.reason, body.offline_printed, body.checkout]), [["DELETE", `/orders/${v.view.sale.id}/items/${v.view.sale.items[0]!.id}/void/`, "cliente desistiu", true, true]]);
   assert.equal(after.sale.items[0]!.cancelled, true);
   await r.k.run(r.h, r.c.api, "R");
   assert.match(r.papers.at(-1)!, /CANCELAMENTO[^]*1x Cola/);
@@ -102,6 +105,16 @@ test("cancelar sempre com motivo: antes da cozinha é só daqui; depois vai ao S
   r.b.offline = false;
   await r.push();
   assert.deepEqual(r.calls.slice(-2).map(([m, p]) => [m, p.split("/").at(-2)]), [["POST", "submit"], ["DELETE", "void"]]);
+  assert.equal(r.calls.at(-1)![2].checkout, true, "pela fila também: o caixa tira sem senha (o StarChef confere o caixa aberto)");
+  // com rede, mas a abertura do caixa ainda na fila: lá o caixa não está aberto, então vai pela fila (depois dela)
+  const z = await T.launchTable(r.c, T5, cola);
+  await T.tableKitchen(r.c, T5, r.print);
+  await r.push();
+  enqueue(r.h.db as unknown as Q, { eventType: "cash.opened", entityType: "cash_session", entityId: "s1", operatorId: "u", payload: {} });
+  r.calls.length = 0;
+  await T.voidTableItem(r.c, T5, z.sale.items.at(-1)!.id, { reason: "errado", cashPassword: "" }, r.print);
+  assert.ok(!r.calls.some(([m]) => m === "DELETE"), "não pede direto: seria recusado");
+  assert.equal(r.outbox().at(-1), "table.void:pending");
 });
 
 test("cobrar: a conta vai ao PDV, volta se desistir; a venda vai pelo mesmo UUID e fecha a mesa", async () => {
@@ -151,4 +164,19 @@ test("mesa ocupada por outro caixa quando a abertura chega: recusa visível na F
   await r.push();
   const row = r.h.raw.prepare("SELECT status s, failure_reason f FROM sync_outbox").get() as { s: string; f: string };
   assert.deepEqual([row.s, /já está em uso/.test(row.f)], ["blocked", true]);
+});
+
+test("cópia das mesas: traz também o pedido aberto AQUI (o garçom lança nele pelo app); pedido que fechou no meio não derruba a cópia", async () => {
+  const r = rig();
+  await T.refreshTableOrders(r.c);
+  const L = { ...r.c, api: { request: () => Promise.reject(new OfflineError("local")) } as unknown as ApiClient };
+  const v = await T.openTable(L, T6);
+  assert.deepEqual(v.sale.items.map((i) => i.id), [I6], "adotou o pedido da mesa 6 pela cópia");
+  // O garçom lançou mais uma Cola no mesmo pedido; o próximo Sincronizar (ou o aviso ao vivo) baixa de novo.
+  r.b.more.push({ id: "cccccccc-0000-4000-8000-000000000007", product: "p", product_name: "Cola", quantity: "1.000", unit_price: "6.50", total_price: "6.50", status: "queued" });
+  await T.refreshTableOrders(r.c);
+  const again = await T.openTable(L, T6);
+  assert.deepEqual(again.sale.items.map((i) => i.id), [I6, "cccccccc-0000-4000-8000-000000000007"], "o item do garçom entra na conta daqui");
+  r.b.gone = true;
+  await T.refreshTableOrders(r.c); // 404 de um pedido: os outros seguem, sem erro
 });

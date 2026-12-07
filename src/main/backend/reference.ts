@@ -15,6 +15,14 @@ async function list(api: ApiClient, path: string): Promise<Record<string, unknow
   return (Array.isArray(d.results) ? d.results : []) as Record<string, unknown>[];
 }
 
+/** O último turno FECHADO do caixa (como o StarChef confere a abertura: o contado no fechamento é o fundo esperado). */
+function lastCloseOf(s: Record<string, unknown>): { at: string; cents: number } | null {
+  const done = (Array.isArray(s.recent_sessions) ? s.recent_sessions : []) as Record<string, unknown>[];
+  const last = done.filter((x) => x && (x.status === "closed" || x.status === "closed_with_difference") && text(x.closed_at) && decimalToCents(x.actual_amount) !== null)
+    .sort((a, b) => Date.parse(text(b.closed_at)) - Date.parse(text(a.closed_at)))[0];
+  return last ? { at: text(last.closed_at), cents: decimalToCents(last.actual_amount)! } : null;
+}
+
 /** O turno aberto no StarChef por outro terminal. O deste terminal (mesma instalação) não bloqueia. */
 function busyOf(s: Record<string, unknown>, installationId: string): StationBusy | null {
   const c = s.current_session as Record<string, unknown> | null | undefined;
@@ -36,17 +44,34 @@ export async function fetchReference(api: ApiClient, restaurantId: string, userI
     establishment: { tradeName: text(store.trade_name), legalName: text(store.legal_name), cnpj: text(store.cnpj), ie: text(store.state_registration), phone: text(store.phone),
       address: text(store.address), city: text(store.city), state: text(store.state), zip: text(store.zip_code) },
     feeBp: Math.min(10_000, decimalToCents(store.default_service_fee_percent) ?? 0),
+    closingToleranceCents: decimalToCents(store.cash_closing_tolerance) ?? 0,
+    // Sem o campo (StarChef antigo ou perfil sem acesso ao cadastro): sem limite aqui; o StarChef ainda confere.
+    maxCommandsPerTable: int(store.max_commands_per_table, 0),
     // Mesmos padrões do StarChef: recibo automático ligado, pergunta do DANFE desligada.
     printing: { autoReceipt: store.auto_print_receipt !== false, askDanfe: store.ask_print_danfe === true },
     // Restaurante é o padrão (também para StarChef sem o campo e perfil sem acesso ao cadastro).
     layout: store.pdv_layout === "market" ? "market" : "restaurant",
     // O backend só abre caixa em que o operador está vinculado.
-    stations: stations!.filter((s) => here(s) && Array.isArray(s.operators) && s.operators.map(String).includes(userId)).map((s) => ({ id: text(s.id), name: text(s.name), busy: busyOf(s, installationId) })),
-    methods: methods!.filter(here).map((m) => ({ id: text(m.id), name: text(m.name), type: text(m.method_type), reference: m.requires_reference === true })),
+    stations: stations!.filter((s) => here(s) && Array.isArray(s.operators) && s.operators.map(String).includes(userId)).map((s) => ({ id: text(s.id), name: text(s.name), busy: busyOf(s, installationId), lastClose: lastCloseOf(s) })),
+    methods: toMethods(methods!, restaurantId),
     printers: printers!.filter(here).map((p) => ({ id: text(p.id), name: text(p.name), connection: text(p.connection_type), driver: text(p.driver_type), endpoint: text(p.endpoint), sectorId: text(p.sector) || null, autoPrint: p.auto_print === true, host: text(p.host), port: int(p.port, 9100),
       drawerPin: int(p.cash_drawer_pin, 2) === 5 ? 5 : 2, drawerOnMs: int(p.cash_drawer_on_ms, 50), drawerOffMs: int(p.cash_drawer_off_ms, 500), baudRate: int((p.settings as Record<string, unknown> | null)?.baudrate, 9600) })),
     scales: scales!.filter(here).map((s) => ({ id: text(s.id), name: text(s.name), port: text(s.port), protocol: text(s.protocol), baudRate: int((s.settings as Record<string, unknown> | null)?.baudrate, 9600) })),
   };
+}
+
+const toMethods = (rows: Record<string, unknown>[], restaurantId: string): Reference["methods"] =>
+  rows.filter((m) => m.restaurant === restaurantId && text(m.id) !== "").map((m) => ({ id: text(m.id), name: text(m.name), type: text(m.method_type), reference: m.requires_reference === true }));
+
+/**
+ * Só as formas de pagamento, de novo: a venda achou uma forma que não está no cadastro guardado (criada ou recriada no
+ * StarChef depois do último login ou Sincronizar). Grava e devolve o cadastro atualizado.
+ */
+export async function refreshMethods(h: Handle, api: ApiClient, restaurantId: string): Promise<Reference> {
+  const methods = toMethods(await list(api, `/payments/methods/?restaurant=${encodeURIComponent(restaurantId)}`), restaurantId);
+  const r = { ...loadReference(h), methods };
+  saveReference(h, r);
+  return r;
 }
 
 export function saveReference(h: Handle, r: Reference) {
@@ -58,11 +83,15 @@ export function loadReference(h: Handle): Reference {
   return row ? (JSON.parse(row.value) as Reference) : EMPTY_REFERENCE;
 }
 
+const VOUCHER_NAME = /voucher|\bvale\b|ticket|refeicao|alimentacao|alelo|sodexo|pluxee|\bvr\b|\bva\b|ben\s*visa|\bflash\b|\bcaju\b|swile/;
+
 /** Forma do StarChef para cada tecla do PDV. Prefere a que não exige referência (no PDV ela é opcional). */
 export function methodFor(r: Reference, local: "cash" | "pix" | "credit" | "debit" | "voucher"): string | null {
   const type = local === "cash" ? "cash" : local === "pix" || local === "voucher" ? local : "card";
   const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
-  const same = r.methods.filter((m) => m.type === type);
+  let same = r.methods.filter((m) => m.type === type);
+  // Voucher cadastrado com outro tipo ("Outro", às vezes "Cartão"): vale o nome (Voucher, Vale refeição, Ticket, Alelo...).
+  if (!same.length && local === "voucher") same = r.methods.filter((m) => m.type !== "cash" && m.type !== "pix" && VOUCHER_NAME.test(fold(m.name)));
   const named = local === "credit" ? same.filter((m) => fold(m.name).includes("credito")) : local === "debit" ? same.filter((m) => fold(m.name).includes("debito")) : same;
   // Cartão sem o nome do subtipo: serve qualquer um que não diga o contrário.
   const other = local === "credit" ? "debito" : "credito";

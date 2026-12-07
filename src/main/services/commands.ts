@@ -60,8 +60,24 @@ export function toItem(r: Obj): CommandItem {
 }
 
 export const isOffline = (e: unknown) => e instanceof OfflineError || e instanceof SessionExpired;
+
+/**
+ * A OPERAÇÃO NÃO PERGUNTA NADA AO SERVIDOR. Comanda, mesa, cliente, cupom e pedido saem da cópia baixada no login, no
+ * Sincronizar ou pelo canal ao vivo; o que se faz aqui vai pela fila. Rede lenta não trava o caixa: este cliente nunca
+ * espera a rede, responde "sem servidor" na hora e cada serviço segue pelo caminho local (o mesmo de sem internet).
+ */
+export class LocalOnly extends OfflineError { constructor() { super("Operação local: o StarChef recebe pela fila."); } }
+const LOCAL_API = { request: () => Promise.reject(new LocalOnly()) } as unknown as ApiClient;
+export const local = <T extends Ctx>(c: T): T => ({ ...c, api: LOCAL_API });
+/** A operação local de sempre (não uma queda de rede): o cupom da cozinha sai como COMANDA, não "sem conexão". */
+const isLocal = (c: Ctx) => c.api === LOCAL_API;
 type Queued = { id: string; productId: string; description: string; unit: "UN" | "KG"; qtyMilli: number; unitCents: number; note: string; options: ItemOptions | null };
 
+/**
+ * O que este terminal fez e vale (na fila ou já enviado): nem recusado, nem DESCARTADO na F9 (que fica `sent` com o motivo
+ * "Descartado:" — o StarChef nunca o recebeu, e a comanda daqui não pode mostrá-lo como feito).
+ */
+const LIVE = "status<>'blocked' AND coalesce(failure_reason,'') NOT LIKE 'Descartado:%'";
 /** Lançamentos daqui que o servidor ainda não confirmou, na ordem. */
 function waiting(h: Handle, command: string): Queued[] {
   return (h.raw.prepare("SELECT payload p FROM sync_outbox WHERE event_type='command.items' AND entity_id=? AND status <> 'sent' ORDER BY seq").all(command) as { p: string }[]).map((r) => (JSON.parse(r.p) as { item: Queued }).item);
@@ -77,7 +93,7 @@ function chargedHere(h: Handle): Set<string> {
 const toWaiting = (q: Queued): CommandItem => ({ id: q.id, productId: q.productId, description: q.description, unit: q.unit, qtyMilli: q.qtyMilli, unitCents: q.unitCents, totalCents: lineTotal(q.unitCents, q.qtyMilli), note: q.note, sent: false, chargeable: false, waiting: true });
 
 /** `last`/`items`: como a comanda estava no último contato com o StarChef. Só para consultar; sem rede nada disto é cobrável. */
-type Cached = { id: string; number: string; code: string; last?: Command; items?: CommandItem[] };
+type Cached = { id: string; number: string; code: string; last?: Command; items?: CommandItem[]; /** quando os itens vieram do StarChef */ at?: string };
 const cached = (h: Handle): Cached[] => {
   const r = h.raw.prepare("SELECT value v FROM settings WHERE key='commands.cache'").get() as { v: string } | undefined;
   return r ? (JSON.parse(r.v) as Cached[]) : [];
@@ -99,12 +115,12 @@ async function fetchCommands(c: Ctx): Promise<Command[]> {
     store(c.h, [...all.values()].map((x) => {
       const o = old.get(x.id);
       const same = o?.items && o.last?.items === x.items && o.last.totalCents === x.totalCents; // mudou: os itens guardados não valem mais
-      return { id: x.id, number: x.number, code: x.code, last: x, ...(same ? { items: o.items } : {}) };
+      return { id: x.id, number: x.number, code: x.code, last: x, ...(same ? { items: o.items, ...(o.at ? { at: o.at } : {}) } : {}) };
     }));
   }
   return [...all.values()];
 }
-const saveItems = (h: Handle, id_: string, last: Command, items: CommandItem[]) => { if (h.raw.open) store(h, cached(h).map((x) => (x.id === id_ ? { ...x, last, items } : x))); };
+const saveItems = (h: Handle, id_: string, last: Command, items: CommandItem[]) => { if (h.raw.open) store(h, cached(h).map((x) => (x.id === id_ ? { ...x, last, items, at: nowIso() } : x))); };
 /** Guarda as comandas e o que há nas que estão em uso, para consultar e lançar sem rede. */
 export async function refreshCommands(c: Ctx): Promise<void> {
   await fetchCommands(c);
@@ -113,7 +129,21 @@ export async function refreshCommands(c: Ctx): Promise<void> {
     await commandItems(c, x.id).catch(() => undefined);
   }
 }
-const pendingOf = (h: Handle, x: Cached) => { const known = new Set((x.items ?? []).map((i) => i.id)); return waiting(h, x.id).filter((q) => !known.has(q.id)); };
+/**
+ * O que ESTE terminal lançou e a cópia do StarChef ainda não tem: na fila, ou já enviado depois que a cópia foi baixada
+ * (a operação não relê a comanda; a próxima cópia, no Sincronizar ou pelo canal ao vivo, já o traz). Cancelado aqui não entra.
+ */
+/** Itens cancelados aqui (na fila ou já enviados): a cópia baixada antes de o cancelamento chegar lá ainda os traz. */
+const voidedHere = (h: Handle, command: string) =>
+  new Set((h.raw.prepare(`SELECT payload p FROM sync_outbox WHERE event_type='command.void' AND entity_id=? AND ${LIVE}`).all(command) as { p: string }[]).map((r) => (JSON.parse(r.p) as { itemId: string }).itemId));
+const pendingOf = (h: Handle, x: Cached): (Queued & { up: boolean })[] => {
+  const known = new Set((x.items ?? []).map((i) => i.id));
+  const voided = voidedHere(h, x.id);
+  return (h.raw.prepare(`SELECT payload p, status s, last_attempt_at a FROM sync_outbox WHERE event_type='command.items' AND entity_id=? AND ${LIVE} ORDER BY seq`).all(x.id) as { p: string; s: string; a: string | null }[])
+    .filter((r) => r.s !== "sent" || !x.at || (r.a ?? "") >= x.at)
+    .map((r) => ({ ...(JSON.parse(r.p) as { item: Queued }).item, up: r.s === "sent" }))
+    .filter((q) => !known.has(q.id) && !voided.has(q.id));
+};
 const offlineCommand = (h: Handle, x: Cached): Command => {
   const q = pendingOf(h, x), l = x.last;
   return { id: x.id, number: x.number, code: x.code, occupied: q.length > 0 || l?.occupied === true, customer: l?.customer ?? "", table: l?.table ?? null, tableId: l?.tableId ?? null,
@@ -158,8 +188,8 @@ export async function commandItems(c: Ctx, command: unknown): Promise<{ command:
     if (!isOffline(e) || !x) return online(Promise.reject(e as Error));
     // Sem rede cobra pela última cópia (e pelo lançado aqui, que vai antes da venda). Se outro caixa cobrou nesse meio-tempo,
     // o StarChef recusa a venda ao chegar e ela fica na fila (F9) com o motivo.
-    const paid = chargedHere(c.h);
-    return { command: offlineCommand(c.h, x), items: withNotes(c.h, key, [...(x.items ?? []), ...pendingOf(c.h, x).map((q) => ({ ...toWaiting(q), chargeable: q.qtyMilli > 0 }))]).filter((i) => !paid.has(i.id)) };
+    const paid = chargedHere(c.h), voided = voidedHere(c.h, key);
+    return { command: offlineCommand(c.h, x), items: withNotes(c.h, key, [...(x.items ?? []).filter((i) => !voided.has(i.id)), ...pendingOf(c.h, x).map((q) => ({ ...toWaiting(q), waiting: !q.up, chargeable: q.qtyMilli > 0 }))]).filter((i) => !paid.has(i.id)) };
   }
 }
 
@@ -190,7 +220,8 @@ export const launchBody = (q: Queued) => ({ id: q.id, product: q.productId, quan
 /** Observações trocadas aqui que o StarChef ainda não recebeu: item → observação. */
 function notesHere(h: Handle, command: string): Map<string, string> {
   const out = new Map<string, string>();
-  for (const r of h.raw.prepare("SELECT payload p FROM sync_outbox WHERE event_type='command.note' AND entity_id=? AND status NOT IN ('sent','blocked') ORDER BY seq").all(command) as { p: string }[]) {
+  // Também a já enviada: a cópia daqui só é relida no Sincronizar ou pelo canal ao vivo.
+  for (const r of h.raw.prepare(`SELECT payload p FROM sync_outbox WHERE event_type='command.note' AND entity_id=? AND ${LIVE} ORDER BY seq`).all(command) as { p: string }[]) {
     const p = JSON.parse(r.p) as { itemId: string; note: string };
     out.set(p.itemId, p.note);
   }
@@ -199,7 +230,7 @@ function notesHere(h: Handle, command: string): Map<string, string> {
 /** O que este terminal fez e o StarChef ainda não sabe: observação trocada e rodada já mandada à cozinha (sai como enviado). */
 const withNotes = (h: Handle, command: string, items: CommandItem[]) => {
   const n = notesHere(h, command);
-  const sent = new Set((h.raw.prepare("SELECT payload p FROM sync_outbox WHERE event_type='command.kitchen' AND entity_id=? AND status NOT IN ('sent','blocked')").all(command) as { p: string }[]).flatMap((r) => (JSON.parse(r.p) as { itemIds?: string[] }).itemIds ?? []));
+  const sent = new Set((h.raw.prepare(`SELECT payload p FROM sync_outbox WHERE event_type='command.kitchen' AND entity_id=? AND ${LIVE}`).all(command) as { p: string }[]).flatMap((r) => (JSON.parse(r.p) as { itemIds?: string[] }).itemIds ?? []));
   return n.size || sent.size ? items.map((i) => ({ ...i, ...(n.has(i.id) ? { note: n.get(i.id)! } : {}), ...(sent.has(i.id) ? { sent: true } : {}) })) : items;
 };
 
@@ -210,6 +241,11 @@ const withNotes = (h: Handle, command: string, items: CommandItem[]) => {
  */
 export async function editNote(c: Ctx, command: unknown, item: unknown, raw: unknown): Promise<{ offline: boolean }> {
   const key = id(command), itemId = id(item), note = str(raw).trim().slice(0, 500);
+  // Já foi à cozinha — pela cópia do StarChef ou por uma rodada que ESTE terminal mandou (ainda na fila ou já enviada):
+  // o cupom saiu com a observação de antes, e o StarChef recusaria a troca.
+  const sentHere = (c.h.raw.prepare(`SELECT payload p FROM sync_outbox WHERE event_type='command.kitchen' AND entity_id=? AND ${LIVE}`).all(key) as { p: string }[])
+    .some((r) => ((JSON.parse(r.p) as { itemIds?: string[] }).itemIds ?? []).includes(itemId));
+  if (sentHere || cached(c.h).find((y) => y.id === key)?.items?.some((i) => i.id === itemId && i.sent)) throw new DomainError("Este item já foi para a cozinha: a observação não muda mais.");
   const queued = c.h.raw.prepare("SELECT id FROM sync_outbox WHERE event_type='command.items' AND entity_id=? AND status IN ('pending','failed') AND json_extract(payload,'$.item.id')=?").get(key, itemId) as { id: string } | undefined;
   if (queued) {
     c.h.raw.prepare("UPDATE sync_outbox SET payload=json_set(payload,'$.item.note',?) WHERE id=?").run(note, queued.id);
@@ -221,8 +257,6 @@ export async function editNote(c: Ctx, command: unknown, item: unknown, raw: unk
     await c.api.request("PATCH", `/commands/${key}/items/${itemId}/note/`, { customer_note: note });
   } catch (e) {
     if (!isOffline(e) || !cached(c.h).some((x) => x.id === key)) return online(Promise.reject(e as Error));
-    const x = cached(c.h).find((y) => y.id === key)!;
-    if (x.items?.some((i) => i.id === itemId && i.sent)) throw new DomainError("Este item já foi para a cozinha: a observação não muda mais.");
     offline = true;
     enqueue(c.h.db as unknown as Q, { eventType: "command.note", entityType: "command", entityId: key, operatorId: c.operatorId, payload: { itemId, note } });
   }
@@ -252,7 +286,7 @@ export async function sendToKitchen(c: Ctx, command: unknown, print: OfflineTick
       const pending = withNotes(c.h, key, (x.items ?? []).filter((i) => !i.sent && !done.has(i.id)));
       if (pending.length === 0) throw new DomainError("Não há itens pendentes para enviar à cozinha.");
       return c.h.db.transaction((tx) => {
-        const printed = print(c.h, { label: x.number, serial, items: pending.map((i) => ({ productId: i.productId, qtyMilli: i.qtyMilli, unit: i.unit, description: i.description, note: i.note })) });
+        const printed = print(c.h, { label: x.number, serial, online: e instanceof LocalOnly, items: pending.map((i) => ({ productId: i.productId, qtyMilli: i.qtyMilli, unit: i.unit, description: i.description, note: i.note })) });
         enqueue(tx as unknown as Q, { eventType: "command.kitchen", entityType: "command", entityId: key, operatorId: c.operatorId, payload: { serial, printed, itemIds: pending.map((i) => i.id) } });
         audit(tx as unknown as Q, "command.kitchen.offline", "command", key, printed ? "impresso aqui" : "aguarda servidor", c.operatorId);
         return { offline: true, printed };
@@ -275,7 +309,7 @@ export async function sendToKitchen(c: Ctx, command: unknown, print: OfflineTick
   }
   const label = cached(c.h).find((x) => x.id === key)?.number ?? "";
   return c.h.db.transaction((tx) => {
-    const printed = print(c.h, { label, serial, items: fresh });
+    const printed = print(c.h, { label, serial, online: isLocal(c), items: fresh });
     enqueue(tx as unknown as Q, { eventType: "command.kitchen", entityType: "command", entityId: key, operatorId: c.operatorId, payload: { serial, printed, itemIds: fresh.map((q) => q.id) } });
     audit(tx as unknown as Q, "command.kitchen.offline", "command", key, printed ? "impresso aqui" : "aguarda servidor", c.operatorId);
     return { offline: true, printed };
@@ -284,11 +318,25 @@ export async function sendToKitchen(c: Ctx, command: unknown, print: OfflineTick
 
 /** Cancelar item da comanda. Quem autoriza é a senha do restaurante (o StarChef só pede se o item já foi para a cozinha). */
 export async function voidItem(c: Ctx, command: unknown, item: unknown, input: { reason: unknown; cashPassword: unknown }): Promise<void> {
-  const reason = str(input.reason).trim().slice(0, 200);
+  const reason = str(input.reason).replace(/\s+/g, " ").trim().slice(0, 200);
   if (reason.length < 3) throw new DomainError("Informe o motivo.");
-  const password = str(input.cashPassword).slice(0, 200);
-  await online(c.api.request("DELETE", `/commands/${id(command)}/items/${id(item)}/void/`, { reason, ...(password ? { cash_password: password } : {}) }));
-  audit(c.h.db as unknown as Q, "command.void", "command_item", id(item), reason, c.operatorId);
+  const key = id(command), itemId = id(item);
+  c.h.db.transaction((tx) => {
+    // Lançado aqui e ainda na fila: sai da fila e nada vai ao StarChef (lá ele nunca existiu).
+    const queued = c.h.raw.prepare("SELECT id FROM sync_outbox WHERE event_type='command.items' AND entity_id=? AND status IN ('pending','failed','blocked') AND json_extract(payload,'$.item.id')=?").get(key, itemId) as { id: string } | undefined;
+    if (queued) {
+      c.h.raw.prepare("DELETE FROM sync_outbox WHERE id=? OR (event_type='command.note' AND entity_id=? AND status<>'sent' AND json_extract(payload,'$.itemId')=?)").run(queued.id, key, itemId);
+      audit(tx as unknown as Q, "command.item.cancel", "command_item", itemId, reason, c.operatorId);
+      return;
+    }
+    enqueue(tx as unknown as Q, { eventType: "command.void", entityType: "command", entityId: key, operatorId: c.operatorId, payload: { itemId, reason } });
+    // A cópia daqui já mostra sem o item: a lista e a cobrança não esperam o StarChef.
+    store(c.h, cached(c.h).map((x) => {
+      const gone = x.id === key ? x.items?.find((i) => i.id === itemId) : undefined;
+      return gone ? { ...x, items: x.items!.filter((i) => i.id !== itemId), ...(x.last ? { last: { ...x.last, items: Math.max(0, x.last.items - 1), totalCents: Math.max(0, x.last.totalCents - gone.totalCents) } } : {}) } : x;
+    }));
+    audit(tx as unknown as Q, "command.void", "command_item", itemId, reason, c.operatorId);
+  });
 }
 
 const saved = <T>(h: Handle, k: string): T | null => {
@@ -315,19 +363,48 @@ export async function listTables(c: Ctx): Promise<Table[]> {
   } catch (e) {
     const old = isOffline(e) ? saved<Table[]>(c.h, "tables.cache") : null;
     if (!old) return online(Promise.reject(e as Error));
-    const cards = cached(c.h).map((x) => offlineCommand(c.h, x));
+    const cards = cached(c.h).map((x) => offlineCommand(c.h, x)), cut = !(e instanceof LocalOnly); // a cópia de sempre não é "sem conexão"
     return old.map((t) => {
       const here = cards.filter((x) => x.tableId === t.id && x.occupied);
-      return { ...t, capacity: t.capacity || 4, order: t.order ? { ...t.order, offline: true } : null, status: here.length ? "occupied" : t.status, commands: here.length ? here : t.commands.map((x) => cards.find((y) => y.id === x.id) ?? { ...x, offline: true }) };
+      return { ...t, capacity: t.capacity || 4, order: t.order ? { ...t.order, ...(cut ? { offline: true } : {}) } : null, status: here.length ? "occupied" : t.status, commands: here.length ? here : t.commands.map((x) => cards.find((y) => y.id === x.id) ?? { ...x, offline: true }) };
     });
   }
 }
+/** Mesa da comanda na cópia daqui: a lista e o mapa mostram já; o StarChef recebe pela fila. */
+const moveCards = (h: Handle, pick: (x: Cached) => boolean, tableId: string | null) => {
+  const t = tableId ? saved<Table[]>(h, "tables.cache")?.find((y) => y.id === tableId) : null;
+  store(h, cached(h).map((x) => (pick(x) && x.last ? { ...x, last: { ...x.last, tableId, table: t?.number ?? null } } : x)));
+};
+/**
+ * "Comandas por mesa" do restaurante (0 = sem limite), conferido na cópia daqui como o StarChef confere lá: vincular
+ * além do limite seria recusado depois, pela fila. `moving`: as comandas que estão indo para a mesa.
+ */
+function seats(h: Handle, tableId: string, moving: string[]) {
+  const limit = loadReference(h).maxCommandsPerTable ?? 0;
+  if (limit <= 0) return;
+  // só as em uso: cópia antiga com comanda já cobrada não pode barrar (folga aqui é segura, o StarChef confere de novo)
+  const seated = cached(h).filter((x) => x.last?.tableId === tableId && x.last.occupied !== false && !moving.includes(x.id)).length;
+  if (seated + moving.length <= limit) return;
+  const number = saved<Table[]>(h, "tables.cache")?.find((t) => t.id === tableId)?.number ?? "";
+  throw new DomainError(`A mesa ${number} já tem ${seated} comanda(s); o limite do restaurante é ${limit} por mesa. Ajuste em Restaurantes > Operação ou use outra mesa.`);
+}
 export async function linkTable(c: Ctx, command: unknown, table: unknown): Promise<void> {
-  if (table === null) await online(c.api.request("POST", `/commands/${id(command)}/unlink-table/`, {}));
-  else await online(c.api.request("POST", `/commands/${id(command)}/link-table/`, { table_id: id(table) }));
+  const key = id(command), tableId = table === null ? null : id(table);
+  if (tableId) seats(c.h, tableId, [key]);
+  c.h.db.transaction((tx) => {
+    enqueue(tx as unknown as Q, { eventType: "command.link", entityType: "command", entityId: key, operatorId: c.operatorId, payload: { tableId } });
+    moveCards(c.h, (x) => x.id === key, tableId);
+    audit(tx as unknown as Q, tableId ? "command.link" : "command.unlink", "command", key, tableId ?? "", c.operatorId);
+  });
 }
 export async function transferTable(c: Ctx, from: unknown, to: unknown): Promise<void> {
-  await online(c.api.request("POST", `/tables/${id(from)}/transfer-commands/`, { to_table_id: id(to) }));
+  const a = id(from), b = id(to);
+  seats(c.h, b, cached(c.h).filter((x) => x.last?.tableId === a).map((x) => x.id));
+  c.h.db.transaction((tx) => {
+    enqueue(tx as unknown as Q, { eventType: "command.transfer", entityType: "table", entityId: a, operatorId: c.operatorId, payload: { to: b } });
+    moveCards(c.h, (x) => x.last?.tableId === a, b);
+    audit(tx as unknown as Q, "table.transfer", "table", a, b, c.operatorId);
+  });
 }
 
 const toCustomer = (r: Obj): Customer => ({ id: str(r.id), name: str(r.name), phone: str(r.phone), addresses: ((Array.isArray(r.addresses) ? r.addresses : []) as Obj[]).map((a) => ({ id: str(a.id),
@@ -378,7 +455,7 @@ export async function listCustomers(c: Ctx, input: { text?: unknown; page?: unkn
   } catch (e) {
     if (!isOffline(e) || saved(c.h, CUSTOMERS) === null) return online(Promise.reject(e as Error)); // nunca guardou: precisa do StarChef
     const found = text ? findSaved(c.h, text) : savedCustomers(c.h);
-    return { items: found.slice((page - 1) * 100, page * 100).map(brief), total: found.length, offline: true };
+    return { items: found.slice((page - 1) * 100, page * 100).map(brief), total: found.length, ...(e instanceof LocalOnly ? {} : { offline: true }) };
   }
 }
 export async function createCustomer(c: Ctx, raw: unknown): Promise<Customer> {

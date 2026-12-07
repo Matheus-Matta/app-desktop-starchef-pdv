@@ -21,13 +21,13 @@ function rig(note: string | null = "authorized", sefaz: Answer[] = [DONE]) {
   h.raw.prepare("UPDATE sync_outbox SET status='sent'").run();
   if (note) h.raw.prepare("INSERT INTO fiscal_documents (id,sale_id,model,environment,series,number,cnf,snapshot,status,tp_emis,access_key,protocol,message,attempts,created_at,updated_at) VALUES ('d','v','65','2',50,7,'1',?,?,'1',?,'135','',0,'t','t')")
     .run(JSON.stringify({ environment: "2", issuer: { uf: "RJ", cnpj: "1" } }), note, "3".repeat(44));
-  const b = { fail: null as null | ((p: string) => Error | null) };
+  const b = { fail: null as null | ((p: string) => Error | null), reply: {} as Record<string, unknown> };
   const api = { request: async (_m: string, path: string, body: Record<string, unknown>) => {
     steps.push(path.replace("/orders/v", "/orders/ID"));
     bodies.push(body);
     const e = b.fail?.(path);
     if (e) throw e;
-    return {};
+    return path.endsWith("/cancel/") ? b.reply : {};
   } } as unknown as ApiClient;
   const svc = new FiscalService({ allowProduction: false, transport: { health: async () => ({ ok: true, engine: "", message: "" }), call: async (path) => {
     steps.push(path);
@@ -146,4 +146,13 @@ test("loja que cancela sem senha: o pedido vai sem cash_password e o StarChef au
   assert.deepEqual(r.state(), ["cancelled", undefined]);
   const log = r.h.raw.prepare("SELECT detail FROM audit_logs WHERE action='sale.cancelled'").get() as { detail: string };
   assert.match(log.detail, /loja sem senha/);
+});
+
+test("loja com comprovante de cancelamento: o texto do StarChef volta para ESTE terminal imprimir; sem a opção, nada", async () => {
+  const r = rig(null);
+  assert.equal(await r.go(), null, "opção desligada: o StarChef não manda comprovante");
+  assert.equal(r.bodies.at(-1)!.print_on_terminal, true);
+  const s = rig(null);
+  s.b.reply = { cancellation_print: { print_job_id: "j", payload: { text_content: "COMPROVANTE DE CANCELAMENTO\nTOTAL CANCELADO 6,50" } } };
+  assert.match((await s.go())!, /COMPROVANTE DE CANCELAMENTO/);
 });

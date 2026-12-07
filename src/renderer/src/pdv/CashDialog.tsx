@@ -100,7 +100,8 @@ export function CashOpDialog({ op, saleInProgress, needPassword, isAdmin, onDone
         if (blocked) return;
         const r = await window.starchef.cash.open(cents, station);
         if (!r.ok) return setError(r.error);
-        onDone(`Caixa aberto com ${brl(cents)}.`);
+        const gap = r.data.openingDifferenceCents;
+        onDone(gap ? `Caixa aberto com ${brl(cents)}, mas o fundo não confere com o último fechamento (diferença de ${signed(gap)}): autorize a abertura para vender.` : `Caixa aberto com ${brl(cents)}.`);
         onClose();
       } else if (op === "close") {
         const r = await window.starchef.cash.close(cents);
@@ -160,7 +161,7 @@ export function CashOpDialog({ op, saleInProgress, needPassword, isAdmin, onDone
       ) : step === "divergence" ? (
         <div className="flex flex-col gap-3" data-divergence>
           <p className="rounded-lg bg-warning-subtle px-3 py-2 text-[13px] font-semibold text-warning-text">
-            O dinheiro contado não confere com o esperado{isAdmin && closing?.differenceCents != null ? ` (diferença de ${brl(closing.differenceCents)})` : ""}. {needPassword ? "Escreva a justificativa e digite a senha do restaurante para autorizar." : "Escreva a justificativa para autorizar."} O relatório de fechamento sai na impressora em seguida.
+            O dinheiro contado não confere com o esperado{closing?.differenceCents != null ? ` (diferença de ${closing.differenceCents > 0 ? "+" : ""}${brl(closing.differenceCents)}: ${closing.differenceCents > 0 ? "sobra" : "falta"})` : ""}. {needPassword ? "Escreva a justificativa e digite a senha do restaurante para autorizar." : "Escreva a justificativa para autorizar."} O relatório de fechamento sai na impressora em seguida.
           </p>
           {auth}
           {error && <p role="alert" className="text-[12.5px] font-semibold text-danger-text">{error}</p>}
@@ -203,6 +204,11 @@ export function CashPage({ cash, operator, isAdmin, needPassword, saleInProgress
   // Caixa fechado: já abre a abertura. Aberto o caixa, volta para a venda.
   const [op, setOp] = useState<CashOp | null>(cash ? null : "open");
   const [approving, setApproving] = useState<{ id: string; kind: "opening" | "closing" } | null>(null); // turno e o que será autorizado
+  const gap = (a: typeof approving) => {
+    const s = a && detail?.history.find((x) => x.id === a.id);
+    const c = !s ? null : a!.kind === "closing" ? s.differenceCents : s.openingDifferenceCents ?? null;
+    return c ? ` (diferença de ${signed(c)})` : "";
+  };
   const [detail, setDetail] = useState<CashDetail | null>(null);
   const load = useCallback(() => void window.starchef.cash.detail().then((r) => { if (r.ok) setDetail(r.data); }, () => undefined), []);
   useEffect(load, [load, cash]);
@@ -311,7 +317,7 @@ export function CashPage({ cash, operator, isAdmin, needPassword, saleInProgress
       )}
       <CashOpDialog op={op} saleInProgress={saleInProgress} needPassword={needPassword} isAdmin={isAdmin} onClose={() => setOp(null)} onDone={(m) => { onDone(m); load(); if (op === "open") onClose(); }} />
       <ApprovalDialog open={approving !== null} title={approving?.kind === "closing" ? "Autorizar fechamento com diferença" : "Autorizar abertura com diferença"} purpose="cash" reason password={needPassword} confirmLabel="Autorizar" onClose={() => setApproving(null)}
-        message={`${approving?.kind === "closing" ? "O valor contado no fechamento não confere com o esperado." : "O fundo de troco contado não confere com o último fechamento deste caixa."} ${needPassword ? "Escreva a justificativa e digite a senha do restaurante." : "Escreva a observação para autorizar."}`}
+        message={`${approving?.kind === "closing" ? "O valor contado no fechamento não confere com o esperado" : "O fundo de troco contado não confere com o último fechamento deste caixa"}${gap(approving)}. ${needPassword ? "Escreva a justificativa e digite a senha do restaurante." : "Escreva a observação para autorizar."}`}
         onApproved={async (grant, reason) => {
           const r = await window.starchef.cash.approve(approving!.kind, approving!.id, grant ?? "", reason).catch(() => fail);
           if (!r.ok) return r.error;
@@ -322,6 +328,9 @@ export function CashPage({ cash, operator, isAdmin, needPassword, saleInProgress
     </Page>
   );
 }
+
+/** A diferença no aviso de autorização: sobra (+) ou falta (−). */
+const signed = (c: number) => `${c > 0 ? "+" : ""}${brl(c)}: ${c > 0 ? "sobra" : "falta"}`;
 
 /** Mesmo botão no aviso de cima e na lista de turnos. */
 const Authorize = ({ s, onClick }: { s: { id: string; closingPending?: boolean }; onClick: (a: { id: string; kind: "opening" | "closing" }) => void }) => (

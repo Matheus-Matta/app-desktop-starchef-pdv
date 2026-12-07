@@ -404,4 +404,20 @@ ALTER TABLE sales ADD COLUMN cloud_fiscal TEXT;
 ALTER TABLE sync_outbox ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;
 `,
   },
+  {
+    version: 20,
+    name: "fila-por-data",
+    sql: `
+-- F9 em páginas, ordenada pela data em que aconteceu
+CREATE INDEX ix_outbox_created ON sync_outbox(created_at, seq);
+`,
+  },
+  {
+    version: 21,
+    name: "fundo-esperado-na-abertura",
+    sql: `
+-- o fundo esperado na abertura (o contado no último fechamento deste caixa, aqui ou no StarChef); NULL = primeira abertura
+ALTER TABLE cash_sessions ADD COLUMN open_expected_cents INTEGER;
+`,
+  },
 ];

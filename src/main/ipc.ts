@@ -1,5 +1,5 @@
 /** Registro do IPC de negócio. Erro de regra vira `Result`; erro inesperado é logado sem vazar detalhe. */
-import type { Result } from "../shared/ipc.ts";
+import type { Result, SyncQuery } from "../shared/ipc.ts";
 import type { SessionService } from "./backend/session.ts";
 import type { Handle } from "./database/index.ts";
 import type { Sale } from "../shared/sale.ts";
@@ -12,7 +12,7 @@ import { cancelSale, type NoteCanceller, recentSales, saleDetail } from "./servi
 import { busyMessage, type CancelInput } from "../shared/ipc.ts";
 import * as commands from "./services/commands.ts";
 import * as tables from "./services/tableOrders.ts";
-import { checkCoupon, suggestCoupons } from "./services/coupons.ts";
+import { checkCoupon, refreshCoupons, suggestCoupons } from "./services/coupons.ts";
 import { getOrder, listOrders, refreshOrders } from "./services/orders.ts";
 import { report } from "./services/reports.ts";
 import { parseOptions } from "../shared/sale.ts";
@@ -45,7 +45,7 @@ export async function resultAsync<T>(fn: () => Promise<T>): Promise<Result<T>> {
   }
 }
 
-export function registerBusinessIpc(handle: Register, session: SessionService, hooks: { cashPaper?: { auto(d: cash.CashDocData): void; print(d: cash.CashDocData): Promise<void> }; seal?: (saleId: string, secret: string) => Promise<void>; onSale: (h: Handle, sale: Sale) => void; afterSale: (saleId: string) => void; cancelNote: NoteCanceller; printCommand: commands.OfflineTicket; printTable: tables.TablePrint; sync: CommercialSync }) {
+export function registerBusinessIpc(handle: Register, session: SessionService, hooks: { cashPaper?: { auto(d: cash.CashDocData): void; print(d: cash.CashDocData): Promise<void> }; seal?: (saleId: string, secret: string) => Promise<void>; onSale: (h: Handle, sale: Sale) => void; afterSale: (saleId: string) => void; cancelNote: NoteCanceller; printText?: (text: string) => void; printCommand: commands.OfflineTicket; printTable: tables.TablePrint; sync: CommercialSync }) {
   const db = () => session.handle();
   const who = () => session.operatorId;
   const push = () => void hooks.sync.run().catch((e: unknown) => console.error("[sync]", e));
@@ -76,11 +76,14 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
   handle("sales:load-drafts", () => result(() => sales.loadDrafts(db())));
   handle("sales:save-drafts", (drafts: { current: unknown; suspended: unknown[] }) =>
     result(() => { sales.saveDrafts(db(), { current: drafts?.current ?? null, suspended: drafts?.suspended }); return null; }));
-  const ctx = () => {
+  /** Com o StarChef: só o Sincronizar, a administração (impressoras) e o cadastro de cliente. */
+  const remote = () => {
     const c = session.context();
     if (!c) throw new DomainError("Entre no sistema para continuar.");
     return c;
   };
+  /** A operação: nunca espera a rede (ver `commands.local`). */
+  const ctx = () => commands.local(remote());
   handle("sales:complete", (sale: unknown) => resultAsync(async () => {
     const before = db();
     session.need("receber pagamentos", "payments.manage");
@@ -132,20 +135,21 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
       if (!(await session.refreshCashAuth())) throw new DomainError("Não deu para conferir a senha do restaurante no StarChef agora. Tente de novo.");
       session.grants.take(await session.approve(cashPassword, "cancel-order", text(input?.saleId, 64)), "cancel-order");
     }
-    await cancelSale({ ...c, simulated: hooks.sync.simulated }, { saleId: text(input?.saleId, 64), reason: text(input?.reason, 300), cashPassword }, hooks.cancelNote);
+    const paper = await cancelSale({ ...c, simulated: hooks.sync.simulated }, { saleId: text(input?.saleId, 64), reason: text(input?.reason, 300), cashPassword }, hooks.cancelNote);
+    if (paper) hooks.printText?.(paper);
     return null;
   }));
   const none = async (p: Promise<void>) => { await p; return null; };
+  const later = async <T>(p: Promise<T>) => { const r = await p; push(); return r; };
   handle("commands:list", (i: { text?: unknown; occupied?: unknown }) => resultAsync(() => commands.listCommands(ctx(), i ?? {})));
   handle("commands:find", (code: unknown) => resultAsync(() => commands.findCommand(ctx(), code)));
   handle("commands:items", (id: unknown) => resultAsync(() => commands.commandItems(ctx(), id)));
-  handle("commands:launch", (id: unknown, i: { productId?: unknown; qtyMilli?: unknown; options?: unknown }) => resultAsync(() => commands.launch(ctx(), id, { productId: i?.productId, qtyMilli: i?.qtyMilli, options: i?.options == null ? null : parseOptions(i.options) })));
-  handle("commands:kitchen", (id: unknown) => resultAsync(() => commands.sendToKitchen(ctx(), id, hooks.printCommand)));
-  handle("commands:note", (id: unknown, item: unknown, note: unknown) => resultAsync(() => commands.editNote(ctx(), id, item, note)));
-  handle("commands:void", (id: unknown, item: unknown, i: { reason?: unknown; cashPassword?: unknown }) => resultAsync(() => none(commands.voidItem(ctx(), id, item, { reason: i?.reason, cashPassword: i?.cashPassword }))));
+  handle("commands:launch", (id: unknown, i: { productId?: unknown; qtyMilli?: unknown; options?: unknown }) => resultAsync(() => later(commands.launch(ctx(), id, { productId: i?.productId, qtyMilli: i?.qtyMilli, options: i?.options == null ? null : parseOptions(i.options) }))));
+  handle("commands:kitchen", (id: unknown) => resultAsync(() => later(commands.sendToKitchen(ctx(), id, hooks.printCommand))));
+  handle("commands:note", (id: unknown, item: unknown, note: unknown) => resultAsync(() => later(commands.editNote(ctx(), id, item, note))));
+  handle("commands:void", (id: unknown, item: unknown, i: { reason?: unknown; cashPassword?: unknown }) => resultAsync(() => later(none(commands.voidItem(ctx(), id, item, { reason: i?.reason, cashPassword: i?.cashPassword })))));
   handle("commands:tables", () => resultAsync(() => tables.tablesMap(ctx())));
   // Pedido de mesa (sem comanda): tudo grava aqui primeiro e vai pela fila; por isso cada passo já pede o envio.
-  const later = async <T>(p: Promise<T>) => { const r = await p; push(); return r; };
   handle("tables:open", (id: unknown) => resultAsync(() => tables.openTable(ctx(), id)));
   handle("tables:launch", (id: unknown, i: { productId?: unknown; qtyMilli?: unknown; options?: unknown }) => resultAsync(() => later(tables.launchTable(ctx(), id, { productId: i?.productId, qtyMilli: i?.qtyMilli, options: i?.options == null ? null : parseOptions(i.options) }))));
   handle("tables:guests", (id: unknown, n: unknown) => resultAsync(() => later(tables.setGuests(ctx(), id, n))));
@@ -155,14 +159,14 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
   handle("tables:take", (id: unknown) => resultAsync(() => later(tables.takeTable(ctx(), id))));
   handle("tables:give-back", (sale: unknown) => result(() => tables.giveBackTable(db(), sale)));
   handle("tables:release", (id: unknown) => resultAsync(() => later(tables.releaseTable(ctx(), id))));
-  handle("commands:link-table", (id: unknown, table: unknown) => resultAsync(() => none(commands.linkTable(ctx(), id, table))));
-  handle("commands:transfer-table", (from: unknown, to: unknown) => resultAsync(() => none(commands.transferTable(ctx(), from, to))));
+  handle("commands:link-table", (id: unknown, table: unknown) => resultAsync(() => later(none(commands.linkTable(ctx(), id, table)))));
+  handle("commands:transfer-table", (from: unknown, to: unknown) => resultAsync(() => later(none(commands.transferTable(ctx(), from, to)))));
   handle("coupons:suggest", (text: unknown) => resultAsync(() => suggestCoupons(ctx(), text)));
   handle("coupons:check", (code: unknown, sale: unknown) => resultAsync(() => checkCoupon(ctx(), code, sale)));
   handle("customers:list", (i: { text?: unknown; page?: unknown }) => resultAsync(() => commands.listCustomers(ctx(), i ?? {})));
-  handle("customers:create", (i: unknown) => resultAsync(() => commands.createCustomer(ctx(), i)));
+  handle("customers:create", (i: unknown) => resultAsync(() => commands.createCustomer(remote(), i)));
   handle("customers:get", (id: unknown) => resultAsync(() => commands.getCustomer(ctx(), id)));
-  handle("customers:update", (id: unknown, i: unknown) => resultAsync(() => commands.updateCustomer(ctx(), id, i)));
+  handle("customers:update", (id: unknown, i: unknown) => resultAsync(() => commands.updateCustomer(remote(), id, i)));
   handle("orders:list", (i: { text?: unknown; day?: unknown; pending?: unknown; saved?: unknown }) => resultAsync(async () => { session.need("consultar pedidos", "orders.view", "orders.view.own", "orders.manage"); return listOrders(ctx(), i ?? {}); }));
   handle("orders:get", (id: unknown) => resultAsync(async () => { session.need("consultar pedidos", "orders.view", "orders.view.own", "orders.manage"); return getOrder(ctx(), id); }));
   handle("reports:get", (i: { from?: unknown; to?: unknown }) => result(() => report(db(), i ?? {})));
@@ -221,7 +225,8 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
     if (chosen.busy) throw new DomainError(busyMessage(chosen.name, chosen.busy));
     const opened = cash.openCash(db(), { openingCents, stationId, operatorId: who(), operatorName: session.operatorName });
     paper("opening", opened.id);
-    return opened;
+    const waits = cash.openingWaits(db(), opened.id) ? cash.cashDetail(db()).history.find((s) => s.id === opened.id)?.openingDifferenceCents : null;
+    return waits ? { ...opened, openingDifferenceCents: waits } : opened;
   }).then(thenPush));
   handle("cash:movement", (kind: "withdrawal" | "supply", amountCents: number, reason: string, approval?: { grant?: unknown; justification?: unknown }) =>
     thenPush(result(() => {
@@ -236,14 +241,17 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
   handle("cash:close", (countedCents: number) => thenPush(result(() => {
     session.need("fechar o caixa", "cash.close.own", "cash.manage");
     const r = cash.closeCash(db(), { countedCents, operatorId: who() });
-    const divergent = r.differenceCents !== 0;
+    const divergent = r.divergent;
     // Com diferença o comprovante sai depois da autorização (ou da decisão de deixar para o gerente).
     if (!divergent) paper("closing", r.id);
-    // Fechamento às cegas: quem não é administrador não vê o esperado nem a diferença.
-    return { sessionId: r.id, countedCents: r.countedCents, expectedCents: session.isAdmin ? r.expectedCents : null, differenceCents: session.isAdmin ? r.differenceCents : null, divergent };
+    // Fechamento às cegas: quem não é administrador não vê o esperado; a diferença aparece no aviso de divergência.
+    return { sessionId: r.id, countedCents: r.countedCents, expectedCents: session.isAdmin ? r.expectedCents : null, differenceCents: r.differenceCents, divergent };
   })));
   handle("sync:counts", () => result(() => hooks.sync.counts(db())));
   handle("sync:list", () => result(() => hooks.sync.list(db())));
+  handle("sync:page", (q: unknown) => result(() => hooks.sync.page(db(), (q ?? {}) as SyncQuery, who())));
+  handle("sync:move-cash", (id: string) => thenPush(result(() => hooks.sync.moveToOpenCash(db(), String(id), who()))));
+  handle("sync:retry-all", () => thenPush(result(() => hooks.sync.retryAll(db(), who()))));
   handle("sync:retry", (id: string) => thenPush(result(() => { hooks.sync.retry(db(), String(id), who()); return null; })));
   // Refazer a venda recusada: com rede, baixa o cadastro de agora antes (o motivo da recusa é o cadastro ter mudado).
   handle("sync:redo", (id: string) => resultAsync(async () => {
@@ -255,10 +263,10 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
   handle("sync:prioritize", (id: string) => thenPush(result(() => { hooks.sync.prioritize(db(), String(id), who()); return null; })));
   handle("sync:discard", (id: string) => thenPush(result(() => { hooks.sync.discard(db(), String(id), who()); return null; })));
   handle("sync:now", () => resultAsync(async () => { await hooks.sync.run(); return null; }));
-  handle("printer:cloud", () => resultAsync(async () => { const c = ctx(); const [printers, sectors] = await Promise.all([listCloudPrinters(c), listSectors(c).catch(() => [])]); return { printers, sectors }; }));
+  handle("printer:cloud", () => resultAsync(async () => { const c = remote(); const [printers, sectors] = await Promise.all([listCloudPrinters(c), listSectors(c).catch(() => [])]); return { printers, sectors }; }));
   handle("printer:save-cloud", (input: unknown) => resultAsync(async () => {
     if (!session.canManageDevices) throw new DomainError("Só gerente ou administrador altera as impressoras.");
-    const c = ctx();
+    const c = remote();
     const saved = await saveCloudPrinter(c, (input ?? {}) as Parameters<typeof saveCloudPrinter>[1]);
     audit(db().db, "printer.saved", "printer", saved.id, saved.name.slice(0, 120), who());
     // O cadastro novo vale já neste terminal (e chega aos outros pela sincronização deles).
@@ -267,13 +275,14 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
   }));
   // Tudo o que o PDV usa com e sem internet; cada parte que falhar segue com a cópia guardada (ver terminalSync.ts).
   handle("terminal:sync", () => resultAsync(async () => {
-    const c = ctx();
+    const c = remote();
     const r = await syncTerminal({
       push: () => hooks.sync.run(),
       pulls: [
         ["Produtos, impressoras e balanças", () => session.refreshCatalog()],
         ["Comandas", () => commands.refreshCommands(c)],
-        ["Mesas", () => commands.listTables(c)],
+        ["Mesas", () => tables.refreshTableOrders(c)],
+        ["Cupons", () => refreshCoupons(c)],
         ["Pedidos", () => refreshOrders(c)],
         ["Clientes", () => commands.refreshCustomers(c)],
       ],

@@ -1,77 +1,114 @@
-/** F9 — o que já foi e o que falta enviar ao StarChef, com o motivo de cada pendência. */
+/** F9 — o que já foi e o que falta enviar ao StarChef, com o motivo de cada pendência. Em páginas, pela data. */
 import { useCallback, useEffect, useState } from "react";
 
-import type { SyncItem } from "../../../shared/ipc.ts";
+import type { SyncPage, SyncQuery } from "../../../shared/ipc.ts";
 import { brl } from "../../../shared/money.ts";
-import { Button, Dialog, Empty, Table, Tag } from "../ui";
+import { Button, cx, Dialog, Empty, Table, Tag } from "../ui";
 
-const TYPE: Record<string, string> = { "cash.opened": "Abertura de caixa", "cash.withdrawal": "Sangria", "cash.supply": "Suprimento", "cash.closed": "Fechamento de caixa", "cash.approval": "Autorização de caixa", "sale.completed": "Venda", "fiscal_document.updated": "Nota fiscal", "command.items": "Lançamento em comanda", "command.kitchen": "Cozinha da comanda", "command.note": "Observação de comanda", "table.order": "Pedido de mesa", "table.void": "Cancelamento na mesa", "table.release": "Mesa liberada" };
-const STATUS: Record<SyncItem["status"], [string, string]> = { pending: ["Na fila", "brand"], sending: ["Enviando", "brand"], failed: ["Sem conexão", "warning"], blocked: ["Recusada", "danger"], sent: ["Enviada", "success"] };
+const TYPE: Record<string, string> = { "cash.opened": "Abertura de caixa", "cash.withdrawal": "Sangria", "cash.supply": "Suprimento", "cash.closed": "Fechamento de caixa", "cash.approval": "Autorização de caixa", "sale.completed": "Venda", "fiscal_document.updated": "Nota fiscal", "command.items": "Lançamento em comanda", "command.kitchen": "Cozinha da comanda", "command.note": "Observação de comanda", "command.void": "Cancelamento na comanda", "command.link": "Comanda na mesa", "command.transfer": "Troca de mesa", "table.order": "Pedido de mesa", "table.void": "Cancelamento na mesa", "table.release": "Mesa liberada" };
+const STATUS: Record<SyncPage["items"][number]["status"], [string, string]> = { pending: ["Na fila", "brand"], sending: ["Enviando", "brand"], failed: ["Sem conexão", "warning"], blocked: ["Recusada", "danger"], sent: ["Enviada", "success"] };
+const FILTERS: [NonNullable<SyncQuery["filter"]>, string][] = [["open", "Pendentes"], ["sent", "Enviadas"], ["all", "Todas"]];
+const PAGE_SIZE = 50;
+const fail = { ok: false as const, error: "Processo principal sem resposta." };
 
 export function SyncDialog({ open, operatorId, onClose }: { open: boolean; operatorId: string; onClose: () => void }) {
-  const [items, setItems] = useState<SyncItem[]>([]);
+  const [data, setData] = useState<SyncPage>({ items: [], total: 0, page: 1, pageSize: PAGE_SIZE, pages: 1 });
+  const [counts, setCounts] = useState({ pending: 0, blocked: 0 });
+  const [filter, setFilter] = useState<NonNullable<SyncQuery["filter"]>>("open");
+  const [order, setOrder] = useState<NonNullable<SyncQuery["order"]>>("newest");
+  const [pageNo, setPageNo] = useState(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<string | null>(null);
   const load = useCallback(() => {
-    void window.starchef.sync.list().then((r) => { if (r.ok) setItems(r.data); else setError(r.error); });
-  }, []);
+    void window.starchef.sync.page({ filter, order, page: pageNo, pageSize: PAGE_SIZE }).then((r) => { if (r.ok) setData(r.data); else setError(r.error); });
+    void window.starchef.sync.counts().then((r) => { if (r.ok) setCounts(r.data); });
+  }, [filter, order, pageNo]);
+  // Ao abrir: as pendentes, se houver; senão tudo. Sempre da primeira página.
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setNote(null);
+    setPageNo(1);
+    void window.starchef.sync.counts().then((r) => setFilter(r.ok && r.data.pending + r.data.blocked === 0 ? "all" : "open"));
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
     load();
     return window.starchef.sync.onChange(load);
   }, [open, load]);
+  const act = async (call: Promise<{ ok: true; data: unknown } | { ok: false; error: string }>) => {
+    const r = await call.catch(() => fail);
+    setError(r.ok ? null : r.error);
+    setNote(r.ok && typeof r.data === "string" ? r.data : null);
+    setConfirming(null);
+    load();
+  };
   const now = async () => {
     setBusy(true);
-    const r = await window.starchef.sync.now().catch(() => null);
+    await act(window.starchef.sync.now());
     setBusy(false);
-    if (r && !r.ok) setError(r.error);
-    load();
   };
-  const discard = async (id: string) => {
-    const r = await window.starchef.sync.discard(id);
-    if (!r.ok) setError(r.error);
-    load();
-  };
-  const retry = async (id: string) => {
-    const r = await window.starchef.sync.retry(id);
-    if (!r.ok) setError(r.error);
-    load();
-  };
-  const [note, setNote] = useState<string | null>(null);
-  const redo = async (id: string) => {
-    const r = await window.starchef.sync.redo(id).catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
+  const retryAll = async () => {
+    setBusy(true);
+    const r = await window.starchef.sync.retryAll().catch(() => fail);
+    setBusy(false);
+    setConfirming(null);
     setError(r.ok ? null : r.error);
-    setNote(r.ok ? r.data : null);
+    setNote(r.ok ? (r.data ? `${r.data} operação(ões) de volta à fila, da mais antiga para a mais nova. Enviando…` : "Nada pendente.") : null);
+    // vê o envio andar desde a primeira
+    setFilter("open");
+    setOrder("oldest");
+    setPageNo(1);
     load();
   };
-  const prioritize = async (id: string) => {
-    const r = await window.starchef.sync.prioritize(id).catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
-    if (!r.ok) setError(r.error);
-    load();
-  };
-  const open_ = items.filter((i) => i.status !== "sent").length;
+  const pick = (f: typeof filter) => { setFilter(f); setPageNo(1); };
+  const pending = counts.pending + counts.blocked;
+  const { items, total, page, pages } = data;
+  const first = total ? (page - 1) * data.pageSize + 1 : 0;
   return (
-    <Dialog open={open} title={`Envio ao StarChef${open_ ? ` (${open_} pendente${open_ > 1 ? "s" : ""})` : ""}`} onClose={onClose} width={760} page={{ hint: "O que já foi e o que falta enviar.", full: true }}
-      footer={<Button loading={busy} onClick={() => void now()}>Enviar agora</Button>}>
-      {items.length === 0 ? <Empty icon="pi pi-cloud-upload" title="Nada para enviar" /> : (
+    <Dialog open={open} title={`Envio ao StarChef${pending ? ` (${pending} pendente${pending > 1 ? "s" : ""})` : ""}`} onClose={onClose} width={760} page={{ hint: "O que já foi e o que falta enviar.", full: true }}
+      footer={<>
+        {pending > 0 && (confirming === "all"
+          ? <Button variant="secondary" loading={busy} data-action="retry-all-confirm" onClick={() => void retryAll()}>Confirmar: reenviar {pending}</Button>
+          : <Button variant="secondary" icon="pi pi-replay" data-action="retry-all" title="Recusadas e esperando voltam à fila e vão em ordem, da mais antiga para a mais nova" onClick={() => setConfirming("all")}>Reenviar tudo</Button>)}
+        <Button loading={busy} onClick={() => void now()}>Enviar agora</Button>
+      </>}>
+      <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 pb-2" data-sync-toolbar>
+        {FILTERS.map(([id, label]) => (
+          <button key={id} type="button" aria-pressed={filter === id} data-filter={id} onClick={() => pick(id)}
+            className={cx("h-8 rounded-full border px-3 text-[12.5px] font-semibold whitespace-nowrap", filter === id ? "border-secondary bg-secondary text-on-secondary" : "border-line-strong bg-card text-body hover:border-secondary")}>
+            {label}{id === "open" ? ` (${pending})` : ""}
+          </button>
+        ))}
+        <Button variant="ghost" size="sm" className="ml-auto" icon={order === "newest" ? "pi pi-sort-amount-down" : "pi pi-sort-amount-up-alt"} data-order={order}
+          title="Ordena pela data em que aconteceu" onClick={() => { setOrder(order === "newest" ? "oldest" : "newest"); setPageNo(1); }}>
+          {order === "newest" ? "Mais recentes primeiro" : "Mais antigas primeiro"}
+        </Button>
+      </div>
+      {items.length === 0 ? <Empty icon="pi pi-cloud-upload" title={filter === "open" ? "Nada para enviar" : "Nada por aqui"} /> : (
         <div className="min-h-0 flex-1 overflow-auto">
           <Table min={680} cols={[["Data"], ["Operação"], ["Situação"], ["Motivo"], ["Total", "text-right"], ["Ações", "text-right"]]}>
             {items.map((i) => (
               <tr key={i.id} className="hover:bg-hover" data-sync={i.status}>
-                <td className="num whitespace-nowrap">{new Date(i.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</td>
+                <td className="num whitespace-nowrap">{new Date(i.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" })}</td>
                 <td className="font-semibold text-strong">{TYPE[i.type] ?? i.type}{i.saleNumber ? ` ${i.saleNumber}` : ""}</td>
                 <td className="whitespace-nowrap"><Tag tone={STATUS[i.status][1]}>{STATUS[i.status][0]}</Tag>{i.priority && <Tag spaced tone="brand">Prioridade</Tag>}</td>
-                <td className="text-muted">{i.status !== "sent" && i.operatorId !== operatorId && !i.type.startsWith("command.") ? "Será enviada quando o operador que a fez entrar." : i.reason ?? ""}</td>
+                <td className="text-muted">{i.move ? <>{i.reason ? `${i.reason} ` : ""}O caixa desta venda já foi fechado: envie no caixa aberto.</>
+                  : i.status !== "sent" && i.operatorId !== operatorId && !i.type.startsWith("command.") && !i.type.startsWith("table.") ? "Será enviada quando o operador que a fez entrar." : i.reason ?? ""}</td>
                 <td className="num text-right font-semibold whitespace-nowrap text-strong">{i.totalCents !== null && brl(i.totalCents)}</td>
                 <td className="text-right whitespace-nowrap">
-                  {i.status === "blocked" && i.type === "command.items" && <Button variant="ghost" size="sm" title="O StarChef recusou: este item não existe na comanda" onClick={() => void discard(i.id)}>Descartar</Button>}
-                  {i.status === "blocked" && i.type === "sale.completed" && i.operatorId === operatorId && (
-                    <Button variant="ghost" size="sm" title="Produto mudou no StarChef: refaz com o cadastro de agora, mantendo o valor cobrado (a diferença vira desconto ou acréscimo)" onClick={() => void redo(i.id)}>Refazer</Button>
+                  {i.move && (confirming === i.id
+                    ? <Button variant="danger" size="sm" data-action="move-cash-confirm" title="O valor entra no turno aberto no StarChef; a venda e o fechamento do turno dela aqui não mudam" onClick={() => void act(window.starchef.sync.moveToOpenCash(i.id))}>Confirmar</Button>
+                    : <Button variant="ghost" size="sm" data-action="move-cash" icon="pi pi-arrow-right" title="O caixa desta venda já foi fechado: ela vai no caixa aberto agora, em seu nome" onClick={() => setConfirming(i.id)}>Enviar no caixa aberto</Button>)}
+                  {i.status === "blocked" && (i.type.startsWith("command.") && i.type !== "command.kitchen" || i.type.startsWith("cash.")) && <Button variant="ghost" size="sm" title={i.type.startsWith("cash.") ? "Caixa que nunca abriu no StarChef e já foi fechado aqui" : i.type === "command.items" ? "O StarChef recusou: este item não existe na comanda" : "O StarChef recusou: descartar deixa a comanda como está lá"} onClick={() => void act(window.starchef.sync.discard(i.id))}>Descartar</Button>}
+                  {i.status === "blocked" && i.type === "sale.completed" && i.operatorId === operatorId && !i.move && (
+                    <Button variant="ghost" size="sm" title="Produto mudou no StarChef: refaz com o cadastro de agora, mantendo o valor cobrado (a diferença vira desconto ou acréscimo)" onClick={() => void act(window.starchef.sync.redo(i.id))}>Refazer</Button>
                   )}
-                  {(i.status === "blocked" || i.status === "failed") && <Button variant="ghost" size="sm" onClick={() => void retry(i.id)}>Reenviar</Button>}
-                  {i.status !== "sent" && i.status !== "sending" && (i.operatorId === operatorId || i.type.startsWith("command.")) && (
-                    <Button variant="ghost" size="sm" icon="pi pi-angle-double-up" title="Fura a vez: vai antes das outras da mesma fila, já" onClick={() => void prioritize(i.id)}>Enviar agora</Button>
+                  {(i.status === "blocked" || i.status === "failed") && <Button variant="ghost" size="sm" onClick={() => void act(window.starchef.sync.retry(i.id))}>Reenviar</Button>}
+                  {i.status !== "sent" && i.status !== "sending" && (i.operatorId === operatorId || i.type.startsWith("command.") || i.type.startsWith("table.")) && (
+                    <Button variant="ghost" size="sm" icon="pi pi-angle-double-up" title="Fura a vez: vai antes das outras da mesma fila, já" onClick={() => void act(window.starchef.sync.prioritize(i.id))}>Enviar agora</Button>
                   )}
                 </td>
               </tr>
@@ -79,9 +116,17 @@ export function SyncDialog({ open, operatorId, onClose }: { open: boolean; opera
           </Table>
         </div>
       )}
+      <div className="flex shrink-0 items-center gap-2 border-t border-line-subtle px-3 py-2 text-[12.5px] text-muted" data-pager={`${page}/${pages}`}>
+        <span className="num">{total ? `${first}–${first + items.length - 1} de ${total}` : "0 itens"}</span>
+        <span className="ml-auto num">Página {page} de {pages}</span>
+        <Button variant="ghost" size="sm" icon="pi pi-angle-double-left" aria-label="Primeira página" disabled={page <= 1} onClick={() => setPageNo(1)} />
+        <Button variant="ghost" size="sm" icon="pi pi-angle-left" aria-label="Página anterior" disabled={page <= 1} onClick={() => setPageNo(page - 1)} />
+        <Button variant="ghost" size="sm" icon="pi pi-angle-right" aria-label="Próxima página" disabled={page >= pages} onClick={() => setPageNo(page + 1)} />
+        <Button variant="ghost" size="sm" icon="pi pi-angle-double-right" aria-label="Última página" disabled={page >= pages} onClick={() => setPageNo(pages)} />
+      </div>
       {error && <p role="alert" className="shrink-0 px-3 pt-2 text-[12.5px] font-semibold text-danger-text">{error}</p>}
       {note && !error && <p role="status" className="shrink-0 px-3 pt-2 text-[12.5px] font-semibold text-success-text">{note}</p>}
-      <p className="shrink-0 border-t border-line-subtle p-3 text-[12px] text-muted">Reenviar nunca duplica: cada venda e recebimento leva a mesma identificação em toda tentativa. Duas filas andam juntas: a do caixa (em ordem) e a dos pedidos; venda recusada não trava o fechamento. "Enviar agora" fura a vez na fila dela.</p>
+      <p className="shrink-0 border-t border-line-subtle p-3 text-[12px] text-muted">Reenviar nunca duplica: cada venda e recebimento leva a mesma identificação em toda tentativa. Duas filas andam juntas: a do caixa (em ordem) e a dos pedidos; venda recusada não trava o fechamento. "Enviar agora" fura a vez na fila dela. Venda de um caixa já fechado vai no caixa aberto com "Enviar no caixa aberto".</p>
     </Dialog>
   );
 }

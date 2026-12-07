@@ -56,6 +56,7 @@ export class SessionService {
   private store: Handle | null = null;
   private pending: { user: Record<string, unknown>; tokens: Tokens; login: string; password: string; options: Map<string, string> } | null = null;
   private timer: NodeJS.Timeout | null = null;
+  private liveUp = false;
   private syncing: Promise<CatalogState> | null = null;
   private products: Promise<void> | null = null;
   private live: CatalogLive | null = null;
@@ -111,7 +112,7 @@ export class SessionService {
   info(): SessionInfo | null {
     if (!this.identity || !this.store) return null;
     const { userId, username, name, accountName, restaurantId, restaurantName } = this.identity;
-    return { userId, name: name || username, accountName, restaurantId, restaurantName, canDiscount: this.canDiscount, canEditProducts: this.can("menu.manage"), canManageDevices: this.canManageDevices, isAdmin: this.isAdmin, cashPassword: !!this.vault.cashAuth?.[restaurantId], terminal: this.d.installationId.replace(/-/g, "").slice(-6).toUpperCase(), cancelFree: this.cancelFree, mode: this.mode, catalog: catalogState(this.store), layout: loadReference(this.store).layout ?? "restaurant" };
+    return { userId, name: name || username, accountName, restaurantId, restaurantName, canDiscount: this.canDiscount, canEditProducts: this.can("menu.manage"), canManageDevices: this.canManageDevices, isAdmin: this.isAdmin, cashPassword: !!this.vault.cashAuth?.[restaurantId], terminal: this.d.installationId.replace(/-/g, "").slice(-6).toUpperCase(), cancelFree: this.cancelFree, mode: this.mode, catalog: catalogState(this.store), layout: loadReference(this.store).layout ?? "restaurant", live: this.liveUp };
   }
 
   /** Ao abrir o app: retoma a sessão guardada, dentro da validade offline. */
@@ -144,8 +145,12 @@ export class SessionService {
     this.mode = mode;
     audit(this.store.db, `session.${mode}`, "user", identity.userId, "", identity.userId);
     if (this.timer) clearInterval(this.timer);
-    this.timer = setInterval(() => void this.refreshCatalog().catch(() => undefined), this.d.syncEveryMs ?? 5 * 60_000);
-    this.timer.unref?.(); // não segura o processo aberto
+    this.timer = null;
+    // Sem releitura por relógio: o catálogo muda no login, no Sincronizar e pelo canal ao vivo (`syncEveryMs` só em teste).
+    if (this.d.syncEveryMs) {
+      this.timer = setInterval(() => void this.refreshCatalog().catch(() => undefined), this.d.syncEveryMs);
+      this.timer.unref?.(); // não segura o processo aberto
+    }
     this.startLive(identity);
     this.d.onChange(this.info());
   }
@@ -154,6 +159,7 @@ export class SessionService {
   private startLive(identity: Identity) {
     this.live?.stop();
     this.live = null;
+    this.liveUp = false;
     if (!this.d.live) return;
     this.live = new CatalogLive({
       url: () => pdvSocketUrl(this.d.apiUrl(), identity.restaurantId),
@@ -161,6 +167,7 @@ export class SessionService {
       refresh: () => this.refreshProducts(),
       refreshAll: () => this.refreshCatalog(),
       orders: () => this.d.onOrders?.(),
+      state: (up) => { if (this.liveUp !== up) { this.liveUp = up; this.d.onChange(this.info()); } },
       ...(typeof this.d.live === "function" ? { socket: this.d.live } : {}),
     });
     this.live.start();
@@ -425,6 +432,7 @@ export class SessionService {
   closeStore() {
     this.live?.stop();
     this.live = null;
+    this.liveUp = false;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.store?.raw.close();

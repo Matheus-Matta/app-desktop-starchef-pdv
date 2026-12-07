@@ -27,9 +27,9 @@ test("schema.ts do Drizzle bate com as colunas reais do SQLite", () => {
 
 test("constraints recusam valores inválidos (CHECK, FK, único)", () => {
   const { raw } = open(":memory:");
-  assert.throws(() => raw.prepare("INSERT INTO cash_sessions VALUES ('c','open',-1,'t',NULL,NULL,NULL,NULL,NULL,'T',NULL,NULL,NULL,NULL,NULL,NULL)").run());
-  raw.prepare("INSERT INTO cash_sessions VALUES ('c1','open',0,'t',NULL,NULL,NULL,NULL,NULL,'T',NULL,NULL,NULL,NULL,NULL,NULL)").run();
-  assert.throws(() => raw.prepare("INSERT INTO cash_sessions VALUES ('c2','open',0,'t',NULL,NULL,NULL,NULL,NULL,'T',NULL,NULL,NULL,NULL,NULL,NULL)").run(), /UNIQUE/);
+  assert.throws(() => raw.prepare("INSERT INTO cash_sessions VALUES ('c','open',-1,'t',NULL,NULL,NULL,NULL,NULL,'T',NULL,NULL,NULL,NULL,NULL,NULL,NULL)").run());
+  raw.prepare("INSERT INTO cash_sessions VALUES ('c1','open',0,'t',NULL,NULL,NULL,NULL,NULL,'T',NULL,NULL,NULL,NULL,NULL,NULL,NULL)").run();
+  assert.throws(() => raw.prepare("INSERT INTO cash_sessions VALUES ('c2','open',0,'t',NULL,NULL,NULL,NULL,NULL,'T',NULL,NULL,NULL,NULL,NULL,NULL,NULL)").run(), /UNIQUE/);
   assert.throws(() => raw.prepare("INSERT INTO cash_movements VALUES ('m','nao-existe','supply',1,'', 't', NULL, NULL, NULL)").run(), /FOREIGN KEY/);
 });
 

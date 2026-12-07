@@ -23,6 +23,30 @@ const FRESH_MS = 10 * 60_000;
 /** Nota que não vira DANFE (recusada, bloqueada, cancelada). */
 const UNPRINTABLE = new Set(["blocked", "rejected", "cancelled"]);
 
+/**
+ * Texto montado pelo StarChef em 48 colunas, na largura DESTA impressora: o centralizado é recentrado, "descrição  valor"
+ * fica com o valor na direita, o tracejado acompanha, e o resto é cortado em linhas (a térmica quebraria no meio).
+ */
+export function fit(text: string, columns: number): string {
+  return text.split("\n").flatMap((raw) => {
+    const line = raw.trimEnd(), body = line.trim();
+    if (!body) return [""];
+    if (/^-+$/.test(body)) return ["-".repeat(columns)];
+    // centralizado lá (começa com espaço): centraliza de novo nesta largura
+    if (/^\s/.test(line) && body.length <= columns) return [" ".repeat(Math.floor((columns - body.length) / 2)) + body];
+    if (line.length <= columns) return [line];
+    const pair = /^(\S.*?)\s{2,}(\S+)$/.exec(line);
+    if (pair) {
+      const [, left, value] = pair as unknown as [string, string, string];
+      const room = columns - value.length - 1;
+      return room >= 8 ? [`${left.slice(0, room).padEnd(room)} ${value}`] : [left.slice(0, columns), value.padStart(columns)];
+    }
+    const out: string[] = [];
+    for (let rest = body; rest; rest = rest.slice(columns)) out.push(rest.slice(0, columns));
+    return out;
+  }).join("\n");
+}
+
 export class PrintService {
   private settings: PrinterSettings | null = null;
   private queue: Promise<unknown> = Promise.resolve();
@@ -185,6 +209,9 @@ export class PrintService {
   }
   /** Logo depois da operação: sem impressora não imprime; falha vira aviso na tela. */
   autoCash(paper: CashPaper, terminal: string) { if (this.settings) this.auto(this.cash(paper, terminal, false)); }
+
+  /** Texto pronto do StarChef (comprovante de cancelamento): na impressora do cupom; falha vira aviso na tela. */
+  autoText(text: string) { const p = this.settings; if (p && text.trim()) this.auto(this.job(ticket(fit(text, p.columns), p), p)); }
 
   /** Outro serviço imprimindo na MESMA impressora do cupom: entra na fila dela. */
   raw(p: PrinterSettings, bytes: Uint8Array) { return this.settings && this.settings.connection === p.connection && this.settings.target === p.target ? this.job(bytes, p) : this.d.send(p, bytes); }

@@ -1,37 +1,94 @@
 /**
- * Cupom de desconto, como no PDV do StarChef: só online. Limite, "um por CPF" e grupo de clientes só o banco do StarChef
- * sabe, então a conferência vai a ele (POST /promotions/coupons/validate/, com os números da venda, sem criar pedido). O
- * desconto que volta entra na venda; o envio leva o código e o StarChef aplica de verdade e confere o total.
+ * Cupom de desconto, conferido AQUI com a cópia baixada no login, no Sincronizar ou pelo canal ao vivo: o caixa não
+ * espera a rede. Vale o que o cadastro do cupom diz (ativo, validade, usos que restavam, valor mínimo, tipo de pedido,
+ * CPF obrigatório) e o desconto é calculado como no StarChef (`Coupon.desconto_para`). O que só o banco de lá sabe
+ * (limite por CPF, primeira compra, grupo de clientes) é conferido lá quando a venda chega, e a venda assinada pelo
+ * terminal entra com o desconto que o cliente recebeu aqui (a divergência fica registrada lá).
  */
 import type { CouponSuggestion } from "../../shared/ipc.ts";
 import { couponKey, parseSale, type Sale, totals } from "../../shared/sale.ts";
-import { ApiError, OfflineError, SessionExpired } from "../backend/api.ts";
 import { decimalToCents } from "../backend/catalog.ts";
-import { money } from "../sync/body.ts";
 import type { Ctx } from "./commands.ts";
-import { DomainError } from "./common.ts";
+import { DomainError, nowIso } from "./common.ts";
 
 type Obj = Record<string, unknown>;
 const str = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
+const KEY = "coupons.cache";
 
-async function ask<T>(what: Promise<T>): Promise<T> {
-  try {
-    return await what;
-  } catch (e) {
-    if (e instanceof OfflineError || e instanceof SessionExpired) throw new DomainError("Sem conexão com o StarChef: o cupom precisa dele para ser conferido.");
-    if (e instanceof ApiError) throw new DomainError(e.message);
-    throw e;
+export type SavedCoupon = {
+  code: string; name: string; kind: "percent" | "amount" | "free_delivery"; value: number; maxCents: number | null; minCents: number;
+  enabled: boolean; startsAt: string | null; endsAt: string | null; orderTypes: string[]; requiresDocument: boolean;
+  /** Restrito a clientes/grupos, limitado por cliente ou só primeira compra: precisa do CPF (o StarChef confere a pessoa). */
+  byPerson: boolean; remaining: number | null; uses: number;
+};
+
+const toSaved = (r: Obj): SavedCoupon => ({
+  code: str(r.code).toUpperCase(), name: str(r.name), kind: r.discount_kind === "amount" ? "amount" : r.discount_kind === "free_delivery" ? "free_delivery" : "percent",
+  value: Number(r.discount_value) || 0, maxCents: r.max_discount_amount == null ? null : decimalToCents(r.max_discount_amount), minCents: decimalToCents(r.minimum_order_value) ?? 0,
+  enabled: r.is_enabled !== false && r.is_active !== false, startsAt: str(r.starts_at) || null, endsAt: str(r.ends_at) || null,
+  orderTypes: Array.isArray(r.order_types) ? r.order_types.map(str) : [], requiresDocument: r.requires_document === true,
+  byPerson: (Array.isArray(r.customers) && r.customers.length > 0) || (Array.isArray(r.customer_groups) && r.customer_groups.length > 0)
+    || r.single_use_per_customer === true || Number(r.usage_limit_per_customer) > 0 || r.first_purchase_only === true,
+  remaining: r.remaining_uses == null ? null : Number(r.remaining_uses), uses: Number(r.usage_count) || 0,
+});
+
+function saved(c: Ctx): SavedCoupon[] {
+  const r = c.h.raw.prepare("SELECT value v FROM settings WHERE key=?").get(KEY) as { v: string } | undefined;
+  return r ? (JSON.parse(r.v) as SavedCoupon[]) : [];
+}
+
+/**
+ * Os cupons desta loja (e os da conta toda), para conferir sem perguntar ao StarChef. Lista que não chegou ao fim (mais
+ * de 5 mil vigentes) não apaga os guardados que ficaram de fora: um cupom válido não pode virar "não encontrado".
+ */
+export async function refreshCoupons(c: Ctx): Promise<void> {
+  const all: SavedCoupon[] = [];
+  let complete = false;
+  for (let page = 1; page <= 50 && !complete; page++) {
+    const d = (await c.api.request("GET", `/promotions/coupons/?${new URLSearchParams({ vigentes: "1", page_size: "100", ordering: "-total_resgates", page: String(page) })}`)) as { results?: unknown; next?: unknown };
+    for (const r of (Array.isArray(d.results) ? d.results : []) as Obj[]) if (str(r.code) && (!r.restaurant || r.restaurant === c.restaurantId)) all.push(toSaved(r));
+    complete = !d.next;
   }
+  if (!complete) { const seen = new Set(all.map((x) => x.code)); all.push(...saved(c).filter((x) => !seen.has(x.code))); }
+  if (c.h.raw.open) c.h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").run(KEY, JSON.stringify(all), nowIso());
 }
 
-/** Os vigentes mais usados (ou os que batem com o digitado), para aplicar num toque. */
+/** Os mais usados (ou os que batem com o digitado), para aplicar num toque. */
 export async function suggestCoupons(c: Ctx, text: unknown): Promise<CouponSuggestion[]> {
-  const q = typeof text === "string" ? text.trim().slice(0, 60) : "";
-  const d = (await ask(c.api.request("GET", `/promotions/coupons/?${new URLSearchParams({ vigentes: "1", ordering: "-total_resgates", page_size: "5", ...(q ? { search: q } : {}) })}`))) as { results?: unknown };
-  return ((Array.isArray(d.results) ? d.results : []) as Obj[]).filter((r) => str(r.code)).map((r) => ({ code: str(r.code), name: str(r.name) }));
+  const q = typeof text === "string" ? text.trim().toUpperCase().slice(0, 60) : "";
+  return saved(c).filter((x) => x.enabled && (!q || x.code.includes(q) || x.name.toUpperCase().includes(q)))
+    .sort((a, b) => b.uses - a.uses).slice(0, 5).map((x) => ({ code: x.code, name: x.name }));
 }
 
-/** Confere o cupom contra a venda como ela está agora. Recusado, a frase do StarChef ("Este CPF já usou este cupom"). */
+const when = (iso: string) => new Date(iso).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+const reais = (cents: number) => `R$ ${(cents / 100).toFixed(2).replace(".", ",")}`;
+
+/** O desconto como no StarChef: nunca mais que a base; percentual com teto; entrega grátis abate o frete. */
+export function couponCents(x: SavedCoupon, subtotalCents: number, deliveryCents = 0): number {
+  if (x.kind === "free_delivery") return deliveryCents;
+  if (x.kind === "amount") return Math.min(Math.round(x.value * 100), subtotalCents);
+  const raw = Math.round((subtotalCents * x.value) / 100);
+  return Math.min(x.maxCents === null ? raw : Math.min(raw, x.maxCents), subtotalCents);
+}
+
+/** Por que o cupom não vale nesta venda (como as frases do StarChef), ou null. */
+export function refusal(x: SavedCoupon, sale: { subtotalCents: number; orderType: string; cpf: string }, now = Date.now()): string | null {
+  if (!x.enabled) return "Este cupom está desativado.";
+  if (x.startsAt && now < Date.parse(x.startsAt)) return `Este cupom começa a valer em ${when(x.startsAt)}.`;
+  if (x.endsAt && now > Date.parse(x.endsAt)) return `Este cupom venceu em ${when(x.endsAt).slice(0, 10)}.`;
+  if (x.remaining !== null && x.remaining <= 0) return "Este cupom já atingiu o limite de usos.";
+  if (x.minCents && sale.subtotalCents < x.minCents) return `Este cupom vale a partir de ${reais(x.minCents)} em produtos (sem taxa de serviço e sem entrega).`;
+  if (x.orderTypes.length && !x.orderTypes.includes(sale.orderType)) return "Este cupom não vale para este tipo de pedido.";
+  if (!sale.cpf && x.requiresDocument) return "Este cupom exige o CPF do cliente na nota.";
+  if (!sale.cpf && x.byPerson) return "Este cupom é limitado por cliente: informe o CPF na nota.";
+  return null;
+}
+
+/** O tipo que o pedido terá no StarChef (`venda_inteira._pedido`): com comanda é "command"; a mesa, "table"; senão o atendimento. */
+export const orderTypeOf = (sale: Sale) =>
+  sale.items.some((i) => i.command && !i.cancelled) ? "command" : sale.table ? "table" : sale.service?.kind ?? "counter";
+
+/** Confere o cupom contra a venda como ela está agora, só com o que está guardado aqui. */
 export async function checkCoupon(c: Ctx, code: unknown, raw: unknown): Promise<{ code: string; cents: number; name: string; key: string }> {
   const typed = typeof code === "string" ? code.trim().toUpperCase().slice(0, 60) : "";
   if (!typed) throw new DomainError("Informe o código do cupom.");
@@ -39,14 +96,11 @@ export async function checkCoupon(c: Ctx, code: unknown, raw: unknown): Promise<
   try { sale = parseSale(raw); } catch (e) { throw new DomainError(e instanceof Error ? e.message : "Venda inválida."); }
   const t = totals(sale);
   if (t.count === 0) throw new DomainError("Passe os itens antes do cupom.");
-  const r = (await ask(c.api.request("POST", "/promotions/coupons/validate/", {
-    code: typed, subtotal: money(t.subtotal), delivery_fee: "0.00", order_type: sale.service?.kind ?? "counter",
-    cpf: sale.document?.length === 11 ? sale.document : "", restaurant: c.restaurantId,
-    products: [...new Set(sale.items.filter((i) => !i.cancelled && i.productId).map((i) => i.productId!))],
-  }))) as Obj;
-  if (r.valid !== true) throw new DomainError(str(r.reason) || "Cupom recusado.");
-  const coupon = (r.coupon ?? {}) as Obj;
-  const cents = decimalToCents(r.discount) ?? 0;
+  const x = saved(c).find((y) => y.code === typed);
+  if (!x) throw new DomainError("Cupom não encontrado neste terminal. Se ele foi criado agora no StarChef, use Sincronizar (Ctrl + R).");
+  const why = refusal(x, { subtotalCents: t.subtotal, orderType: orderTypeOf(sale), cpf: sale.document?.length === 11 ? sale.document : "" });
+  if (why) throw new DomainError(why);
+  const cents = couponCents(x, t.subtotal);
   if (cents <= 0) throw new DomainError("Este cupom não dá desconto nesta venda.");
-  return { code: str(coupon.code) || typed, cents, name: str(coupon.name), key: couponKey(sale) };
+  return { code: x.code, cents, name: x.name, key: couponKey(sale) };
 }

@@ -1,7 +1,7 @@
 /** Consulta de pedidos da loja (todos os terminais). Só leitura. Sem rede valem os últimos 100, guardados aqui. */
 import type { OrderDetail, OrderList, OrderSummary } from "../../shared/ipc.ts";
 import { decimalToCents } from "../backend/catalog.ts";
-import { type Ctx, isOffline, online } from "./commands.ts";
+import { type Ctx, isOffline, LocalOnly, online } from "./commands.ts";
 import { DomainError, nowIso } from "./common.ts";
 
 type Obj = Record<string, unknown>;
@@ -54,7 +54,8 @@ export async function listOrders(c: Ctx, input: { text?: unknown; day?: unknown;
     const s = isOffline(e) ? saved(c) : null;
     if (!s) return online(Promise.reject(e as Error));
     const words = fold(text).split(/\s+/).filter(Boolean);
-    return { savedAt: s.at, items: s.orders.filter((o) => (!day || localDay(o.at) === day) && (!pending || o.payment === "pending" || o.payment === "partial")
+    // A leitura local de sempre não é "sem conexão": o aviso com o horário da cópia é só para a rede que caiu.
+    return { savedAt: e instanceof LocalOnly ? null : s.at, items: s.orders.filter((o) => (!day || localDay(o.at) === day) && (!pending || o.payment === "pending" || o.payment === "partial")
       && words.every((w) => fold(`${o.number} ${o.customer} ${o.command} ${o.table}`).includes(w))).map(brief) };
   }
 }

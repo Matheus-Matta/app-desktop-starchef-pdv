@@ -49,17 +49,18 @@ const online = async <T>(what: Promise<T>): Promise<T> => {
 
 let running = false;
 
-export async function cancelSale(c: CancelContext, input: CancelInput, cancelNote: NoteCanceller): Promise<void> {
+/** Devolve o comprovante de cancelamento que o StarChef mandou este terminal imprimir (loja com a opção ligada), ou null. */
+export async function cancelSale(c: CancelContext, input: CancelInput, cancelNote: NoteCanceller): Promise<string | null> {
   if (running) throw new DomainError("Já há um cancelamento em andamento.");
   running = true;
   try {
-    await run(c, input, cancelNote);
+    return await run(c, input, cancelNote);
   } finally {
     running = false;
   }
 }
 
-async function run({ h, api, operatorId, simulated }: CancelContext, input: CancelInput, cancelNote: NoteCanceller) {
+async function run({ h, api, operatorId, simulated }: CancelContext, input: CancelInput, cancelNote: NoteCanceller): Promise<string | null> {
   const reason = String(input.reason ?? "").replace(/\s+/g, " ").trim();
   if (reason.length < 15 || reason.length > 255) throw new DomainError("Escreva o motivo com 15 a 255 caracteres (exigência da SEFAZ).");
   // Senha do restaurante conferida pela sessão (com o hash recém-baixado) antes de chegar aqui; o StarChef confere de novo.
@@ -95,10 +96,13 @@ async function run({ h, api, operatorId, simulated }: CancelContext, input: Canc
   if (doc?.status === "cancelled" && !simulated) {
     await online(api.request("POST", "/invoices/register/", { order: input.saleId, cancelamento: { chave: doc.access_key, protocolo: doc.cancel_protocol, justificativa: doc.cancel_reason } }));
   }
-  await online(api.request("POST", `/orders/${input.saleId}/cancel/`, { reason, ...(input.cashPassword ? { cash_password: input.cashPassword } : {}), print_on_terminal: true }));
-  if (!h.raw.open) return;
+  const done = (await online(api.request("POST", `/orders/${input.saleId}/cancel/`, { reason, ...(input.cashPassword ? { cash_password: input.cashPassword } : {}), print_on_terminal: true }))) as Record<string, unknown> | null;
+  // "Imprimir comprovante de cancelamento" da loja: o StarChef monta o texto e ESTE terminal imprime (pedimos print_on_terminal).
+  const paper = (done?.cancellation_print as { payload?: { text_content?: unknown } } | undefined)?.payload?.text_content;
+  if (!h.raw.open) return null;
   h.raw.transaction(() => {
     h.raw.prepare("UPDATE sales SET status='cancelled', cancelled_at=?, cancel_reason=? WHERE id=?").run(nowIso(), reason, input.saleId);
     audit(h.db as unknown as Q, "sale.cancelled", "sale", input.saleId, `#${sale.number} por ${by}: ${reason}`.slice(0, 250), operatorId);
   })();
+  return typeof paper === "string" && paper.trim() ? paper : null;
 }

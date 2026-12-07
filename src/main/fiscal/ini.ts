@@ -86,10 +86,19 @@ function ibsCbsOf(kit: FiscalKit, p: TaxProfile, year: number): { rule: IbsCbsRu
 
 /**
  * O perfil do produto; com problema, o padrão da loja; sem nenhum perfeito, o que tiver NCM e CST, sem o IBS/CBS.
- * Perfil errado não segura a nota (a loja quer o DANFE na mão): a troca fica em `warnings` e na mensagem da nota, e
+ * Com a loja SEM o modo estrito, perfil errado não segura a nota (o DANFE na mão): a troca fica em `warnings` e na mensagem da nota, e
  * se a SEFAZ recusar, ela sai em contingência. Sem nenhum perfil com NCM e CST não há como montar a nota.
  */
 function pickProfile(kit: FiscalKit, item: string, own: string | null, simple: boolean, year: number, warnings: string[]): { p: TaxProfile; ibsCbs: IbsCbsRule | null } {
+  // "Recusar a emissão com perfil incompleto" (strict_fiscal_profile), a configuração da loja no StarChef: vale o perfil
+  // do produto (o padrão só para produto sem perfil) e nada é trocado; com problema, a nota não sai. Desligado: abaixo.
+  if (kit.strict) {
+    const p = kit.profiles[own ?? ""] ?? (own ? undefined : kit.profiles[kit.defaultProfile ?? ""]);
+    if (!p) throw new FiscalDocumentError(own ? `Perfil fiscal do produto não está neste terminal: ${item}. Use Sincronizar (Ctrl + R).` : `Sem perfil fiscal: ${item} (e a loja não tem perfil padrão).`);
+    const why = coreProblem(p, simple) ?? ibsCbsOf(kit, p, year).problem;
+    if (why) throw new FiscalDocumentError(`${why}: ${item}. A loja recusa nota com perfil incompleto (StarChef › Fiscal).`);
+    return { p, ibsCbs: ibsCbsOf(kit, p, year).rule };
+  }
   const candidates = [own, kit.defaultProfile].filter((id, n, a): id is string => !!id && a.indexOf(id) === n).map((id) => kit.profiles[id]).filter((p): p is TaxProfile => !!p);
   if (candidates.length === 0) throw new FiscalDocumentError(`Sem perfil fiscal: ${item} (e a loja não tem perfil padrão).`);
   const usable = candidates.filter((p) => !coreProblem(p, simple));

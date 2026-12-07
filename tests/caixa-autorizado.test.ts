@@ -127,6 +127,7 @@ test("caixa cancelado no StarChef (liberado à força) com vendas na fila: reabr
   openCash(h, { openingCents: 10000, stationId: "st", operatorId: "u1" });
   await run();
   remote.rc1 = "cancelled"; // o gerente liberou à força enquanto a abertura esperava aprovação
+  h.raw.prepare("UPDATE cash_sessions SET open_approval='Troco conferido'").run(); // autorizada na tela de bloqueio: só então vende
   completeSale(h, addPayment(addItem(newSale("v"), { productId: "p", code: "1", description: "Cola", unit: "UN", unitCents: 650 }, "i"), "cash", 650, "pg"), "u1");
   closeCash(h, { countedCents: 10650, operatorId: "u1" });
   await run();
@@ -142,7 +143,7 @@ test("dois turnos daqui cancelados lá: o segundo espera o primeiro (autorizaç�
   const h = open(":memory:"), calls: Call[] = [], clock = { t: Date.parse("2026-11-26T01:00:00Z") };
   saveReference(h, { printers: [], scales: [], stations: [{ id: "st", name: "Caixa 1" }], methods: [{ id: "m", name: "Dinheiro", type: "cash", reference: false }] });
   const remote: Record<string, string> = {};
-  let n = 0, mode = "pending_manager_approval";
+  let n = 0, mode = "open"; // a primeira abertura vale; a REABERTURA lá é que cai em aprovação (abaixo)
   const active = () => Object.keys(remote).find((k) => remote[k] === "open" || remote[k] === "pending_manager_approval");
   const api = { request: async (method: string, path: string, body: Record<string, unknown>) => {
     calls.push({ method, path, body });
@@ -172,6 +173,7 @@ test("dois turnos daqui cancelados lá: o segundo espera o primeiro (autorizaç�
   h.raw.prepare("UPDATE cash_sessions SET remote_id='rc0', remote_note='pending' WHERE id=?").run(second.id);
   h.raw.prepare("UPDATE sync_outbox SET status='sent' WHERE event_type='cash.opened' AND entity_id=?").run(second.id);
   remote.rc0 = "cancelled";
+  h.raw.prepare("UPDATE cash_sessions SET open_approval='Troco conferido' WHERE id=?").run(second.id); // autorizada na tela de bloqueio
   sell();
   sell();
   mode = "pending_manager_approval"; // a reabertura do primeiro turno cai em aprovação

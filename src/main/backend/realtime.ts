@@ -38,6 +38,10 @@ export type LiveDeps = {
   refreshAll?: () => Promise<unknown>;
   /** Pedidos ou comandas mudaram: só avisa as telas. */
   orders?: () => void;
+  /** Relógio (teste). */
+  now?: () => number;
+  /** O canal abriu (true) ou caiu (false). */
+  state?: (up: boolean) => void;
   socket?: SocketFactory;
   /** Espera para juntar a rajada e o intervalo do ping. */
   quietMs?: number; pingMs?: number;
@@ -57,6 +61,9 @@ export class CatalogLive {
   private running: Promise<void> | null = null;
   private again = false;
   private renew = false;
+  /** Última renovação pedida por queda sem abrir: no máximo uma a cada 2 min (canal bloqueado no proxy não vira rajada). */
+  private renewedAt = -Infinity;
+  private now() { return this.d.now?.() ?? Date.now(); }
   private full = false;
   private ordersTimer: NodeJS.Timeout | null = null;
   private connectedOnce = false;
@@ -83,6 +90,7 @@ export class CatalogLive {
   private async connect() {
     if (this.stopped) return;
     let token: string | null = null;
+    if (this.renew) this.renewedAt = this.now();
     try { token = await this.d.token(this.renew); } catch { token = null; }
     this.renew = false;
     if (this.stopped) return;
@@ -90,9 +98,12 @@ export class CatalogLive {
     let ws: Socket;
     try { ws = (this.d.socket ?? nativeSocket)(this.d.url(), { Authorization: `Bearer ${token}` }); } catch { return this.later(); }
     this.ws = ws;
+    let opened = false;
     ws.onopen = () => {
+      opened = true;
       // Voltou depois de cair: o que mudou enquanto isso não chegou por aqui.
-      if (this.connectedOnce) this.changed();
+      if (this.connectedOnce) { this.changed(); this.ordersChanged(); }
+      this.d.state?.(true);
       this.connectedOnce = true;
       this.tries = 0;
       this.ping = setInterval(() => { try { ws.send(JSON.stringify({ event: "ping" })); } catch { /* o onclose cuida */ } }, this.d.pingMs ?? 25_000);
@@ -113,7 +124,11 @@ export class CatalogLive {
       this.ping = null;
       if (this.ws !== ws) return;
       this.ws = null;
-      if (e.code === 4401) this.renew = true; // token vencido: renova antes de tentar de novo
+      if (opened) this.d.state?.(false);
+      // Token vencido: renova antes de tentar de novo. O StarChef recusa ANTES de aceitar (o Channels responde 403 no
+      // aperto de mão), então o 4401 não chega: o cliente só vê 1006. Caiu sem nunca abrir = renova também — senão o
+      // canal tentaria para sempre com o token velho (o PDV não faz outra chamada que o renovasse).
+      if (e.code === 4401 || (!opened && this.now() - this.renewedAt >= 120_000)) this.renew = true;
       this.later();
     };
   }

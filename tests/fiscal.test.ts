@@ -366,9 +366,8 @@ test("perfil fiscal com problema não bloqueia a nota: usa o padrão da loja ou 
 
   const ibs = structuredClone(KIT);
   ibs.ibsCbs = true; ibs.strict = true;
-  const noGroup = snapshot(sale("v"), ibs, () => null);
-  assert.equal(noGroup.lines[0]!.ibsCbs, undefined);
-  assert.match(noGroup.warnings!.join(), /sem CST e cClassTrib de IBS\/CBS; nota sem IBS\/CBS/);
+  // a loja recusa nota com perfil incompleto (configuração do StarChef): sem o grupo IBS/CBS a nota não sai
+  assert.throws(() => snapshot(sale("v"), ibs, () => null), /sem CST e cClassTrib de IBS\/CBS[^]*recusa nota com perfil incompleto/);
   ibs.strict = false; ibs.profiles.p!.ibsCbs = { cst: "550", cclass: "550001", reduction: 0, deferral: 0 };
   assert.match(snapshot(sale("v"), ibs, () => null).warnings!.join(), /CST 550/);
 
@@ -446,4 +445,13 @@ test("situação que vai ao StarChef: a nota bloqueada sem número e o erro novo
   await q.run();
   assert.equal(q.calls.length, 2);
   assert.deepEqual(events(q).map((e) => [e.status, e.message]), [["pending", "Comunicador fechado"]]);
+});
+
+test("loja que recusa nota com perfil incompleto (modo estrito do StarChef): não troca para o padrão; sem o modo, troca e avisa", () => {
+  const bad = { ...KIT.profiles.p!, id: "q", name: "Ruim", ncm: "" };
+  const k: FiscalKit = { ...structuredClone(KIT), profiles: { ...KIT.profiles, q: bad } };
+  assert.equal(snapshot(sale("v1"), { ...k, strict: false }, () => "q").lines[0]!.ncm, "21069090", "sem o modo estrito: usa o perfil padrão");
+  assert.throws(() => snapshot(sale("v2"), { ...k, strict: true }, () => "q"), (e: unknown) => e instanceof FiscalDocumentError && /NCM inválido no perfil Ruim[^]*recusa nota com perfil incompleto/.test(e.message));
+  assert.equal(snapshot(sale("v3"), { ...k, strict: true }, () => null).lines[0]!.ncm, "21069090", "produto sem perfil: o padrão da loja vale também no modo estrito");
+  assert.throws(() => snapshot(sale("v4"), { ...k, strict: true }, () => "sumiu"), /não está neste terminal/);
 });

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 
 import { and, eq, sql } from "drizzle-orm";
 
+import { loadReference } from "../backend/reference.ts";
 import type { Handle } from "../database/index.ts";
 import * as t from "../database/schema.ts";
 import { audit, DomainError, enqueue, nowIso, type Q, terminalId } from "./common.ts";
@@ -35,15 +36,37 @@ const cents = (v: unknown, what: string, min = 0) => {
   return v as number;
 };
 
+/**
+ * O fundo de troco esperado na abertura: o contado no último fechamento DESTE caixa (estação), o mais recente entre o
+ * fechado aqui e o que veio do StarChef no login ou no Sincronizar (outro terminal). Sem nenhum: primeira abertura.
+ * É a mesma conta do StarChef, feita aqui: a abertura com diferença pede autorização na hora, sem esperar a rede.
+ */
+export function expectedOpening(h: Handle, stationId: string | null): number | null {
+  if (!stationId) return null;
+  const here = h.raw.prepare("SELECT closed_at at, counted_cents c FROM cash_sessions WHERE station_id=? AND status='closed' AND counted_cents IS NOT NULL ORDER BY closed_at DESC LIMIT 1").get(stationId) as { at: string; c: number } | undefined;
+  const there = loadReference(h).stations.find((s) => s.id === stationId)?.lastClose ?? null;
+  if (here && there) return Date.parse(there.at) > Date.parse(here.at) ? there.cents : here.c;
+  return here ? here.c : there ? there.cents : null;
+}
+
+/** A abertura deste turno espera autorização (diferença no fundo de troco): o caixa ainda não está aberto para vender. */
+export function openingWaits(h: Handle, sessionId: string): boolean {
+  const s = h.raw.prepare("SELECT remote_note n, open_approval a FROM cash_sessions WHERE id=?").get(sessionId) as { n: string | null; a: string | null } | undefined;
+  return !!s?.n && s.n !== "closing" && !s.a;
+}
+
 export function openCash(h: Handle, input: { openingCents: number; stationId?: string | null; operatorId?: string | null; operatorName?: string }): CashSummary {
   const openingCents = cents(input.openingCents, "Valor de abertura");
+  const expected = expectedOpening(h, input.stationId ?? null);
   return h.db.transaction((tx) => {
     if (currentCash(tx)) throw new DomainError("Já existe um caixa aberto neste terminal.");
     const id = randomUUID();
     tx.insert(t.cashSessions).values({ id, status: "open", openingCents, openedAt: nowIso(), closedAt: null, countedCents: null,
       expectedCents: null, differenceCents: null, operatorId: input.operatorId ?? null, terminalId: terminalId(tx), stationId: input.stationId ?? null, operatorName: input.operatorName?.slice(0, 120) ?? null }).run();
+    // Diferença no fundo: a abertura espera autorização (aqui, com a senha do restaurante, ou do gerente no StarChef).
+    h.raw.prepare("UPDATE cash_sessions SET open_expected_cents=?, remote_note=? WHERE id=?").run(expected, expected !== null && expected !== openingCents ? "pending" : null, id);
     enqueue(tx, { eventType: "cash.opened", entityType: "cash_session", entityId: id, payload: { id, openingCents, stationId: input.stationId ?? null }, operatorId: input.operatorId });
-    audit(tx, "cash.open", "cash_session", id, `abertura ${openingCents}`, input.operatorId);
+    audit(tx, "cash.open", "cash_session", id, `abertura ${openingCents}${expected !== null && expected !== openingCents ? `, esperado ${expected}` : ""}`, input.operatorId);
     return currentCash(tx)!;
   });
 }
@@ -70,12 +93,19 @@ export function closeCash(h: Handle, input: { countedCents: number; operatorId?:
   return h.db.transaction((tx) => {
     const open = tx.select().from(t.cashSessions).where(and(eq(t.cashSessions.status, "open"), eq(t.cashSessions.terminalId, terminalId(tx)))).get();
     if (!open) throw new DomainError("Não há caixa aberto.");
+    // A abertura com diferença ainda sem autorização: autorizar primeiro (com a justificativa), depois fechar.
+    if (openingWaits(h, open.id)) throw new DomainError("A abertura deste caixa tem diferença no fundo de troco e espera autorização: autorize antes de fechar.");
     const expectedCents = summarize(tx, open).expectedCents;
     const differenceCents = countedCents - expectedCents;
     tx.update(t.cashSessions).set({ status: "closed", closedAt: nowIso(), countedCents, expectedCents, differenceCents }).where(eq(t.cashSessions.id, open.id)).run();
+    // Diferença acima da margem do restaurante: espera autorização. Gravado aqui, o PDV continua pedindo depois de reiniciar.
+    const divergent = Math.abs(differenceCents) > (loadReference(h).closingToleranceCents ?? 0);
+    // Só sem outra marcação: a abertura autorizada aqui que o StarChef ainda não recebeu ('pending') segue segurando as vendas;
+    // o fechamento com diferença, então, chega na resposta do StarChef ao fechamento (e a autorização já é pedida agora).
+    if (divergent) h.raw.prepare("UPDATE cash_sessions SET remote_note='closing' WHERE id=? AND remote_note IS NULL").run(open.id);
     enqueue(tx, { eventType: "cash.closed", entityType: "cash_session", entityId: open.id, payload: { id: open.id, countedCents, expectedCents, differenceCents }, operatorId: input.operatorId });
     audit(tx, "cash.close", "cash_session", open.id, `diferença ${differenceCents}`, input.operatorId);
-    return { id: open.id, expectedCents, countedCents, differenceCents };
+    return { id: open.id, expectedCents, countedCents, differenceCents, divergent };
   });
 }
 
@@ -139,8 +169,9 @@ export function cashDetail(h: Handle): import("../../shared/ipc.ts").CashDetail 
     .map((m) => ({ id: m.id, kind: m.kind as "supply" | "withdrawal", amountCents: m.a, reason: m.reason ?? "", at: m.at, sent: m.sync === "sent", approved: !!m.approval })) : [];
   const pending = open ? (h.raw.prepare("SELECT remote_note n, open_approval a FROM cash_sessions WHERE id=?").get(open.id) as { n: string | null; a: string | null }) : null;
   const s = open ? (h.raw.prepare("SELECT count(*) n, coalesce(sum(total_cents),0) t FROM sales WHERE cash_session_id=? AND status='completed'").get(open.id) as { n: number; t: number }) : { n: 0, t: 0 };
-  const history = (h.raw.prepare("SELECT id, opened_at, closed_at, opening_cents, counted_cents, difference_cents, status, remote_note, open_approval, close_approval FROM cash_sessions WHERE terminal_id=? ORDER BY opened_at DESC LIMIT 10").all(term) as Record<string, unknown>[])
+  const history = (h.raw.prepare("SELECT id, opened_at, closed_at, opening_cents, counted_cents, difference_cents, status, remote_note, open_approval, close_approval, open_expected_cents FROM cash_sessions WHERE terminal_id=? ORDER BY opened_at DESC LIMIT 10").all(term) as Record<string, unknown>[])
     .map((r) => ({ id: String(r.id), openedAt: String(r.opened_at), closedAt: (r.closed_at as string | null) ?? null, openingCents: Number(r.opening_cents), countedCents: (r.counted_cents as number | null) ?? null, differenceCents: (r.difference_cents as number | null) ?? null, status: String(r.status),
-      openingPending: !!r.remote_note && r.remote_note !== "closing" && !r.open_approval, closingPending: r.remote_note === "closing" && !r.close_approval }));
+      openingPending: !!r.remote_note && r.remote_note !== "closing" && !r.open_approval, closingPending: r.remote_note === "closing" && !r.close_approval,
+      openingDifferenceCents: r.open_expected_cents === null ? null : Number(r.opening_cents) - Number(r.open_expected_cents) }));
   return { movements, sales: s.n, salesCents: s.t, history, openingPending: !!pending?.n && !pending.a };
 }

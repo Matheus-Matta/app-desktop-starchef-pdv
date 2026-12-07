@@ -25,8 +25,13 @@ export function busyMessage(station: string, b: StationBusy): string {
 export type Reference = {
   /** Taxa de serviço da loja, em centésimos de %. */
   feeBp?: number;
+  /** Margem do restaurante para o fechamento: diferença até ela não pede autorização (`cash_closing_tolerance`). */
+  closingToleranceCents?: number;
+  /** Comandas por mesa (`max_commands_per_table`); 0 = sem limite. */
+  maxCommandsPerTable?: number;
   /** `busy`: o turno aberto agora no StarChef por OUTRO terminal (o backend recusa abrir este caixa até ele ser finalizado). */
-  stations: { id: string; name: string; busy?: StationBusy | null }[];
+  /** `lastClose`: o último fechamento deste caixa no StarChef (o contado): o fundo esperado na próxima abertura. */
+  stations: { id: string; name: string; busy?: StationBusy | null; lastClose?: { at: string; cents: number } | null }[];
   methods: { id: string; name: string; type: string; reference: boolean }[];
   printers: { id: string; name: string; connection: string; driver: string; endpoint: string; host: string; sectorId?: string | null; autoPrint?: boolean; port: number; baudRate: number; drawerPin: 2 | 5; drawerOnMs: number; drawerOffMs: number }[];
   scales: { id: string; name: string; port: string; protocol: string; baudRate: number }[];
@@ -48,7 +53,12 @@ export type SyncItem = {
   operatorId: string | null; saleNumber: number | null; totalCents: number | null;
   /** Pedida com "Enviar agora": fura a vez na fila. */
   priority: boolean;
+  /** Venda de um caixa já fechado aqui, ainda por enviar, com um caixa aberto agora: pode ir nele ("Enviar no caixa aberto"). */
+  move?: boolean;
 };
+/** F9: pendentes, enviadas ou todas; mais recentes ou mais antigas primeiro (pela data em que aconteceu). */
+export type SyncQuery = { filter?: "open" | "sent" | "all"; order?: "newest" | "oldest"; page?: number; pageSize?: number };
+export type SyncPage = { items: SyncItem[]; total: number; page: number; pageSize: number; pages: number };
 export type CatalogState = { products: number; at: string | null };
 /** Impressora do cadastro do StarChef, como o PDV mostra e edita (F8 › Equipamentos › Impressoras do StarChef). */
 export type CloudPrinter = {
@@ -67,6 +77,7 @@ export type SessionInfo = {
   /** "Gerenciar cardápio" (`menu.manage`): edita nome e preço do produto pelo PDV. */ canEditProducts: boolean;
   /** Gerente, administrador ou "Gerenciar equipamentos" (`devices.manage`): edita as impressoras do StarChef pelo PDV. */ canManageDevices?: boolean;
   /** Administrador: vê o valor da gaveta. */ isAdmin: boolean;
+  /** Canal ao vivo do StarChef conectado: cadastro, comanda e mesa chegam sozinhos. Desligado, só o Sincronizar atualiza. */ live?: boolean;
   /** A loja tem senha do restaurante: quem não é gerente a digita para cancelar item ou venda. */ cashPassword: boolean; /** Código curto deste terminal. */ terminal: string;
   /** A loja ligou "Cancelar item e pedido sem senha" no StarChef: cancelar pede só o motivo, para qualquer usuário. */ cancelFree: boolean;
   /** expired = o servidor recusou a sessão; a venda aberta continua, mas é preciso entrar de novo. */
@@ -159,7 +170,7 @@ export type SaleSummary = { id: string; number: number; totalCents: number; at: 
 export type CancelInput = { saleId: string; reason: string; /** Vazia quando a loja cancela sem senha. */ cashPassword: string };
 export type CashDetail = { movements: { id: string; kind: "supply" | "withdrawal"; amountCents: number; reason: string; at: string; sent: boolean; approved: boolean }[]; sales: number; salesCents: number;
   /** Abertura com diferença esperando autorização no StarChef. */ openingPending: boolean;
-  history: { id: string; openedAt: string; closedAt: string | null; openingCents: number; countedCents: number | null; differenceCents: number | null; status: string; /** abertura deste turno ainda espera autorização no StarChef */ openingPending?: boolean; /** fechamento com diferença esperando autorização */ closingPending?: boolean }[] };
+  history: { id: string; openedAt: string; closedAt: string | null; openingCents: number; countedCents: number | null; differenceCents: number | null; status: string; /** abertura deste turno ainda espera autorização no StarChef */ openingPending?: boolean; /** fechamento com diferença esperando autorização */ closingPending?: boolean; /** fundo contado − esperado (último fechamento); null na primeira abertura */ openingDifferenceCents?: number | null }[] };
 export type CashDoc = "opening" | "withdrawal" | "supply" | "closing";
 
 export type HardwareSettings = { scale: ScaleSettings | null; barcode: BarcodeSettings; printer: PrinterSettings | null; clipboardSupported: boolean; /** null = sem leitor serial. */ readerConnected: boolean | null };
@@ -216,7 +227,8 @@ export interface StarchefBridge {
     /** Movimentos e vendas do turno aberto e os últimos turnos deste terminal. */
     detail(): Promise<Result<CashDetail>>;
     stations(): Promise<Result<Reference["stations"]>>;
-    open(openingCents: number, stationId: string): Promise<Result<CashSummary>>;
+    /** `openingDifferenceCents`: o fundo não confere com o último fechamento (contado − esperado); a abertura espera autorização. */
+    open(openingCents: number, stationId: string): Promise<Result<CashSummary & { openingDifferenceCents?: number }>>;
     movement(kind: "withdrawal" | "supply", amountCents: number, reason: string): Promise<Result<CashSummary>>;
     close(countedCents: number): Promise<Result<CashClosing & { sessionId: string }>>;
     /** Sangria/suprimento: grant da senha do restaurante e a justificativa (quando a loja tem senha). */
@@ -381,7 +393,13 @@ export interface StarchefBridge {
   sync: {
     counts(): Promise<Result<{ pending: number; blocked: number }>>;
     list(): Promise<Result<SyncItem[]>>;
+    /** A F9 em páginas, por data. */
+    page(q: SyncQuery): Promise<Result<SyncPage>>;
+    /** Venda de caixa já fechado que o StarChef não aceita mais nele: vai no caixa aberto agora. Devolve o que mudou. */
+    moveToOpenCash(id: string): Promise<Result<string>>;
     retry(id: string): Promise<Result<null>>;
+    /** Todas as pendentes de volta à fila, da mais antiga para a mais nova, e envia. Devolve quantas. */
+    retryAll(): Promise<Result<number>>;
     /** Venda recusada porque o produto mudou: refaz com o cadastro de agora mantendo o valor cobrado. Devolve o que mudou. */
     redo(id: string): Promise<Result<string>>;
     /** Fura a vez: vai antes das outras da mesma fila, já. */

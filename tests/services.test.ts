@@ -77,7 +77,7 @@ test("caixa: esperado = abertura + dinheiro sem troco + suprimento − sangria; 
   assert.equal(currentCash(h.db)!.expectedCents, 10000 + 650 + 2000 - 5000);
   assert.throws(() => addMovement(h, { kind: "withdrawal", amountCents: 999999 }), /maior/);
   const r = closeCash(h, { countedCents: 7600 });
-  assert.deepEqual({ ...r, id: undefined }, { id: undefined, expectedCents: 7650, countedCents: 7600, differenceCents: -50 });
+  assert.deepEqual({ ...r, id: undefined }, { id: undefined, expectedCents: 7650, countedCents: 7600, differenceCents: -50, divergent: true });
   assert.equal(currentCash(h.db), null);
   assert.throws(() => closeCash(h, { countedCents: 0 }), /Não há caixa/);
 });

@@ -72,9 +72,42 @@ function fromServer(h: Handle, r: Obj, seq: number): SaleItem | null {
   return { id: i.id, productId: i.productId, seq, code: getProduct(h, i.productId)?.code || "-", description: i.description.slice(0, 180) || "Item", unit: i.unit, qtyMilli: i.qtyMilli,
     unitCents: i.chargeable ? i.unitCents : Math.round((i.totalCents * 1000) / i.qtyMilli), discountCents: 0, surchargeCents: 0, cancelled: false, options: i.note ? { variationIds: [], addonIds: [], note: i.note } : null };
 }
+/**
+ * Os pedidos de mesa abertos, como o StarChef os tem: baixados no login, no Sincronizar e pelo canal ao vivo. Também os
+ * abertos AQUI: o garçom lança no mesmo pedido pelo app, e é por esta cópia que os itens dele entram na conta daqui.
+ */
+const REMOTE = "tables.remote";
+const remotes = (h: Handle): Record<string, Obj> => {
+  const r = h.raw.prepare("SELECT value v FROM settings WHERE key=?").get(REMOTE) as { v: string } | undefined;
+  return r ? (JSON.parse(r.v) as Record<string, Obj>) : {};
+};
+/** As mesas (guardadas) e o pedido de cada uma. Sem rede no meio: fica a cópia anterior. Pedido que fechou no meio: fica fora. */
+export async function refreshTableOrders(c: Ctx): Promise<void> {
+  const out: Record<string, Obj> = {};
+  for (const t of await listTables(c)) {
+    if (!t.order) continue;
+    try {
+      out[t.order.id] = (await c.api.request("GET", `/orders/${t.order.id}/`)) as Obj;
+    } catch (e) {
+      if (isOffline(e) || !(e instanceof ApiError)) throw e;
+    }
+  }
+  if (c.h.raw.open) c.h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").run(REMOTE, JSON.stringify(out), nowIso());
+}
+/** O pedido como o StarChef o tem: a cópia guardada (a operação não pergunta ao servidor). */
+async function remoteOrder(c: Ctx, orderId: string): Promise<Obj | null> {
+  try {
+    return (await c.api.request("GET", `/orders/${orderId}/`)) as Obj;
+  } catch (e) {
+    if (!isOffline(e)) throw e;
+    return remotes(c.h)[orderId] ?? null;
+  }
+}
+
 /** O que está no StarChef e não está aqui (outro terminal lançou): entra, como já enviado. */
 async function merge(c: Ctx, s: Stored): Promise<boolean> {
-  const d = (await c.api.request("GET", `/orders/${s.sale.id}/`)) as Obj;
+  const d = await remoteOrder(c, s.sale.id);
+  if (!d) return false;
   const known = new Set(s.sale.items.map((i) => i.id));
   let seq = s.sale.items.reduce((m, i) => Math.max(m, i.seq), 0), changed = false;
   for (const r of (Array.isArray(d.items) ? d.items : []) as Obj[]) {
@@ -116,7 +149,8 @@ export async function openTable(c: Ctx, raw: unknown): Promise<TableOrderView> {
   if (t.commands.length) throw new DomainError(`A mesa ${t.number} está com comanda${t.commands.length > 1 ? "s" : ""}: abra pela comanda (F4).`);
   if (t.order) {
     // Aberta em outro terminal: este passa a atender também, com o que já está lá.
-    const d = (await online(c.api.request("GET", `/orders/${t.order.id}/`))) as Obj;
+    const d = await remoteOrder(c, t.order.id);
+    if (!d) throw new DomainError(`A mesa ${t.number} está aberta em outro terminal e o pedido dela ainda não chegou a este: use Sincronizar (Ctrl + R).`);
     if (str(d.status) !== "open") throw new DomainError(`O pedido da mesa ${t.number} já está em pagamento ou fechado. Atualize as mesas.`);
     const s: Stored = { table: info, openedAt: nowIso(), synced: true, sale: { ...newSale(t.order.id), table: { id: t.id, number: t.number, guests: Number(d.guests) || 0 } } };
     await merge(c, s);
@@ -190,11 +224,12 @@ export async function voidTableItem(c: Ctx, raw: unknown, item: unknown, input: 
     c.h.db.transaction(() => { audit(c.h.db as unknown as Q, "table.item.cancel", "table_order_item", id, `${i.description}: ${reason}`.slice(0, 250), c.operatorId); put(c.h, s); });
     return view(s);
   }
-  let offline = queued(c.h, s.sale.id);
+  // Com a abertura do caixa ainda na fila, o StarChef não libera o cancelamento sem senha: vai pela fila, depois dela.
+  let offline = queued(c.h, s.sale.id) || !!c.h.raw.prepare("SELECT 1 FROM sync_outbox WHERE event_type='cash.opened' AND status NOT IN ('sent','blocked')").get();
   if (!offline) {
     try {
       const password = str(input.cashPassword).slice(0, 200);
-      await c.api.request("DELETE", `/orders/${s.sale.id}/items/${id}/void/`, { reason, offline_printed: true, ...(password ? { cash_password: password } : {}) });
+      await c.api.request("DELETE", `/orders/${s.sale.id}/items/${id}/void/`, { reason, offline_printed: true, checkout: true, ...(password ? { cash_password: password } : {}) });
     } catch (e) {
       if (!isOffline(e)) return online(Promise.reject(e as Error));
       offline = true;

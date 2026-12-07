@@ -93,7 +93,7 @@ test("situação da nota sem DANFE (recusada, na fila com erro, conferindo) vai 
   type Case = { fail?: Error; status?: string; sale?: string; want: string; calls?: number; motivo?: string };
   const cases: Case[] = [{ want: "sent" }, { fail: new ApiError(400, "Envie o XML"), want: "sent" }, { fail: new ApiError(500, "Erro interno"), want: "sent" },
     { fail: new OfflineError("x"), want: "failed" }, { status: "pending", want: "sent" }, { status: "uncertain", want: "sent" },
-    { sale: "pending", want: "pending", calls: 0 }, { sale: "blocked", want: "sent", calls: 0 }];
+    { sale: "pending", want: "pending", calls: 0 }, { sale: "blocked", want: "pending", calls: 0 }]; // venda recusada: espera ela ser refeita, não perde o erro
   for (const { fail, status = "rejected", sale = "sent", want, calls = 1 } of cases) {
     const h = open(":memory:"), bodies: Record<string, unknown>[] = [];
     openCash(h, { openingCents: 0, stationId: "x", operatorId: "u" });

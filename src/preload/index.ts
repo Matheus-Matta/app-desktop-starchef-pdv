@@ -176,7 +176,10 @@ const bridge: StarchefBridge = {
   sync: {
     counts: () => ipcRenderer.invoke("sync:counts"),
     list: () => ipcRenderer.invoke("sync:list"),
+    page: (q) => ipcRenderer.invoke("sync:page", q),
+    moveToOpenCash: (id) => ipcRenderer.invoke("sync:move-cash", id),
     retry: (id) => ipcRenderer.invoke("sync:retry", id),
+    retryAll: () => ipcRenderer.invoke("sync:retry-all"),
     prioritize: (id) => ipcRenderer.invoke("sync:prioritize", id),
     redo: (id) => ipcRenderer.invoke("sync:redo", id),
     discard: (id) => ipcRenderer.invoke("sync:discard", id),
