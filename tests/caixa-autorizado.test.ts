@@ -15,7 +15,7 @@ const HASH = "pbkdf2_sha256$1000$sal$abc=";
 type Call = { method: string; path: string; body: Record<string, unknown> };
 function rig(opts: { proof?: boolean; opening?: string } = {}) {
   const h = open(":memory:"), calls: Call[] = [], clock = { t: Date.parse("2026-11-25T15:00:00Z") };
-  saveReference(h, { printers: [], scales: [], stations: [{ id: "st", name: "Caixa 1" }], methods: [{ id: "m", name: "Dinheiro", type: "cash", reference: false }] });
+  saveReference(h, { printers: [], scales: [], stations: [{ id: "st", name: "Caixa 1" }], methods: [{ id: "m", name: "Dinheiro", type: "cash", reference: false }, { id: "x", name: "PIX", type: "pix", reference: false }] });
   const b = { status: opts.opening ?? "open" };
   const api = { request: async (method: string, path: string, body: Record<string, unknown>) => {
     calls.push({ method, path, body });
@@ -110,7 +110,7 @@ test("comprovantes: abertura, sangria autorizada e fechamento saem daqui e a rei
 
 test("caixa cancelado no StarChef (liberado à força) com vendas na fila: reabre lá com o mesmo troco e tudo vai", async () => {
   const h = open(":memory:"), calls: Call[] = [], clock = { t: Date.parse("2026-11-26T01:00:00Z") };
-  saveReference(h, { printers: [], scales: [], stations: [{ id: "st", name: "Caixa 1" }], methods: [{ id: "m", name: "Dinheiro", type: "cash", reference: false }] });
+  saveReference(h, { printers: [], scales: [], stations: [{ id: "st", name: "Caixa 1" }], methods: [{ id: "m", name: "Dinheiro", type: "cash", reference: false }, { id: "x", name: "PIX", type: "pix", reference: false }] });
   const remote: Record<string, string> = {};
   let n = 0;
   const api = { request: async (method: string, path: string, body: Record<string, unknown>) => {
@@ -141,7 +141,7 @@ test("caixa cancelado no StarChef (liberado à força) com vendas na fila: reabr
 
 test("dois turnos daqui cancelados lá: o segundo espera o primeiro (autorização + fechamento), sem recusa, e tudo vai", async () => {
   const h = open(":memory:"), calls: Call[] = [], clock = { t: Date.parse("2026-11-26T01:00:00Z") };
-  saveReference(h, { printers: [], scales: [], stations: [{ id: "st", name: "Caixa 1" }], methods: [{ id: "m", name: "Dinheiro", type: "cash", reference: false }] });
+  saveReference(h, { printers: [], scales: [], stations: [{ id: "st", name: "Caixa 1" }], methods: [{ id: "m", name: "Dinheiro", type: "cash", reference: false }, { id: "x", name: "PIX", type: "pix", reference: false }] });
   const remote: Record<string, string> = {};
   let n = 0, mode = "open"; // a primeira abertura vale; a REABERTURA lá é que cai em aprovação (abaixo)
   const active = () => Object.keys(remote).find((k) => remote[k] === "open" || remote[k] === "pending_manager_approval");
@@ -211,7 +211,7 @@ test("loja sem senha do restaurante: a autorização vai só com a observação 
 
 test("fechamento com diferença esperando aprovação lá segura o turno seguinte: o PDV pede a autorização e então tudo vai", async () => {
   const h = open(":memory:"), calls: Call[] = [], clock = { t: Date.parse("2026-11-26T01:00:00Z") };
-  saveReference(h, { printers: [], scales: [], stations: [{ id: "st", name: "Caixa 1" }], methods: [{ id: "m", name: "Dinheiro", type: "cash", reference: false }] });
+  saveReference(h, { printers: [], scales: [], stations: [{ id: "st", name: "Caixa 1" }], methods: [{ id: "m", name: "Dinheiro", type: "cash", reference: false }, { id: "x", name: "PIX", type: "pix", reference: false }] });
   const remote: Record<string, { status: string; op: string }> = {};
   let n = 0;
   const active = () => Object.keys(remote).find((k) => remote[k]!.status === "open" || remote[k]!.status === "pending_manager_approval");

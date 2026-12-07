@@ -125,7 +125,7 @@ export class FiscalService {
       cloud: (h.raw.prepare("SELECT number n, cloud_fiscal c FROM sales WHERE cloud_fiscal IS NOT NULL ORDER BY completed_at DESC LIMIT 20").all() as { n: number; c: string }[])
         .map((r) => { const c = JSON.parse(r.c) as Record<string, string>; return { saleNumber: r.n, state: c.state ?? "", number: c.number ?? "", message: c.message ?? "", at: c.at ?? "" }; }),
       emission: emissionFor(kit, t.enabled),
-      enabled: t.enabled, series: t.series, seriesFromServer: serverSeries(h) > 0, nextNumber: next ?? 1, cscId: t.cscId, documents: D.recent(h), pending: D.pendingCount(h), sefaz: this.sefaz, kitVersion: kitVersion(h), contingencyDue: due ? new Date(Date.parse(due) + 86_400_000).toISOString() : null,
+      enabled: t.enabled, series: t.series, seriesFromServer: serverSeries(h) > 0, nextNumber: next ?? 1, cscId: t.cscId, pending: D.pendingCount(h), sefaz: this.sefaz, kitVersion: kitVersion(h), contingencyDue: due ? new Date(Date.parse(due) + 86_400_000).toISOString() : null,
     };
   }
 
@@ -402,6 +402,27 @@ export class FiscalService {
   voids(h: Handle) {
     const kit = this.kit(h);
     return { candidates: V.candidates(h, kit.environment).map(({ year: _y, ...c }) => c), voids: V.listVoids(h) };
+  }
+
+  /**
+   * "Refazer todas": cada recusada e bloqueada, da mais antiga para a mais nova, como o Refazer de uma. A que não dá
+   * (venda cancelada, contingência impressa recusada, produto sem perfil) fica como está; volta quantas e por quê.
+   */
+  retryAll(h: Handle, saleOf: (id: string) => Sale | null, operatorId: string | null): { done: number; skipped: number; reasons: string[] } {
+    const rows = h.raw.prepare("SELECT d.id, d.sale_id, s.number n FROM fiscal_documents d JOIN sales s ON s.id=d.sale_id WHERE d.status IN ('rejected','blocked') ORDER BY d.created_at").all() as { id: string; sale_id: string; n: number }[];
+    const out = { done: 0, skipped: 0, reasons: [] as string[] };
+    for (const r of rows) {
+      try {
+        this.retry(h, r.id, saleOf(r.sale_id), operatorId);
+        out.done++;
+      } catch (e) {
+        if (!(e instanceof DomainError)) throw e;
+        out.skipped++;
+        if (out.reasons.length < 5) out.reasons.push(`Venda ${r.n}: ${e.message}`);
+      }
+    }
+    if (out.done) audit(h.db as unknown as Q, "fiscal.retry_all", "fiscal_document", "", `${out.done} refeita(s), ${out.skipped} não`, operatorId);
+    return out;
   }
 
   /** Nota recusada ou bloqueada: refaz com o cadastro atual, no MESMO número. */

@@ -1,7 +1,7 @@
 /** Documentos fiscais e numeração no SQLite. O número nasce na MESMA transação da venda e nunca anda para trás. */
 import { randomInt, randomUUID } from "node:crypto";
 
-import type { FiscalDoc, FiscalStatus } from "../../shared/ipc.ts";
+import type { FiscalDoc, FiscalDocPage, FiscalDocQuery, FiscalStatus } from "../../shared/ipc.ts";
 import type { Handle } from "../database/index.ts";
 import { audit, DomainError, enqueue, nowIso, type Q } from "../services/common.ts";
 import { kitVersion } from "./kit.ts";
@@ -88,15 +88,30 @@ export function due(h: Handle, now: string): DocRow[] {
   return h.raw.prepare(`SELECT * FROM fiscal_documents WHERE status IN ('pending','sending','uncertain','contingency') AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY created_at LIMIT 20`).all(now) as DocRow[];
 }
 
-export function recent(h: Handle): FiscalDoc[] {
-  const select = "SELECT d.*, s.number AS sale_number, s.total_cents AS total FROM fiscal_documents d JOIN sales s ON s.id = d.sale_id";
-  // Duas listas na F8: com erro (e a contingência ainda por transmitir) e emitidas. Cada uma com as suas 50 mais novas.
-  const open = h.raw.prepare(`${select} WHERE d.status IN ('pending','sending','contingency','uncertain','rejected','blocked') ORDER BY d.created_at DESC LIMIT 100`).all() as (DocRow & { sale_number: number; total: number })[];
-  // `+`: pelo índice de data, e não pelo de situação (que traria todas para ordenar).
-  const done = h.raw.prepare(`${select} WHERE +d.status IN ('authorized','cancelled') ORDER BY d.created_at DESC LIMIT 50`).all() as typeof open;
-  const rows = [...open, ...done].sort((a, b) => b.created_at.localeCompare(a.created_at));
-  return rows.map((d) => ({ id: d.id, saleNumber: d.sale_number, totalCents: d.total, series: d.series, number: d.number, environment: d.environment, status: d.status,
-    emissionType: d.tp_emis, message: d.message, accessKey: d.access_key, createdAt: d.created_at, contingencyAt: d.contingency_at }));
+/** Emitidas: têm DANFE (autorizada, contingência) ou já foram canceladas. Com erro: o resto, que ainda não é nota válida. */
+const LIST = { failed: "d.status IN ('pending','sending','uncertain','rejected','blocked')", issued: "+d.status IN ('authorized','contingency','cancelled')" } as const;
+
+/**
+ * F8 › notas, em páginas: tudo o que este terminal emitiu, não só as últimas. `search`: número da venda ou da nota.
+ * Mais nova primeiro (ou a mais antiga, para conferir o dia na ordem).
+ */
+export function documentsPage(h: Handle, q: FiscalDocQuery = {}): FiscalDocPage {
+  const list = q.list === "issued" ? "issued" : "failed";
+  const pageSize = Math.min(200, Math.max(10, Math.trunc(Number(q.pageSize) || 50)));
+  const n = Math.trunc(Number(String(q.search ?? "").replace(/\D/g, "")) || 0);
+  const where = `${LIST[list]}${n ? " AND (s.number = ? OR d.number = ?)" : ""}`;
+  const args = n ? [n, n] : [];
+  const from = "FROM fiscal_documents d JOIN sales s ON s.id = d.sale_id";
+  const total = (h.raw.prepare(`SELECT count(*) c ${from} WHERE ${where}`).get(...args) as { c: number }).c;
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(pages, Math.max(1, Math.trunc(Number(q.page) || 1)));
+  const dir = q.order === "oldest" ? "ASC" : "DESC";
+  const rows = h.raw.prepare(`SELECT d.*, s.number AS sale_number, s.total_cents AS total ${from} WHERE ${where} ORDER BY d.created_at ${dir} LIMIT ? OFFSET ?`)
+    .all(...args, pageSize, (page - 1) * pageSize) as (DocRow & { sale_number: number; total: number })[];
+  const count = (w: string) => (h.raw.prepare(`SELECT count(*) c ${from} WHERE ${w}`).get() as { c: number }).c;
+  return { items: rows.map((d) => ({ id: d.id, saleNumber: d.sale_number, totalCents: d.total, series: d.series, number: d.number, environment: d.environment, status: d.status,
+    emissionType: d.tp_emis, message: d.message, accessKey: d.access_key, createdAt: d.created_at, contingencyAt: d.contingency_at })),
+    total, page, pageSize, pages, counts: { failed: count(LIST.failed), issued: count(LIST.issued), redo: count("d.status IN ('rejected','blocked')") } };
 }
 
 export function pendingCount(h: Handle): number {

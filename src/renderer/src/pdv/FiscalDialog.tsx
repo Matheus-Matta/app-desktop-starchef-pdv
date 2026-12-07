@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 
-import type { FiscalDoc, FiscalStatusInfo } from "../../../shared/ipc.ts";
+import type { FiscalDoc, FiscalDocPage, FiscalStatusInfo } from "../../../shared/ipc.ts";
 import { brl } from "../../../shared/money.ts";
 import { Button, cx, Dialog, Input, Table, Tag } from "../ui";
 import { VoidPanel } from "./VoidPanel.tsx";
@@ -16,8 +16,7 @@ const STATUS: Record<FiscalDoc["status"], [string, string]> = {
   uncertain: ["Conferindo", "warning"], rejected: ["Recusada", "danger"], blocked: ["Bloqueada", "danger"], cancelled: ["Cancelada", "neutral"],
 };
 
-/** Emitidas: têm DANFE (autorizada, contingência) ou já foram canceladas. O resto ainda não é nota válida. */
-const ISSUED = new Set<FiscalDoc["status"]>(["authorized", "contingency", "cancelled"]);
+const PAGE_SIZE = 50;
 
 /** Contingência tem 24 h para ser transmitida. */
 const deadline = (d: FiscalDoc) => (d.status === "contingency" && d.contingencyAt ? ` · até ${new Date(Date.parse(d.contingencyAt) + 86_400_000).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}` : "");
@@ -106,10 +105,39 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
     else if (r.data.path) onSaved(r.data.error ? r.data.error : `XMLs sendo gravados em ${r.data.path}.`);
     await load(false);
   };
+  // As notas, em páginas: tudo o que este terminal emitiu. Relidas junto da situação (a cada 2 s com a F8 aberta).
+  const [list, setList] = useState<"issued" | "failed">("issued");
+  const [pageNo, setPageNo] = useState(1);
+  const [search, setSearch] = useState("");
+  const [docs, setDocs] = useState<FiscalDocPage | null>(null);
+  const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [redoing, setRedoing] = useState(false);
+  const loadDocs = useCallback(async () => {
+    const r = await window.starchef.fiscal.documents({ list, page: pageNo, pageSize: PAGE_SIZE, search }).catch(() => null);
+    if (r?.ok) setDocs(r.data);
+  }, [list, pageNo, search]);
+  useEffect(() => {
+    if (!open) return;
+    void loadDocs();
+    const timer = setInterval(() => void loadDocs(), 2000);
+    return () => clearInterval(timer);
+  }, [open, loadDocs]);
+  useEffect(() => { if (open) { setPageNo(1); setSearch(""); setNote(null); setConfirming(false); } }, [open]);
   const retry = async (id: string) => {
     const r = await window.starchef.fiscal.retry(id);
     if (!r.ok) return setError(r.error);
-    await load(false);
+    await Promise.all([load(false), loadDocs()]);
+  };
+  const retryAll = async () => {
+    setRedoing(true);
+    const r = await window.starchef.fiscal.retryAll().catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
+    setRedoing(false);
+    setConfirming(false);
+    if (!r.ok) { setNote(null); return setError(r.error); }
+    setError(null);
+    setNote({ ok: r.data.skipped === 0, text: `${r.data.done} nota(s) refeita(s) com o cadastro de agora e de volta à fila.${r.data.skipped ? ` ${r.data.skipped} não: ${r.data.reasons.join(" · ")}${r.data.skipped > r.data.reasons.length ? " · …" : ""}` : ""}` });
+    await Promise.all([load(false), loadDocs()]);
   };
 
   const [month, setMonth] = useState(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; });
@@ -119,10 +147,8 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
     if (r.data) onSaved(`${r.data.files} XML(s) exportado(s)${r.data.missing ? `; ${r.data.missing} nota(s) sem XML aqui` : ""}.`);
   };
   const kit = info?.kit;
-  const issued = info?.documents.filter((d) => ISSUED.has(d.status)) ?? [];
-  const failed = info?.documents.filter((d) => !ISSUED.has(d.status)) ?? [];
-  const [list, setList] = useState<"issued" | "failed">("issued");
-  const shown = list === "issued" ? issued : failed;
+  const shown = docs?.items ?? [];
+  const first = docs ? (docs.page - 1) * docs.pageSize + 1 : 0;
   return (
     <Dialog open={open} title="Nota fiscal (NFC-e)" onClose={onClose} width={900} page={{ hint: "Certificado, série e notas deste terminal. O CSC vem do StarChef." }} footer={<Button loading={busy} disabled={!kit} onClick={() => void save()}>Salvar</Button>}>
       <div className="flex flex-wrap gap-1.5" data-fiscal={info?.ready ? "ready" : "not-ready"}>
@@ -189,16 +215,23 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
 
       <div className="mt-3 flex items-end gap-2 text-[13px]"><label>XMLs do mês<Input type="month" aria-label="Mês dos XMLs" value={month} onChange={(e) => setMonth(e.target.value)} /></label><Button variant="secondary" onClick={() => void exportXml()}>Exportar XMLs</Button></div>
       <div role="tablist" aria-label="Notas deste terminal" className="mt-4 mb-2 flex gap-1 border-b border-line">
-        {([["issued", "Emitidas", issued.length], ["failed", "Com erro", failed.length]] as const).map(([id, label, n]) => (
-          <button key={id} type="button" role="tab" aria-selected={list === id} data-list={id} onClick={() => setList(id)}
+        {([["issued", "Emitidas", docs?.counts.issued ?? 0], ["failed", "Com erro", docs?.counts.failed ?? 0]] as const).map(([id, label, n]) => (
+          <button key={id} type="button" role="tab" aria-selected={list === id} data-list={id} onClick={() => { setList(id); setPageNo(1); setConfirming(false); }}
             className={cx("-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-[13px] font-semibold", list === id ? "border-brand text-brand-text" : "border-transparent text-muted hover:text-strong")}>
             {label}{n > 0 && <Tag tone={id === "failed" ? "danger" : "neutral"}>{n}</Tag>}
           </button>
         ))}
       </div>
-      {list === "failed" && failed.length > 0 && <p className="mb-2 text-[12px] text-muted">Na fila, conferindo, recusadas e bloqueadas. A situação de cada uma também vai ao StarChef, para a retaguarda ver o erro.</p>}
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-[13px]">
+        <Input aria-label="Buscar nota" className="w-[230px]" inputMode="numeric" placeholder="Nº da venda ou da nota" value={search} onChange={(e) => { setSearch(e.target.value); setPageNo(1); }} />
+        {list === "failed" && (docs?.counts.redo ?? 0) > 0 && (confirming
+          ? <><Button variant="secondary" loading={redoing} data-action="fiscal-retry-all-confirm" onClick={() => void retryAll()}>Confirmar: refazer {docs!.counts.redo}</Button><Button variant="ghost" onClick={() => setConfirming(false)}>Voltar</Button></>
+          : <Button variant="secondary" icon="pi pi-replay" data-action="fiscal-retry-all" title="Recusadas e bloqueadas: refaz cada uma com o cadastro de agora (baixado do StarChef antes) e volta à fila" onClick={() => setConfirming(true)}>Refazer todas ({docs!.counts.redo})</Button>)}
+      </div>
+      {list === "failed" && (docs?.counts.failed ?? 0) > 0 && <p className="mb-2 text-[12px] text-muted">Na fila, conferindo, recusadas e bloqueadas. A situação de cada uma também vai ao StarChef, para a retaguarda ver o erro. Corrija o produto ou o perfil no StarChef antes de refazer: o Refazer baixa o cadastro de agora.</p>}
+      {note && <p role="status" className={cx("mb-2 text-[12.5px] font-semibold", note.ok ? "text-success-text" : "text-warning-text")}>{note.text}</p>}
       <div className="overflow-auto rounded-lg border border-line"><Table cols={[["Venda"], ["Nota"], ["Situação"], ["Detalhe"], ["Total", "text-right"], ["Ações", "text-right"]]}>
-        {info && shown.length === 0 && <tr><td colSpan={6} className="text-center text-muted">{list === "issued" ? "Nenhuma nota emitida neste terminal." : "Nenhuma nota com erro."}</td></tr>}
+        {docs && shown.length === 0 && <tr><td colSpan={6} className="text-center text-muted">{search ? "Nenhuma nota com esse número." : list === "issued" ? "Nenhuma nota emitida neste terminal." : "Nenhuma nota com erro."}</td></tr>}
         {shown.map((d) => (
           <tr key={d.id} data-doc={d.status}>
             <td className="num font-bold text-strong">{d.saleNumber}</td><td className="num whitespace-nowrap">{d.number === null ? "sem número" : `${d.series}/${d.number}`}</td>
@@ -207,6 +240,16 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
           </tr>
         ))}
       </Table></div>
+      {docs && (
+        <div className="flex items-center gap-2 px-1 py-2 text-[12.5px] text-muted" data-pager={`${docs.page}/${docs.pages}`}>
+          <span className="num">{docs.total ? `${first}–${first + shown.length - 1} de ${docs.total}` : "0 notas"}</span>
+          <span className="ml-auto num">Página {docs.page} de {docs.pages}</span>
+          <Button variant="ghost" size="sm" icon="pi pi-angle-double-left" aria-label="Primeira página" disabled={docs.page <= 1} onClick={() => setPageNo(1)} />
+          <Button variant="ghost" size="sm" icon="pi pi-angle-left" aria-label="Página anterior" disabled={docs.page <= 1} onClick={() => setPageNo(docs.page - 1)} />
+          <Button variant="ghost" size="sm" icon="pi pi-angle-right" aria-label="Próxima página" disabled={docs.page >= docs.pages} onClick={() => setPageNo(docs.page + 1)} />
+          <Button variant="ghost" size="sm" icon="pi pi-angle-double-right" aria-label="Última página" disabled={docs.page >= docs.pages} onClick={() => setPageNo(docs.pages)} />
+        </div>
+      )}
       {(info?.cloud?.length ?? 0) > 0 && (
         <>
           <h3 className="eyebrow mt-4 mb-1">Notas pela nuvem (StarChef)</h3>

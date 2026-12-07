@@ -33,6 +33,8 @@ export type Reference = {
   /** `lastClose`: o último fechamento deste caixa no StarChef (o contado): o fundo esperado na próxima abertura. */
   stations: { id: string; name: string; busy?: StationBusy | null; lastClose?: { at: string; cents: number } | null }[];
   methods: { id: string; name: string; type: string; reference: boolean }[];
+  /** As teclas de pagamento com forma no StarChef deste restaurante (só na leitura pela tela; ver `payable`). */
+  payable?: ("cash" | "pix" | "credit" | "debit" | "voucher")[];
   printers: { id: string; name: string; connection: string; driver: string; endpoint: string; host: string; sectorId?: string | null; autoPrint?: boolean; port: number; baudRate: number; drawerPin: 2 | 5; drawerOnMs: number; drawerOffMs: number }[];
   scales: { id: string; name: string; port: string; protocol: string; baudRate: number }[];
   /** Dados da loja para o cabeçalho dos comprovantes (como no StarChef). */
@@ -103,6 +105,10 @@ export type FiscalDoc = {
   id: string; saleNumber: number; totalCents: number; series: number; number: number | null; environment: "1" | "2"; status: FiscalStatus; emissionType: "1" | "9";
   message: string; accessKey: string | null; createdAt: string; contingencyAt: string | null;
 };
+export type FiscalDocQuery = { list?: "failed" | "issued"; search?: string; order?: "newest" | "oldest"; page?: number; pageSize?: number };
+/** `counts.redo`: recusadas e bloqueadas, as que o "Refazer todas" pega. */
+export type FiscalDocPage = { items: FiscalDoc[]; total: number; page: number; pageSize: number; pages: number; counts: { failed: number; issued: number; redo: number } };
+export type FiscalRedoAll = { done: number; skipped: number; reasons: string[] };
 export type FiscalSetup = { password: string; cscToken: string; cscId: string; series: number; nextNumber: number; enabled: boolean };
 export type FiscalStatusInfo = {
   ready: boolean; emitter: { ok: boolean; engine: string; message: string };
@@ -112,7 +118,7 @@ export type FiscalStatusInfo = {
   emission?: "terminal" | "cloud" | "none";
   /** Notas pedidas à nuvem (StarChef) no envio das vendas, as mais recentes. */
   cloud?: { saleNumber: number; state: string; number: string; message: string; at: string }[];
-  enabled: boolean; series: number; /** A série foi dada pelo StarChef: a F8 não deixa digitar. */ seriesFromServer?: boolean; nextNumber: number; cscId: string; documents: FiscalDoc[]; pending: number;
+  enabled: boolean; series: number; /** A série foi dada pelo StarChef: a F8 não deixa digitar. */ seriesFromServer?: boolean; nextNumber: number; cscId: string; pending: number;
   /** Serviço da SEFAZ, consultado de tempos em tempos. */
   sefaz: { state: "unknown" | "online" | "offline"; message: string };
   /** Prazo da contingência mais antiga ainda não transmitida. */
@@ -337,6 +343,10 @@ export interface StarchefBridge {
     /** Escolhe a pasta dos XMLs (abre o seletor) ou, com `clear`, para de gravar. */
     xmlFolder(input?: { clear?: boolean }): Promise<Result<XmlFolder>>;
     retry(documentId: string): Promise<Result<null>>;
+    /** Todas as recusadas e bloqueadas, com o cadastro de agora. A que não dá para refazer fica, com o motivo. */
+    retryAll(): Promise<Result<FiscalRedoAll>>;
+    /** As notas deste terminal, em páginas. */
+    documents(q: FiscalDocQuery): Promise<Result<FiscalDocPage>>;
     /** Números sem nota desta loja e os pedidos já feitos. */
     voids(): Promise<Result<{ candidates: VoidCandidate[]; voids: FiscalVoid[] }>>;
     voidNumbers(input: { series: number; first: number; last: number; reason: string }): Promise<Result<null>>;

@@ -42,11 +42,17 @@ export default function Checkout({ sale, operator, onAdd, onRemove, onFee, onFin
   const [error, setError] = useState<string | null>(null);
   const [tef, setTef] = useState<TefInfo | null>(null);
   const [pinpad, setPinpad] = useState<string | null>(null); // não nulo = falando com o TEF
+  // Só as formas que o StarChef deste restaurante tem (cadastro guardado: vale sem rede). Até ler, todas.
+  const [payable, setPayable] = useState<S.PayMethod[] | null>(null);
+  // Nenhuma reconhecida (cadastro estranho lá): todas, para não parar o caixa; o envio confere.
+  const shown = useMemo(() => { const f = payable ? METHODS.filter((m) => payable.includes(m.id)) : METHODS; return f.length ? f : METHODS; }, [payable]);
+  useEffect(() => { if (!shown.some((m) => m.id === method)) setMethod(shown[0]!.id); }, [shown, method]);
   const amount = useRef<HTMLInputElement>(null);
   const finishing = useRef(false);
 
   useEffect(() => {
     void window.starchef.tef.info().then((r) => setTef(r.ok ? r.data : null), () => setTef(null));
+    void window.starchef.hardware.reference().then((r) => { if (r.ok && r.data.payable) setPayable(r.data.payable); }, () => undefined);
     return window.starchef.tef.onMessage((m) => setPinpad((now) => (now === null ? now : m)));
   }, []);
   const part = splitPart(t.remaining, people);
@@ -104,7 +110,7 @@ export default function Checkout({ sale, operator, onAdd, onRemove, onFee, onFin
 
   const confirm = () => { if (pinpad !== null) return; if (done) onFinish(); else add(); };
   // ↑ ↓ e Alt+1..5 escolhem a forma sem sair do valor; fora de campo, os números digitam o valor.
-  const key = { method, done, cents, typed, pinpad, choose, confirm, typeCents };
+  const key = { method, done, cents, typed, pinpad, choose, confirm, typeCents, shown };
   const keys = useRef(key);
   keys.current = key;
   /** Atalhos dos botões da tela (cupom, taxa, valores rápidos): preenchido abaixo, quando os valores existem. */
@@ -112,7 +118,7 @@ export default function Checkout({ sale, operator, onAdd, onRemove, onFee, onFin
   useEffect(() => {
     let last = -400; // Enter segurado ou repetido não cobra duas vezes
     const onKey = (e: KeyboardEvent) => {
-      const m = e.altKey ? METHODS.find((x) => x.key === e.key) : undefined;
+      const m = e.altKey ? keys.current.shown.find((x) => x.key === e.key) : undefined;
       const k = keys.current, el = document.activeElement, own = el instanceof HTMLSelectElement || (el instanceof HTMLInputElement && el.type === "number"), text = isTextField(el);
       if (e.defaultPrevented || k.pinpad !== null || document.querySelector("[data-dialog]:not([data-page])")) return;
       if (m) { e.preventDefault(); if (!k.done) k.choose(m.id); return; }
@@ -134,8 +140,8 @@ export default function Checkout({ sale, operator, onAdd, onRemove, onFee, onFin
       }
       if ((id === "next-payment-method" || id === "previous-payment-method") && !own) {
         e.preventDefault();
-        const i = METHODS.findIndex((x) => x.id === k.method) + (id === "next-payment-method" ? 1 : -1);
-        if (!k.done && METHODS[i]) k.choose(METHODS[i].id);
+        const i = k.shown.findIndex((x) => x.id === k.method) + (id === "next-payment-method" ? 1 : -1);
+        if (!k.done && k.shown[i]) k.choose(k.shown[i].id);
       } else if (id === "confirm" && !text) {
         e.preventDefault();
         const now = performance.now();
@@ -242,7 +248,7 @@ export default function Checkout({ sale, operator, onAdd, onRemove, onFee, onFin
           <label className="flex flex-col gap-1">
             <span className="label flex items-baseline justify-between gap-2">Forma de pagamento<small className="text-[11px] font-normal text-muted">Alt + número</small></span>
             <select aria-label="Forma de pagamento" value={method} disabled={done || pinpad !== null} className="input" onChange={(e) => choose(e.target.value as S.PayMethod)}>
-              {METHODS.map((m) => <option key={m.id} value={m.id}>{`${METHOD_LABEL[m.id]}   (Alt + ${m.key})`}</option>)}
+              {shown.map((m) => <option key={m.id} value={m.id}>{`${METHOD_LABEL[m.id]}   (Alt + ${m.key})`}</option>)}
             </select>
           </label>
           <label className="flex w-[92px] flex-col gap-1">

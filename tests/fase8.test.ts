@@ -13,7 +13,7 @@ import { saleBody } from "../src/main/sync/body.ts";
 import { addItem, addPayment, cancelItem, kitchenPending, markKitchen, newSale, parseSale, setQuantity, setService, totals, type Sale } from "../src/shared/sale.ts";
 
 const printer = (over = {}) => ({ id: "p1", name: "Cozinha", connection: "network", driver: "escpos", endpoint: "", host: "10.0.0.5", sectorId: "sec", autoPrint: true, port: 9100, baudRate: 9600, drawerPin: 2 as const, drawerOnMs: 50, drawerOffMs: 500, ...over });
-const REF = (printers = [printer()]) => ({ stations: [], scales: [], printers, methods: [{ id: "m", name: "Dinheiro", type: "cash", reference: false }] });
+const REF = (printers = [printer()]) => ({ stations: [], scales: [], printers, methods: [{ id: "m", name: "Dinheiro", type: "cash", reference: false }, { id: "x", name: "PIX", type: "pix", reference: false }, { id: "k", name: "Cartão", type: "card", reference: false }] });
 
 function rig(printers = [printer()], settings = { agent: true }) {
   const h = open(":memory:"), sent: string[] = [], calls: string[] = [], b = { down: false, claim: 200, offline: false, jobs: [] as Record<string, unknown>[], total: "" };

@@ -3,9 +3,10 @@ import { test } from "node:test";
 
 import { open } from "../src/main/database/index.ts";
 import type { Answer } from "../src/main/fiscal/communicator.ts";
-import { getDoc, setNextNumber } from "../src/main/fiscal/documents.ts";
+import { documentsPage, getDoc, setNextNumber } from "../src/main/fiscal/documents.ts";
 import { accessKey, buildIni, cfopFor, FiscalDocumentError, snapshot, taxOf } from "../src/main/fiscal/ini.ts";
 import { type FiscalKit, missing, rate4, saveKit, emissionFor } from "../src/main/fiscal/kit.ts";
+import { answerRedo } from "../src/main/fiscal/redo.ts";
 import { FiscalService } from "../src/main/fiscal/service.ts";
 import { openCash } from "../src/main/services/cash.ts";
 import { completeSale, loadSale } from "../src/main/services/sales.ts";
@@ -454,4 +455,51 @@ test("loja que recusa nota com perfil incompleto (modo estrito do StarChef): nã
   assert.throws(() => snapshot(sale("v2"), { ...k, strict: true }, () => "q"), (e: unknown) => e instanceof FiscalDocumentError && /NCM inválido no perfil Ruim[^]*recusa nota com perfil incompleto/.test(e.message));
   assert.equal(snapshot(sale("v3"), { ...k, strict: true }, () => null).lines[0]!.ncm, "21069090", "produto sem perfil: o padrão da loja vale também no modo estrito");
   assert.throws(() => snapshot(sale("v4"), { ...k, strict: true }, () => "sumiu"), /não está neste terminal/);
+});
+
+test("Refazer todas: as bloqueadas voltam à fila com o cadastro de agora; a de venda cancelada fica, com o motivo; F8 em páginas e com busca", async () => {
+  const bad = structuredClone(KIT);
+  bad.issuer.ie = "";
+  const r = rig({ [E]: [OK, OK] }, bad);
+  for (const id of ["v1", "v2", "v3"]) r.sell(id);
+  assert.equal(documentsPage(r.h, { list: "failed" }).counts.redo, 3);
+  r.h.raw.prepare("UPDATE sales SET status='cancelled' WHERE id='v3'").run();
+  saveKit(r.h, KIT);
+  const out = r.svc.retryAll(r.h, (id) => loadSale(r.h, id), "u1");
+  assert.deepEqual([out.done, out.skipped], [2, 1]);
+  assert.match(out.reasons[0]!, /Venda \d+: A venda desta nota foi cancelada/);
+  await r.run();
+  await r.run();
+  const issued = documentsPage(r.h, { list: "issued" });
+  assert.deepEqual([issued.total, issued.counts.failed], [2, 1]);
+  const small = documentsPage(r.h, { list: "issued", pageSize: 10, page: 9 });
+  assert.deepEqual([small.page, small.pages], [1, 1], "página fora do fim volta para a última");
+  const n = issued.items[0]!.saleNumber;
+  assert.deepEqual(documentsPage(r.h, { list: "issued", search: String(n) }).items.map((d) => d.saleNumber), [n]);
+});
+
+test("retaguarda pediu para refazer (\"Emitir nota\" no StarChef): o PDV refaz as deste terminal e responde; a de outro terminal fica", async () => {
+  const bad = structuredClone(KIT);
+  bad.issuer.ie = "";
+  const r = rig({ [E]: [OK] }, bad);
+  r.sell("v1");
+  assert.equal(r.doc().status, "blocked");
+  const posts: Record<string, unknown>[] = [];
+  const api = { request: async (method: string, _path: string, body: Record<string, unknown>) => {
+    if (method === "GET") return { results: [{ order: "v1" }, { order: "de-outro-pdv" }] };
+    posts.push(body);
+    return { ok: true };
+  } } as unknown as Parameters<typeof answerRedo>[1];
+  let refreshed = 0;
+  const n = await answerRedo(r.h, api, "R", r.svc, async () => { refreshed++; saveKit(r.h, KIT); });
+  assert.deepEqual([n, refreshed], [1, 1]);
+  assert.deepEqual(posts, [{ order: "v1", resultado: "refeita", motivo: "" }]);
+  await r.run();
+  assert.equal(r.doc().status, "authorized");
+  // autorizada aqui e "enviada", mas lá sem nota: pedida de novo, entra na fila outra vez
+  r.h.raw.prepare("UPDATE sync_outbox SET status='sent' WHERE event_type='fiscal_document.updated'").run();
+  posts.length = 0;
+  await answerRedo(r.h, api, "R", r.svc, async () => undefined);
+  assert.deepEqual(posts.map((p) => p.resultado), ["reenviada"]);
+  assert.ok(r.h.raw.prepare("SELECT 1 FROM sync_outbox WHERE event_type='fiscal_document.updated' AND status='pending'").get());
 });

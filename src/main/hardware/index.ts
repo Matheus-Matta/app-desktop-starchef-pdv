@@ -7,7 +7,7 @@ import type { HardwareSettings } from "../../shared/ipc.ts";
 import { parsePrinterSettings, type PrinterSettings } from "../../shared/printer.ts";
 import { parseScaleSettings, type ScaleSettings } from "../../shared/scale.ts";
 import { effectivePrinter, effectiveScale } from "../../shared/devices.ts";
-import { loadReference } from "../backend/reference.ts";
+import { loadReference, payable } from "../backend/reference.ts";
 import type { Handle } from "../database/index.ts";
 import * as t from "../database/schema.ts";
 import { type Register, resultAsync } from "../ipc.ts";
@@ -106,7 +106,7 @@ export function startHardware(handle: Register, store: () => Handle, who: () => 
   handle("scale:request", (id: string) => resultAsync(() => manager.request(String(id))));
   handle("scale:confirm", (id: string) => resultAsync(async () => manager.confirm(String(id))));
   handle("scale:cancel", (id: string) => resultAsync(async () => { manager.cancel(String(id)); return null; }));
-  handle("hardware:reference", () => resultAsync(async () => loadReference(store())));
+  handle("hardware:reference", () => resultAsync(async () => { const r = loadReference(store()); return { ...r, payable: payable(r) }; }));
   handle("printer:queues", () => resultAsync(async () => ((await window()?.webContents.getPrintersAsync()) ?? []).map((p) => p.name)));
   const own = (input: unknown) => {
     store();

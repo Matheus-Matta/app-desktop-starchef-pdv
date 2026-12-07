@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { ApiError, OfflineError, SessionExpired } from "../src/main/backend/api.ts";
 import type { ApiClient } from "../src/main/backend/api.ts";
-import { methodFor, saveReference } from "../src/main/backend/reference.ts";
+import { methodFor, payable, saveReference } from "../src/main/backend/reference.ts";
 import { open } from "../src/main/database/index.ts";
 import { update } from "../src/main/fiscal/documents.ts";
 import { addMovement, closeCash, openCash } from "../src/main/services/cash.ts";
@@ -458,10 +458,11 @@ const voucherSale = (r: ReturnType<typeof rig>, id: string) => completeSale(r.h,
 
 test("voucher que não estava no cadastro guardado (criado depois do login): baixa as formas e envia, sem recusar", async () => {
   const r = rig();
-  saveReference(r.h, { ...REF, methods: REF.methods.filter((m) => m.type !== "voucher") });
   r.b.methods = [{ id: "m-vr", name: "Voucher Refeição", method_type: "voucher", restaurant: "R" }, { id: "m-cash", name: "Dinheiro", method_type: "cash", restaurant: "R" }];
   r.cash();
   voucherSale(r, "v1");
+  // depois da venda, o cadastro guardado ficou sem o voucher (o id mudou lá)
+  saveReference(r.h, { ...REF, methods: REF.methods.filter((m) => m.type !== "voucher") });
   await r.run();
   assert.ok(r.status().every((s) => s.endsWith(":sent")), String(r.status()));
   const sale = r.calls.find((c) => c.path === "/orders/submit/")!.body as { payments: { payment_method: string }[] };
@@ -481,9 +482,9 @@ test("voucher com id velho (apagado e recriado no StarChef): baixa as formas e r
 
 test("sem voucher nem no StarChef: recusa dizendo o que cadastrar", async () => {
   const r = rig();
-  saveReference(r.h, { ...REF, methods: REF.methods.filter((m) => m.type !== "voucher") });
   r.cash();
-  voucherSale(r, "v1");
+  voucherSale(r, "v1"); // venda feita antes (o voucher saiu do StarChef depois)
+  saveReference(r.h, { ...REF, methods: REF.methods.filter((m) => m.type !== "voucher") });
   await r.run();
   assert.deepEqual(r.status(), ["cash.opened:sent", "sale.completed:blocked"]);
   assert.match(r.reason(), /tipo Voucher \(ou uma "Outros", do tipo Outro\) vinculada a este restaurante/);
@@ -569,4 +570,21 @@ test("fechamento não espera venda de outro operador no mesmo turno (só iria qu
   closeCash(r.h, { countedCents: 11300, operatorId: "u1" });
   await r.run();
   assert.deepEqual(r.status(), ["cash.opened:sent", "sale.completed:pending", "cash.closed:sent"]);
+});
+
+test("pagamento mostra só as formas que o StarChef do restaurante tem (cadastro guardado, sem rede)", () => {
+  const only = (methods: Reference["methods"]) => payable({ ...REF, methods });
+  assert.deepEqual(payable(REF), ["cash", "pix", "credit", "debit", "voucher"]);
+  assert.deepEqual(only([{ id: "c", name: "Dinheiro", type: "cash", reference: false }, { id: "p", name: "PIX", type: "pix", reference: false }]), ["cash", "pix"]);
+  assert.deepEqual(only([{ id: "c", name: "Dinheiro", type: "cash", reference: false }, { id: "o", name: "Outros", type: "other", reference: false }]), ["cash"], "\"Outros\" não faz aparecer o Voucher");
+  assert.deepEqual(only([{ id: "k", name: "Cartão", type: "card", reference: false }]), ["credit", "debit"]);
+  assert.deepEqual(only([]), ["cash", "pix", "credit", "debit", "voucher"], "nunca sincronizou: não para o caixa");
+});
+
+test("concluir a venda: forma que o StarChef do restaurante não tem é barrada aqui também (a tela pode estar velha)", () => {
+  const r = rig();
+  r.cash();
+  saveReference(r.h, { ...REF, methods: REF.methods.filter((m) => m.type !== "voucher") });
+  assert.throws(() => voucherSale(r, "v1"), /Voucher não é forma de pagamento deste restaurante/);
+  r.sell("v2"); // dinheiro segue
 });

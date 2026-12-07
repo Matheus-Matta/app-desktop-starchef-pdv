@@ -5,7 +5,9 @@ import { type Sale, couponKey, netOf, parseSale, totals, canFinalize } from "../
 import type { Handle } from "../database/index.ts";
 import * as t from "../database/schema.ts";
 import { audit, DomainError, enqueue, nowIso, terminalId } from "./common.ts";
-import { loadReference } from "../backend/reference.ts";
+import { loadReference, payable } from "../backend/reference.ts";
+
+const PAY_LABEL = { cash: "Dinheiro", pix: "PIX", credit: "Crédito", debit: "Débito", voucher: "Voucher" } as const;
 import { claimTef } from "../tef/service.ts";
 import { currentCash, openingWaits } from "./cash.ts";
 import { settleTableSale } from "./tableOrders.ts";
@@ -28,6 +30,9 @@ export function completeSale(h: Handle, raw: unknown, operatorId: string | null 
     if (openingWaits(h, cash.id)) throw new DomainError("A abertura do caixa tem diferença no fundo de troco e espera autorização: autorize na página do Caixa antes de vender.");
     claimTef(h, sale); // mesma transação: venda recusada devolve a cobrança a "aprovada"
     if (sale.fee?.on && sale.fee.bp !== (loadReference(h).feeBp ?? 0)) throw new DomainError("A taxa de serviço da loja mudou. Retire a taxa e inclua de novo.");
+    // A tela de pagamento só mostra as formas do StarChef; o cadastro pode ter mudado com ela aberta (Sincronizar).
+    const off = sale.payments.find((p) => !payable(loadReference(h)).includes(p.method));
+    if (off) throw new DomainError(`${PAY_LABEL[off.method]} não é forma de pagamento deste restaurante no StarChef: remova o pagamento e use outra forma (ou cadastre lá e use Sincronizar).`);
     const tt = totals(sale);
     if (sale.coupon && sale.coupon.key !== couponKey(sale)) throw new DomainError("A venda mudou depois do cupom. Aplique o cupom de novo no pagamento.");
     // O StarChef recusa desconto sem gerente: recusar aqui evita uma venda que nunca seria aceita lá.

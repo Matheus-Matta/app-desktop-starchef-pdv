@@ -10,13 +10,14 @@ import { type Register, resultAsync } from "../ipc.ts";
 import { sealed } from "../security/vault.ts";
 import { DomainError } from "../services/common.ts";
 import { loadSale } from "../services/sales.ts";
-import type { FiscalSetup } from "../../shared/ipc.ts";
+import type { FiscalDocQuery, FiscalSetup } from "../../shared/ipc.ts";
 import { type Connection, DEFAULT_URL, ExternalCommunicator, normalizeUrl } from "./communicator.ts";
 
 const SECRET = "fiscal.communicator";
 import { exportXml } from "./export.ts";
 import { folderState, setFolder, syncFolder } from "./folder.ts";
-import { getDoc } from "./documents.ts";
+import { documentsPage, getDoc } from "./documents.ts";
+import { answerRedo } from "./redo.ts";
 import { FiscalService } from "./service.ts";
 import { CommercialSync } from "../sync/commercial.ts";
 
@@ -74,6 +75,17 @@ export function startFiscal(handle: Register, session: SessionService, window: (
   };
   const sefazTimer = setInterval(sefaz, 5 * 60_000);
   const timer = setInterval(kick, 15_000);
+  // A retaguarda pediu para refazer uma nota deste PDV (o "Emitir nota" do pedido no StarChef): a cada minuto, com rede.
+  let asking = false;
+  const redo = async () => {
+    const c = session.context();
+    if (asking || !c || session.info()?.mode !== "online") return;
+    asking = true;
+    try { if (await answerRedo(c.h, c.api, c.restaurantId, service, () => session.refreshCatalog()) > 0) { kick(); notify(); } }
+    catch (e) { console.error("[fiscal] refazer pedido pela retaguarda", e instanceof Error ? e.message : "erro"); }
+    finally { asking = false; }
+  };
+  const redoTimer = setInterval(() => void redo(), 60_000);
 
   // O certificado escolhido fica SÓ na memória do processo principal, até salvar ou sair.
   let pfx: Buffer | null = null;
@@ -147,6 +159,15 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     kick();
     return null;
   }));
+  handle("fiscal:retry-all", () => resultAsync(async () => {
+    // Uma vez o cadastro de agora (produto ou perfil corrigido no StarChef), depois todas com ele.
+    if (session.info()?.mode === "online") await session.refreshCatalog().catch(() => undefined);
+    const h = session.handle();
+    const r = service.retryAll(h, (saleId) => loadSale(h, saleId), session.operatorId);
+    kick();
+    return r;
+  }));
+  handle("fiscal:documents", (q: FiscalDocQuery) => resultAsync(async () => documentsPage(session.handle(), q ?? {})));
   /** Pedido sem nota para imprimir: emite em contingência agora (o renderer imprime o DANFE em seguida). */
   handle("fiscal:contingency", (saleId: unknown) => resultAsync(async () => {
     await loaded;
@@ -179,6 +200,7 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     stop() {
       clearInterval(timer);
       clearInterval(sefazTimer);
+      clearInterval(redoTimer);
       clearInterval(watchTimer);
       pfx = null;
     },

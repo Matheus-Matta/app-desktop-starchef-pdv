@@ -126,7 +126,7 @@ export function SyncDialog({ open, operatorId, onClose }: { open: boolean; opera
       </div>
       {error && <p role="alert" className="shrink-0 px-3 pt-2 text-[12.5px] font-semibold text-danger-text">{error}</p>}
       {note && !error && <p role="status" className="shrink-0 px-3 pt-2 text-[12.5px] font-semibold text-success-text">{note}</p>}
-      <p className="shrink-0 border-t border-line-subtle p-3 text-[12px] text-muted">Reenviar nunca duplica: cada venda e recebimento leva a mesma identificação em toda tentativa. Duas filas andam juntas: a do caixa (em ordem) e a dos pedidos; venda recusada não trava o fechamento. "Enviar agora" fura a vez na fila dela. Venda de um caixa já fechado vai no caixa aberto com "Enviar no caixa aberto".</p>
+      <p className="shrink-0 border-t border-line-subtle p-3 text-[12px] text-muted">Reenviar nunca duplica: cada venda e recebimento leva a mesma identificação em toda tentativa. Duas filas andam juntas: a do caixa (em ordem) e a dos pedidos; venda recusada não trava o fechamento. "Enviar agora" fura a vez na fila dela. Venda de um caixa já fechado vai no turno dela (o StarChef refaz o fechamento daquele turno); se ele não aceitar lá, vai sozinha no caixa aberto.</p>
     </Dialog>
   );
 }
