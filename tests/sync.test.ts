@@ -486,7 +486,7 @@ test("sem voucher nem no StarChef: recusa dizendo o que cadastrar", async () => 
   voucherSale(r, "v1");
   await r.run();
   assert.deepEqual(r.status(), ["cash.opened:sent", "sale.completed:blocked"]);
-  assert.match(r.reason(), /tipo Voucher vinculada a este restaurante/);
+  assert.match(r.reason(), /tipo Voucher \(ou uma "Outros", do tipo Outro\) vinculada a este restaurante/);
 });
 
 test("Reenviar tudo: recusadas e sem conexão voltam à fila e vão da mais antiga para a mais nova", async () => {
@@ -511,4 +511,62 @@ test("fila com mais de 200: a passada emenda o próximo lote sem esperar o inter
   for (let i = 0; i < 230; i++) r.sell(`v${i}`);
   await r.run();
   assert.deepEqual(r.sync.counts(r.h), { pending: 0, blocked: 0 });
+});
+
+test("voucher sem forma Voucher no StarChef: vai como \"Outros\" (tipo Outro), sem recusar", () => {
+  const only = (methods: Reference["methods"]) => methodFor({ ...REF, methods }, "voucher");
+  assert.equal(only([{ id: "o", name: "Outros", type: "other", reference: false }, { id: "c", name: "Dinheiro", type: "cash", reference: false }]), "o");
+  assert.equal(only([{ id: "o", name: "Outras formas", type: "other", reference: false }]), "o");
+  assert.equal(only([{ id: "v", name: "Voucher", type: "voucher", reference: false }, { id: "o", name: "Outros", type: "other", reference: false }]), "v", "o Voucher vem antes");
+  assert.equal(only([{ id: "x", name: "Cortesia", type: "other", reference: false }]), null, "outra forma qualquer do tipo Outro não serve");
+});
+
+test("venda recusada de turno já fechado: reenviada vai NO TURNO DELA (o de agora não muda); só se o StarChef recusar lá, vai no caixa aberto", async () => {
+  const r = rig();
+  const first = r.cash();
+  r.sell("v1");
+  r.sell("v2");
+  r.b.fail = (c) => (c.path === "/orders/submit/" ? new ApiError(409, "O total mudou: a tela mostrou R$ 13,00 e a conta agora é R$ 14,00.") : null);
+  await r.run();
+  closeCash(r.h, { countedCents: 12600, operatorId: "u1" });
+  await r.run(1e9);
+  assert.deepEqual(r.status(), ["cash.opened:sent", "sale.completed:blocked", "sale.completed:blocked", "cash.closed:sent"]);
+  const second = openCash(r.h, { openingCents: 12600, stationId: "st", operatorId: "u1" });
+  const session = (id: string) => (JSON.parse((r.h.raw.prepare("SELECT payload FROM sync_outbox WHERE entity_id=?").get(id) as { payload: string }).payload) as { cashSessionId: string }).cashSessionId;
+  // v1: o StarChef aceita no turno fechado (venda assinada). v2: servidor antigo recusa lá uma vez.
+  let refused = 0;
+  r.b.fail = (c) => (c.path === "/orders/submit/" && c.body.id === "v2" && refused++ === 0 ? new ApiError(400, "A sessão de caixa usada neste pagamento não está mais aberta para este operador.") : null);
+  r.sync.retryAll(r.h, "u1");
+  assert.equal(session("v1"), first.id, "o Reenviar não muda o caixa de ninguém");
+  await r.run(1e9);
+  await r.run(1e9);
+  assert.equal(session("v1"), first.id, "v1 entrou no turno dela");
+  assert.equal(session("v2"), second.id, "v2, recusada no turno dela, foi no caixa aberto");
+  assert.deepEqual(r.sync.counts(r.h), { pending: 0, blocked: 0 });
+  assert.equal((r.h.raw.prepare("SELECT count(*) n FROM audit_logs WHERE action='sync.move_cash'").get() as { n: number }).n, 1);
+});
+
+test("abertura que espera o turno anterior diz o que prende ele (fechamento recusado), em vez de esperar calada", async () => {
+  const r = rig();
+  r.cash();
+  closeCash(r.h, { countedCents: 10000, operatorId: "u1" });
+  r.b.fail = (c) => (c.path.endsWith("/close/") ? new ApiError(400, "Caixa com pendência") : null);
+  await r.run();
+  r.b.fail = (c) => (c.path === "/cash-register/open/" ? new ApiError(409, "Já existe caixa aberto nesta estação.") : null);
+  r.b.current = { id: "rc1", status: "open", cash_station: "st" };
+  r.cash();
+  await r.run();
+  const opening = r.h.raw.prepare("SELECT failure_reason f FROM sync_outbox WHERE event_type='cash.opened' AND status='pending'").get() as { f: string };
+  assert.match(opening.f, /turno anterior.*o fechamento dele foi recusado\(a\) pelo StarChef \(Caixa com pendência\)/);
+});
+
+test("fechamento não espera venda de outro operador no mesmo turno (só iria quando ele entrasse)", async () => {
+  const r = rig();
+  r.cash();
+  r.op.id = "u2";
+  r.sell("v1");
+  r.op.id = "u1";
+  closeCash(r.h, { countedCents: 11300, operatorId: "u1" });
+  await r.run();
+  assert.deepEqual(r.status(), ["cash.opened:sent", "sale.completed:pending", "cash.closed:sent"]);
 });

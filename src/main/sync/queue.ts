@@ -45,9 +45,10 @@ export function toItem(r: Record<string, unknown>, cashOpen: boolean, operatorId
  * nunca abriu), vai no turno aberto agora neste terminal, em nome de quem está nele. Só o envio muda: a venda, o cupom e
  * o fechamento do turno dela aqui continuam como foram. Lá, o valor entra no turno de agora.
  */
-export function moveToOpenCash(h: Handle, id: string, operatorId: string | null): string {
+export function moveToOpenCash(h: Handle, id: string, operatorId: string | null, fromQueue = false): string {
   const row = h.raw.prepare("SELECT event_type t, status s, payload FROM sync_outbox WHERE id=?").get(id) as { t: string; s: string; payload: string } | undefined;
-  if (!row || row.t !== "sale.completed" || row.s === "sent" || row.s === "sending") throw new DomainError("Só uma venda que ainda não chegou ao StarChef muda de caixa.");
+  // `fromQueue`: a própria fila, no meio do envio recusado (a linha está "sending").
+  if (!row || row.t !== "sale.completed" || row.s === "sent" || (row.s === "sending" && !fromQueue)) throw new DomainError("Só uma venda que ainda não chegou ao StarChef muda de caixa.");
   const p = JSON.parse(row.payload) as { cashSessionId?: string; number?: number };
   const from = h.raw.prepare("SELECT status, opened_at FROM cash_sessions WHERE id=?").get(str(p.cashSessionId)) as { status: string; opened_at: string } | undefined;
   if (from && from.status !== "closed") throw new DomainError("O caixa desta venda ainda está aberto: ela vai nele.");
@@ -61,6 +62,38 @@ export function moveToOpenCash(h: Handle, id: string, operatorId: string | null)
     audit(h.db as unknown as Q, "sync.move_cash", "sync_outbox", id, text.slice(0, 200), operatorId);
   })();
   return text;
+}
+
+/**
+ * Venda recusada de um turno que nunca existiu lá (abertura recusada) e já fechou aqui: reenviar nele só repetiria a
+ * recusa. Com caixa aberto aqui, o Reenviar a manda nele, como o "Enviar no caixa aberto". Devolve o que fez, ou null.
+ * O turno que existe lá, mesmo fechado, recebe a venda assinada (StarChef 3.2.17): ela vai nele, sem mexer no de agora.
+ */
+export function moveIfStale(h: Handle, id: string, operatorId: string | null): string | null {
+  const row = h.raw.prepare("SELECT event_type t, status s, json_extract(payload,'$.cashSessionId') c FROM sync_outbox WHERE id=?").get(id) as { t: string; s: string; c: string | null } | undefined;
+  if (row?.t !== "sale.completed" || row.s !== "blocked" || !row.c || !currentCash(h.db as unknown as Q)) return null;
+  const stale = h.raw.prepare(`SELECT 1 FROM cash_sessions c WHERE c.id=? AND c.status='closed' AND c.remote_id IS NULL
+    AND EXISTS (SELECT 1 FROM sync_outbox o WHERE o.event_type='cash.opened' AND o.entity_id=c.id AND o.status='blocked')`).get(row.c);
+  return stale ? moveToOpenCash(h, id, operatorId) : null;
+}
+
+const LABEL: Record<string, string> = { "cash.opened": "a abertura", "cash.closed": "o fechamento", "cash.withdrawal": "uma sangria", "cash.supply": "um suprimento", "cash.approval": "a autorização", "sale.completed": "a venda" };
+
+/**
+ * O que ainda prende um turno no StarChef (a abertura do turno seguinte espera por ele): o fechamento, ou a primeira
+ * operação dele que não foi, com o motivo. Sem isso a F9 só dizia "espera o turno anterior", e a fila parava calada.
+ */
+export function turnBlocker(h: Handle, sessionId: string, operatorId: string | null): string {
+  const r = h.raw.prepare(`SELECT o.event_type t, o.status s, o.failure_reason r, o.operator_id op, s.number n FROM sync_outbox o
+    LEFT JOIN sales s ON s.id=o.entity_id AND o.event_type='sale.completed'
+    WHERE o.status<>'sent' AND (json_extract(o.payload,'$.cashSessionId')=? OR (o.event_type IN ('cash.opened','cash.closed') AND o.entity_id=?))
+    ORDER BY (o.event_type='cash.closed') DESC, (o.status='blocked') DESC, o.seq LIMIT 1`).get(sessionId, sessionId) as { t: string; s: string; r: string | null; op: string | null; n: number | null } | undefined;
+  const local = h.raw.prepare("SELECT status FROM cash_sessions WHERE id=?").get(sessionId) as { status: string } | undefined;
+  if (!r) return local?.status === "closed" ? "aqui ele já fechou e tudo foi enviado, mas lá o caixa continua aberto: feche-o no StarChef (Caixa) e a fila segue" : "ele ainda não foi fechado";
+  const what = `${LABEL[r.t] ?? r.t}${r.n ? ` ${r.n}` : ""} dele`;
+  if (r.s === "blocked") return `${what} foi recusado(a) pelo StarChef (${(r.r ?? "").replace(/\.$/, "")}): resolva e use Reenviar na F9`;
+  if (r.op && operatorId && r.op !== operatorId) return `${what} é de outro operador e só vai quando ele entrar neste PDV`;
+  return `${what} ainda não foi${r.r ? ` (${r.r.replace(/\.$/, "")})` : ""}`;
 }
 
 /** Sessão do caixa de uma operação do caixa: a abertura e o fechamento são a própria; o resto leva no corpo. */

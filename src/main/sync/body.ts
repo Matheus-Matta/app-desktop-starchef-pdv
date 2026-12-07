@@ -49,7 +49,7 @@ export function saleBody(p: SalePayload, restaurantId: string, remoteCash: strin
     expected_total: money(p.totals.total),
     payments: p.payments.map((x) => {
       const method = methodFor(ref, x.method);
-      if (!method) throw new MissingMethod(`O StarChef não tem forma de pagamento ativa para ${x.method === "cash" ? "dinheiro" : x.method === "pix" ? "PIX" : x.method === "credit" ? "crédito" : x.method === "voucher" ? "voucher" : "débito"} neste restaurante. Cadastre (ou ative) no StarChef uma forma do tipo ${x.method === "voucher" ? "Voucher" : x.method === "cash" ? "Dinheiro" : x.method === "pix" ? "PIX" : "Cartão"} vinculada a este restaurante e use Reenviar.`);
+      if (!method) throw new MissingMethod(`O StarChef não tem forma de pagamento ativa para ${x.method === "cash" ? "dinheiro" : x.method === "pix" ? "PIX" : x.method === "credit" ? "crédito" : x.method === "voucher" ? "voucher" : "débito"} neste restaurante. Cadastre (ou ative) no StarChef uma forma do tipo ${x.method === "voucher" ? "Voucher (ou uma \"Outros\", do tipo Outro)" : x.method === "cash" ? "Dinheiro" : x.method === "pix" ? "PIX" : "Cartão"} vinculada a este restaurante e use Reenviar.`);
       return { id: x.id, idempotency_key: x.id, payment_method: method, amount: money(x.amountCents), cash_register: remoteCash, client_updated_at: p.completedAt,
         ...(x.method === "credit" || x.method === "debit" ? { card_subtype: x.method } : {}), ...(x.reference ? { metadata: { reference: x.reference } } : {}) };
     }),

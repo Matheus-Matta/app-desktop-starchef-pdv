@@ -92,6 +92,8 @@ export function methodFor(r: Reference, local: "cash" | "pix" | "credit" | "debi
   let same = r.methods.filter((m) => m.type === type);
   // Voucher cadastrado com outro tipo ("Outro", às vezes "Cartão"): vale o nome (Voucher, Vale refeição, Ticket, Alelo...).
   if (!same.length && local === "voucher") same = r.methods.filter((m) => m.type !== "cash" && m.type !== "pix" && VOUCHER_NAME.test(fold(m.name)));
+  // Loja sem voucher nenhum: vai como "Outros" (tipo Outro), o lugar certo dele lá. A nota daqui continua tPag 10.
+  if (!same.length && local === "voucher") same = r.methods.filter((m) => m.type === "other" && /\boutr[oa]s?\b/.test(fold(m.name)));
   const named = local === "credit" ? same.filter((m) => fold(m.name).includes("credito")) : local === "debit" ? same.filter((m) => fold(m.name).includes("debito")) : same;
   // Cartão sem o nome do subtipo: serve qualquer um que não diga o contrário.
   const other = local === "credit" ? "debito" : "credito";

@@ -21,7 +21,7 @@ import { approval } from "../services/cash.ts";
 import { launchBody } from "../services/commands.ts";
 import type { Handle } from "../database/index.ts";
 import { audit, DomainError, nowIso, type Q } from "../services/common.ts";
-import { discardDeadTurn, moveToOpenCash, openingRefused, page, releaseAfterOpening, toItem } from "./queue.ts";
+import { discardDeadTurn, moveIfStale, moveToOpenCash, openingRefused, page, releaseAfterOpening, toItem, turnBlocker } from "./queue.ts";
 
 /** Nota sem DANFE válido: a situação vai ao StarChef como registro (`recusa`). */
 const UNISSUED = new Set(["rejected", "blocked", "pending", "sending", "uncertain"]);
@@ -107,11 +107,14 @@ export class CommercialSync {
    * Devolve quantas foram e as que ficaram esperando outra operação (Hold).
    */
   private async lane(c: NonNullable<ReturnType<CommercialDeps["current"]>>, rows: Row[]): Promise<{ sent: number; held: Row[] }> {
-    const done = c.h.raw.prepare("SELECT 1 FROM sync_outbox WHERE id=? AND status='sent'");
+    const now = c.h.raw.prepare("SELECT status, payload FROM sync_outbox WHERE id=?");
     const out = { sent: 0, held: [] as Row[] };
-    for (const row of rows) {
+    for (const listed of rows) {
       if (!c.h.raw.open || this.d.current()?.h !== c.h) return out; // saiu ou trocou de loja no meio
-      if (done.get(row.id)) continue; // já foi junto de outro envio (a nota com a venda)
+      const cur = now.get(listed.id) as { status: string; payload: string } | undefined;
+      if (!cur || cur.status === "sent") continue; // já foi junto de outro envio (a nota com a venda)
+      // Como está AGORA: a venda refeita (mudou de caixa) na tentativa anterior desta passada vai com o corpo novo.
+      const row = { ...listed, payload: cur.payload };
       const mark = (status: string, reason: string | null, waitMs = 0, attempts = row.attempts) => {
         if (!c.h.raw.open) return;
         c.h.raw.prepare("UPDATE sync_outbox SET status=?, failure_reason=?, attempts=?, last_attempt_at=?, next_attempt_at=? WHERE id=?")
@@ -237,6 +240,12 @@ export class CommercialSync {
     } catch (e) {
       // Recusa do StarChef: pode ser o caixa cancelado lá depois que este terminal abriu. Então reabre e tenta de novo.
       if (!(e instanceof ApiError) || ![400, 404, 409].includes(e.status)) throw e;
+      // O turno desta venda já fechou lá e o StarChef não a aceitou nele (servidor sem a venda atrasada no turno
+      // fechado, ou turno que não é mais deste operador): vai no caixa aberto agora, como o "Enviar no caixa aberto".
+      if (row.event_type === "sale.completed" && /não está mais aberta/i.test(e.message)) {
+        const moved = (() => { try { return moveToOpenCash(h, row.id, row.operator_id, true); } catch { return null; } })();
+        if (moved) throw new Hold(`${moved} O StarChef não aceitou mais no turno dela.`);
+      }
       if (!(await this.revive(h, api, restaurantId, cash))) throw e;
       const again = this.cash(h, sessionId);
       if (!again?.remote_id) throw new Hold("Aguardando a reabertura do caixa no StarChef.");
@@ -257,7 +266,8 @@ export class CommercialSync {
       return this.sale(h, api, restaurantId, cash.remote_id, p as unknown as SalePayload);
     }
     if (row.event_type === "cash.closed") {
-      const before = h.raw.prepare(`SELECT count(*) n FROM sync_outbox WHERE seq < ? AND event_type IN (${IN}) AND status NOT IN ('sent','blocked') AND json_extract(payload,'$.cashSessionId') = ?`).get(row.seq, sessionId) as { n: number };
+      // A de outro operador neste turno só iria quando ele entrar (e lá o caixa é de quem abriu): não segura o fechamento.
+      const before = h.raw.prepare(`SELECT count(*) n FROM sync_outbox WHERE seq < ? AND event_type IN (${IN}) AND status NOT IN ('sent','blocked') AND json_extract(payload,'$.cashSessionId') = ? AND operator_id IS ?`).get(row.seq, sessionId, row.operator_id) as { n: number };
       // Espera o que ainda vai chegar; o que o StarChef recusou não segura o fechamento (reenviar depois é com o operador).
       if (before.n > 0) throw new Hold(`Fechamento espera ${before.n} operação(ões) deste caixa ainda não enviadas.`);
       // O cancelamento sem senha vale só com o caixa aberto lá: os feitos antes do fechamento chegam antes dele.
@@ -314,8 +324,9 @@ export class CommercialSync {
    * logo cedo, o cancelamento chegaria antes da abertura do caixa e seria recusado. Espera a abertura feita antes dele.
    */
   private cashFirst(h: Handle, row: Row) {
-    const opening = h.raw.prepare("SELECT 1 FROM sync_outbox WHERE seq < ? AND event_type='cash.opened' AND status NOT IN ('sent','blocked')").get(row.seq);
-    if (opening) throw new Hold("O cancelamento espera a abertura do caixa chegar ao StarChef.");
+    // Só a abertura do turno em que o cancelamento foi feito (a última antes dele): uma abertura antiga presa não trava tudo.
+    const opening = h.raw.prepare("SELECT status s FROM sync_outbox WHERE seq < ? AND event_type='cash.opened' ORDER BY seq DESC LIMIT 1").get(row.seq) as { s: string } | undefined;
+    if (opening && opening.s !== "sent" && opening.s !== "blocked") throw new Hold("O cancelamento espera a abertura do caixa chegar ao StarChef.");
   }
 
   private async table(h: Handle, api: ApiClient, restaurantId: string, row: Row, p: Record<string, unknown>) {
@@ -404,7 +415,10 @@ export class CommercialSync {
         throw new Hold(`O fechamento do turno anterior deste caixa (aberto em ${new Date(taken.opened_at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}) espera autorização: o PDV pede na tela, ou o gerente aprova no StarChef.`);
       }
       // Ocupado pelo turno ANTERIOR deste terminal (ainda enviando, ou esperando aprovação lá): este espera a vez, não é recusa.
-      if (taken && str(current.cash_station) === station) throw new Hold(`Espera o turno anterior deste caixa (aberto em ${new Date(taken.opened_at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}) terminar no StarChef: envio ou autorização pendente.`);
+      if (taken && str(current.cash_station) === station) {
+        const me = (h.raw.prepare("SELECT operator_id o FROM cash_sessions WHERE id=?").get(sessionId) as { o: string | null } | undefined)?.o ?? null;
+        throw new Hold(`Espera o turno anterior deste caixa (aberto em ${new Date(taken.opened_at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}) terminar no StarChef: ${turnBlocker(h, taken.id, me)}.`);
+      }
       if (str(current.cash_station) !== station || taken) throw new Refused(e.message);
       remote = current;
     }
@@ -626,6 +640,10 @@ export class CommercialSync {
    * primeiro: tira o "Enviar agora" de todas). Devolve quantas. A de outro operador vai quando ele entrar.
    */
   retryAll(h: Handle, operatorId: string | null): number {
+    // Refaz sozinho o que reenviar como está só repetiria a recusa: a venda de turno que nunca existiu lá vai no caixa
+    // aberto. A de turno já fechado vai nele mesmo (a venda assinada entra no turno dela); recusada lá, vai no aberto.
+    // (Voucher sem forma lá vai como "Outros", e o total que mudou é aceito pela venda assinada: basta reenviar.)
+    for (const r of h.raw.prepare("SELECT id FROM sync_outbox WHERE event_type='sale.completed' AND status='blocked' ORDER BY seq").all() as { id: string }[]) moveIfStale(h, r.id, operatorId);
     const n = h.raw.prepare(`UPDATE sync_outbox SET status='pending', failure_reason=NULL, next_attempt_at=NULL, priority=0
       WHERE event_type IN (${IN}) AND status IN ('blocked','failed','pending')`).run().changes;
     if (n) audit(h.db as unknown as Q, "sync.retry_all", "sync_outbox", "", `${n} operação(ões)`, operatorId);
@@ -633,6 +651,7 @@ export class CommercialSync {
   }
 
   retry(h: Handle, id: string, operatorId: string | null) {
+    if (moveIfStale(h, id, operatorId)) return;
     const r = h.raw.prepare("UPDATE sync_outbox SET status='pending', failure_reason=NULL, next_attempt_at=NULL WHERE id=? AND status IN ('blocked','failed','pending')").run(id);
     if (r.changes === 0) throw new DomainError("Esta operação não está pendente.");
     audit(h.db as unknown as Q, "sync.retry", "sync_outbox", id, "", operatorId);
