@@ -20,6 +20,7 @@ import { Hold, itemsBody, MissingMethod, money, Refused, type SalePayload, saleB
 import { approval } from "../services/cash.ts";
 import { launchBody } from "../services/commands.ts";
 import { checkoutBody, type WeighingPayload } from "../services/quickScale.ts";
+import { terminalEmits } from "../fiscal/kit.ts";
 import type { Handle } from "../database/index.ts";
 import { audit, DomainError, nowIso, type Q } from "../services/common.ts";
 import { discardDeadTurn, moveIfStale, moveToOpenCash, openingRefused, page, releaseAfterOpening, toItem, turnBlocker } from "./queue.ts";
@@ -465,10 +466,12 @@ export class CommercialSync {
     const k = h.raw.prepare("SELECT batch_id b, printed_here p FROM kitchen_batches WHERE sale_id=?").get(p.id) as { b: string; p: number } | undefined;
     const password = p.approved && p.totals.discounts > 0 ? await this.d.secrets?.get(p.id) : null;
     if (p.approved && p.totals.discounts > 0 && !password) throw new Refused("O desconto foi liberado com a senha do restaurante, mas ela não está mais neste terminal. Cancele a venda no StarChef ou peça a um gerente para reenviar.");
-    // A nota é deste terminal (o documento nasceu com a venda): a nuvem não emite outra.
-    const local = !!h.raw.prepare("SELECT 1 FROM fiscal_documents WHERE sale_id=?").get(p.id);
+    // A nota é deste terminal (o documento nasceu com a venda, ou a loja emite aqui só ao confirmar a impressão ou nunca
+    // sozinha e ele ainda não existe): a nuvem não emite outra, e o "Emitir nota" da retaguarda pede a ele (redo.ts).
+    const made = !!h.raw.prepare("SELECT 1 FROM fiscal_documents WHERE sale_id=?").get(p.id);
+    const local = made || terminalEmits(h);
     // A nota já pronta vai junto: um envio, uma resposta. Ainda na SEFAZ, vai depois pelo /invoices/register/.
-    const note = local ? this.noteFor(h, p.id) : null;
+    const note = made ? this.noteFor(h, p.id) : null;
     let body: Record<string, unknown>;
     try {
       body = saleBody(p, restaurantId, remoteCash, loadReference(h));

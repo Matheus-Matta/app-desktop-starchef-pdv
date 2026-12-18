@@ -118,17 +118,36 @@ test("loja que emite ao confirmar a impressão ou nunca: a venda não reserva n�
   r.sell("v1");
   r.sell("v2");
   assert.equal(r.h.raw.prepare("SELECT count(*) n FROM fiscal_documents").get()!.n, 0, "nada reservado: o não não deixa buraco");
-  const id = r.svc.issueOnPrint(r.h, loadSale(r.h, "v2")!, "u1");
-  assert.equal(r.svc.issueOnPrint(r.h, loadSale(r.h, "v2")!, "u1"), id, "duas respostas, uma nota");
+  const id = r.svc.issueNow(r.h, loadSale(r.h, "v2")!, "u1", "print");
+  assert.equal(r.svc.issueNow(r.h, loadSale(r.h, "v2")!, "u1", "print"), id, "duas respostas, uma nota");
   assert.deepEqual([getDoc(r.h, id)!.status, getDoc(r.h, id)!.number], ["pending", 7], "o número é o próximo, sem pular");
-  assert.deepEqual(r.h.raw.prepare("SELECT action FROM audit_logs WHERE action='fiscal.issued_on_print'").all().length, 1);
+  assert.deepEqual(r.h.raw.prepare("SELECT action FROM audit_logs WHERE action='fiscal.issued_print'").all().length, 1);
   await r.run();
   assert.equal(getDoc(r.h, id)!.status, "authorized");
   saveReference(r.h, { stations: [], methods: [], printers: [], scales: [], printing: { autoReceipt: true, askDanfe: false, nfce: "never" } });
   r.sell("v3");
   assert.equal(r.h.raw.prepare("SELECT count(*) n FROM fiscal_documents WHERE sale_id='v3'").get()!.n, 0);
   r.h.raw.prepare("UPDATE settings SET value=? WHERE key='fiscal.terminal'").run(JSON.stringify({ enabled: false, series: 50, cscId: "1" }));
-  assert.throws(() => r.svc.issueOnPrint(r.h, loadSale(r.h, "v3")!, "u1"), /não é emitida por este terminal/);
+  assert.throws(() => r.svc.issueNow(r.h, loadSale(r.h, "v3")!, "u1", "print"), /não é emitida por este terminal/);
+});
+
+test("loja que emite ao confirmar a impressão: o \"Emitir nota\" da retaguarda na venda que ficou sem nota emite aqui (normal) e responde", async () => {
+  const r = rig({ [E]: [OK] });
+  saveReference(r.h, { stations: [], methods: [], printers: [], scales: [], printing: { autoReceipt: true, askDanfe: true, nfce: "on_print" } });
+  r.sell("v1"); // o operador respondeu "não": sem nota
+  const posts: Record<string, unknown>[] = [];
+  const api = { request: async (method: string, _path: string, body: Record<string, unknown>) => {
+    if (method === "GET") return { results: [{ order: "v1" }, { order: "de-outro-pdv" }] };
+    posts.push(body);
+    return { ok: true };
+  } } as unknown as Parameters<typeof answerRedo>[1];
+  assert.equal(await answerRedo(r.h, api, "R", r.svc, async () => undefined), 1);
+  assert.deepEqual(posts, [{ order: "v1", resultado: "na_fila", motivo: "" }]);
+  const doc = r.h.raw.prepare("SELECT id, tp_emis t FROM fiscal_documents WHERE sale_id='v1'").get() as { id: string; t: string };
+  assert.equal(doc.t, "1", "emissão normal, não contingência");
+  assert.equal(r.h.raw.prepare("SELECT count(*) n FROM audit_logs WHERE action='fiscal.issued_redo'").get()!.n, 1);
+  await r.run();
+  assert.equal(getDoc(r.h, doc.id)!.status, "authorized");
 });
 
 test("falha ao gravar a nota desfaz a venda e devolve o número", () => {

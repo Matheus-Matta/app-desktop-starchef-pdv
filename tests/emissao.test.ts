@@ -77,6 +77,17 @@ test("\"Emitir pelo Comunicador local\" ligado no PDV (sem nada no cadastro do r
   assert.ok(r.posts.some((p) => p.path === "/invoices/register/"));
 });
 
+test("loja que emite ao confirmar a impressão, com este terminal emissor: a venda ainda sem nota já vai com nota_no_terminal (a nuvem nunca emite a dela)", async () => {
+  const r = rig({ ...KIT, local: { enabled: false, contingencyOnly: false, url: "" } }, true);
+  saveReference(r.h, { stations: [], scales: [], printers: [], methods: [{ id: "m", name: "Dinheiro", type: "cash", reference: false }], printing: { autoReceipt: true, askDanfe: true, nfce: "on_print" } });
+  r.sell();
+  assert.equal(r.h.raw.prepare("SELECT count(*) n FROM fiscal_documents").get()!.n, 0, "sem resposta ainda: sem nota");
+  await r.sync.run();
+  const submit = r.posts.find((p) => p.path === "/orders/submit/")!;
+  assert.equal(submit.body.nota_no_terminal, true);
+  assert.equal("nota" in submit.body, false);
+});
+
 test("nota pronta vai junto da venda e o StarChef confirma: UMA chamada, sem o /invoices/register/", async () => {
   const r = rig({ ...KIT, local: { enabled: false, contingencyOnly: false, url: "" } }, true);
   const api = r.api as unknown as { request: (m: string, path: string, body: Record<string, unknown>) => Promise<unknown> };

@@ -253,6 +253,15 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     kick();
     return null;
   }));
+  /** Botão Nota fiscal do pedido, na venda que nasceu sem nota (loja que emite ao confirmar a impressão, ou nunca). */
+  handle("fiscal:issue", (saleId: unknown) => resultAsync(async () => {
+    await loaded;
+    const h = session.handle(), sale = loadSale(h, String(saleId ?? ""));
+    if (!sale) throw new DomainError("Venda deste terminal não encontrada.");
+    const id = service.issueNow(h, sale, session.operatorId, "button");
+    kick();
+    return id;
+  }));
   handle("fiscal:voids", () => resultAsync(async () => service.voids(session.handle())));
   handle("fiscal:void", (i: { series?: unknown; first?: unknown; last?: unknown; reason?: unknown }) => resultAsync(async () => {
     const h = session.handle();

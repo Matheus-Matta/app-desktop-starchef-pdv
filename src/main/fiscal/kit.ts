@@ -150,6 +150,17 @@ export function emissionFor(kit: FiscalKit | null, terminalEnabled: boolean): Em
   return kit.provider === "manual" ? "none" : "cloud";
 }
 
+/**
+ * As NFC-e das vendas desta loja são deste terminal (F8 › "Emitir pelo Comunicador local")? Mesmo a venda que ainda não
+ * tem nota (loja que emite ao confirmar a impressão, ou nunca sozinha) é dele: a nuvem não pode emitir outra.
+ */
+export function terminalEmits(h: Handle): boolean {
+  const row = h.raw.prepare("SELECT value FROM settings WHERE key='fiscal.terminal'").get() as { value: string } | undefined;
+  let enabled = false;
+  try { enabled = row ? (JSON.parse(row.value) as { enabled?: unknown }).enabled === true : false; } catch { /* ilegível: não emite */ }
+  return emissionFor(loadKit(h), enabled) === "terminal";
+}
+
 /** O que falta para emitir, com o nome que o operador conhece. */
 export function missing(kit: FiscalKit): string[] {
   const i = kit.issuer, out: string[] = [];

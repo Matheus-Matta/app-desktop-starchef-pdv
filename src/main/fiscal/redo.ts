@@ -16,14 +16,27 @@ type Answer = "refeita" | "reenviada" | "na_fila" | "nao_refeita";
 export async function answerRedo(h: Handle, api: ApiClient, restaurantId: string, service: FiscalService, refresh: () => Promise<unknown>): Promise<number> {
   const d = (await api.request("GET", `/invoices/desktop-redo/?restaurant=${encodeURIComponent(restaurantId)}`).catch(() => null)) as { results?: unknown } | null;
   const asked = (Array.isArray(d?.results) ? d.results : []) as { order?: unknown }[];
-  const here = asked.map((x) => String(x.order ?? "")).filter((id) => id && h.raw.prepare("SELECT 1 FROM fiscal_documents WHERE sale_id=?").get(id));
+  // Pedido deste terminal: com a nota daqui, ou venda daqui ainda sem nota (loja que emite ao confirmar a impressão, ou
+  // nunca sozinha): esta é emitida agora.
+  const here = asked.map((x) => String(x.order ?? "")).filter((id) => id && h.raw.prepare("SELECT 1 FROM fiscal_documents WHERE sale_id=? UNION ALL SELECT 1 FROM sales WHERE id=?").get(id, id));
   if (!here.length) return 0;
   await refresh().catch(() => undefined); // o produto ou o perfil foi corrigido lá: refaz com o cadastro de agora
   let done = 0;
   for (const order of here) {
-    const doc = h.raw.prepare("SELECT id, status FROM fiscal_documents WHERE sale_id=? ORDER BY created_at DESC LIMIT 1").get(order) as { id: string; status: string };
+    const doc = h.raw.prepare("SELECT id, status FROM fiscal_documents WHERE sale_id=? ORDER BY created_at DESC LIMIT 1").get(order) as { id: string; status: string } | undefined;
     let answer: Answer, reason = "";
-    if (doc.status === "rejected" || doc.status === "blocked") {
+    if (!doc) {
+      const sale = loadSale(h, order);
+      try {
+        if (!sale) throw new DomainError("Venda não encontrada neste terminal.");
+        service.issueNow(h, sale, null, "redo");
+        answer = "na_fila"; // nasceu agora e vai à SEFAZ pela fila, como qualquer outra
+      } catch (e) {
+        if (!(e instanceof DomainError)) throw e;
+        answer = "nao_refeita";
+        reason = e.message;
+      }
+    } else if (doc.status === "rejected" || doc.status === "blocked") {
       try {
         service.retry(h, doc.id, loadSale(h, order), null);
         answer = "refeita";

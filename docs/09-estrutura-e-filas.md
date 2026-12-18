@@ -351,7 +351,7 @@ cadastro) vale o comportamento anterior, nunca um palpite.
 | Layout do PDV | `pdv_layout` | Restaurante (cartões) ou mercado (leitor e lista) |
 | Recibo automático | `auto_print_receipt` | Recibo ao concluir, quando não há NFC-e |
 | Perguntar antes do DANFE | `ask_print_danfe` | "Imprimir a NFC-e?" ao concluir |
-| Emissão da NFC-e | `nfce_emission_mode` | Com a nota emitida neste PDV: `always` reserva o número na venda; `on_print` só no "sim" da pergunta "Emitir e imprimir a NFC-e?" (o "não" imprime o recibo e deixa a venda sem nota); `never` só pelo botão Nota fiscal do pedido ou pela retaguarda. Com a nota na nuvem, quem aplica é o StarChef |
+| Emissão da NFC-e | `nfce_emission_mode` | Com a nota emitida neste PDV: `always` reserva o número na venda; `on_print` só no "sim" da pergunta "Emitir e imprimir a NFC-e?" (o "não" imprime o recibo e deixa a venda sem nota); `never` só pelo botão Nota fiscal do pedido ou pelo "Emitir nota" da retaguarda (`fiscal/redo.ts`), sempre emissão normal (`issueNow`). A venda vai com `nota_no_terminal` mesmo sem nota ainda: a nuvem nunca emite a dela. Com a nota na nuvem, quem aplica é o StarChef |
 | Comprovante de cancelamento | `print_cancellation_receipt` | O StarChef monta e este PDV imprime |
 | Código do operador (garçom) | `require_operator_code` | Só no app do garçom |
 | Balança Rápida | `quick_scale_command_timeout_seconds`, `quick_scale_stability_seconds` | Prazo do cartão (10 a 600 s, padrão 45) e tempo de peso parado (1 a 30 s, padrão 3). Ver 6c |

@@ -362,6 +362,8 @@ export interface StarchefBridge {
     info(deep?: boolean): Promise<Result<FiscalStatusInfo>>;
     /** Venda sem nota para imprimir: emite a NFC-e em contingência agora. */
     contingency(saleId: string): Promise<Result<null>>;
+    /** Emite agora (normal, não contingência) a nota da venda que nasceu sem ela; devolve o id da nota. */
+    issue(saleId: string): Promise<Result<string>>;
     /** Abre o seletor de arquivo no processo principal; só o NOME volta para a tela. */
     pickCertificate(): Promise<Result<string | null>>;
     save(setup: FiscalSetup): Promise<Result<null>>;

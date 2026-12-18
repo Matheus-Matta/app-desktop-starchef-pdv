@@ -180,7 +180,7 @@ function registerIpc(s: SessionService) {
     issue: (h, saleId) => {
       const sale = loadSale(h, saleId);
       if (!sale) throw new DomainError("Venda deste terminal não encontrada.");
-      const id = f.service.issueOnPrint(h, sale, s.operatorId);
+      const id = f.service.issueNow(h, sale, s.operatorId, "print");
       f.kick();
       return id;
     },
