@@ -12,9 +12,9 @@ const KIT = { restaurantId: "r", environment: "2", crt: "1", cscId: "1", offline
   issuer: { cnpj: "11222333000181", ie: "1", legalName: "LOJA", tradeName: "Loja", street: "R", number: "1", district: "C", city: "Rio", cityIbge: "3304557", uf: "RJ", zip: "22010000" }, profiles: {} } as unknown as FiscalKit;
 const A1 = { configurado: true, mudou: true, sha256: "aa11", vence_em: "2027-03-01T00:00:00Z", pfx_base64: "UEZY", senha: "s3nh@" };
 
-function rig(o: { present?: boolean; server?: (path: string) => unknown; accept?: boolean } = {}) {
+function rig(o: { present?: boolean; server?: (path: string) => unknown; accept?: boolean; cnpj?: [string, string] } = {}) {
   const h = open(":memory:");
-  saveKit(h, KIT);
+  saveKit(h, o.cnpj ? { ...KIT, issuer: { ...KIT.issuer, cnpj: o.cnpj[0] } } : KIT);
   const gets: string[] = [], pushed: Record<string, unknown>[] = [];
   let present = o.present ?? false;
   const api = { request: async (_m: string, path: string) => {
@@ -27,7 +27,7 @@ function rig(o: { present?: boolean; server?: (path: string) => unknown; accept?
   const transport: FiscalTransport = {
     health: async () => ({ ok: true, engine: "acbrlib", message: "" }),
     call: async (path, body) => {
-      if (path === "/v1/config/ler") return ans(200, { emitentes: present ? [{ cnpj: "11.222.333/0001-81", certificado: { presente: true, vence_em: "2027-03-01" } }] : [] });
+      if (path === "/v1/config/ler") return ans(200, { emitentes: present ? [{ cnpj: o.cnpj?.[1] ?? "11.222.333/0001-81", certificado: { presente: true, vence_em: "2027-03-01" } }] : [] });
       if (path === "/v1/config/emitente") {
         pushed.push(body);
         if (o.accept === false) return ans(422, { erro: "configuracao", mensagem: "Senha do certificado inválida." });
@@ -96,4 +96,14 @@ test("StarChef antigo (sem a rota), sem A1 cadastrado, sem rede e comunicador qu
   assert.match(s.message, /Senha do certificado inválida/);
   assert.equal(bad.audits()[0]!.action, "fiscal.certificate_refused");
   assert.equal(certificateState(bad.h).sha256, null, "o que não entrou no comunicador não fica como recebido");
+});
+
+test("CNPJ com letras (formato de 2026): o A1 que o comunicador já tem é achado, sem pedir gerente nem baixar de novo", async () => {
+  const r = rig({ present: true, cnpj: ["12ABC345000188", "12.abc.345/0001-88"] });
+  assert.equal((await r.run(false)).status, "ok", "operador de caixa: o A1 deste CNPJ está lá");
+  const m = rig({ present: true, cnpj: ["12ABC345000188", "12.ABC.345/0001-88"], server: (p) => (p.includes("tenho=") ? { configurado: true, mudou: false, sha256: "aa11" } : A1) });
+  await m.run(true);
+  await m.run(true);
+  assert.equal(m.pushed.length, 1, "uma vez para saber a impressão digital; depois, o mesmo A1 não vai de novo");
+  assert.match(m.gets[1]!, /tenho=aa11/);
 });

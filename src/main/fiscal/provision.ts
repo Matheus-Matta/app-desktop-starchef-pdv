@@ -15,7 +15,7 @@ import { ApiError, OfflineError } from "../backend/api.ts";
 import type { Handle } from "../database/index.ts";
 import { audit, nowIso, type Q } from "../services/common.ts";
 import type { FiscalTransport } from "./communicator.ts";
-import { loadKit } from "./kit.ts";
+import { cleanCnpj, loadKit } from "./kit.ts";
 
 const KEY = "fiscal.certificate";
 
@@ -39,14 +39,13 @@ function save(h: Handle, s: CertificateState): CertificateState {
   return s;
 }
 
-const digits = (v: unknown) => String(v ?? "").replace(/\D/g, "");
 
 /** O comunicador já tem o A1 deste emitente? (não volta segredo: só se existe e a validade) */
 async function stored(transport: FiscalTransport, cnpj: string): Promise<{ present: boolean; until: string | null } | null> {
   const a = await transport.call("/v1/config/ler", {});
   if (a.status !== 200) return null;
   const list = (Array.isArray(a.data.emitentes) ? a.data.emitentes : []) as { cnpj?: unknown; certificado?: Record<string, unknown> }[];
-  const e = list.find((x) => digits(x.cnpj) === cnpj);
+  const e = list.find((x) => cleanCnpj(x.cnpj) === cleanCnpj(cnpj)); // CNPJ de 2026 tem letras: não só os dígitos
   return { present: e?.certificado?.presente === true, until: typeof e?.certificado?.vence_em === "string" ? e.certificado.vence_em : null };
 }
 
