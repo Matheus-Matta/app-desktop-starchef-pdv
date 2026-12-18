@@ -12,7 +12,7 @@ const FILTER = { open: "o.status IN ('pending','sending','failed','blocked')", s
 /** Início do motivo de quem depende de uma abertura recusada: reconhecido para voltar à fila quando a abertura passar. */
 export const OPENING_REFUSED = "A abertura deste caixa foi recusada pelo StarChef";
 
-export function page(h: Handle, events: string, q: SyncQuery = {}, operatorId: string | null = null): SyncPage {
+export function page(h: Handle, events: string, q: SyncQuery = {}): SyncPage {
   const filter = FILTER[q.filter ?? "all"] ?? FILTER.all;
   const pageSize = Math.min(200, Math.max(10, Math.trunc(Number(q.pageSize) || 50)));
   const total = (h.raw.prepare(`SELECT count(*) n FROM sync_outbox o WHERE o.event_type IN (${events}) AND ${filter}`).get() as { n: number }).n;
@@ -25,19 +25,20 @@ export function page(h: Handle, events: string, q: SyncQuery = {}, operatorId: s
       LEFT JOIN cash_sessions c ON o.event_type = 'sale.completed' AND c.id = json_extract(o.payload, '$.cashSessionId')
     WHERE o.event_type IN (${events}) AND ${filter} ORDER BY o.created_at ${dir}, o.seq ${dir} LIMIT ? OFFSET ?`).all(pageSize, (p - 1) * pageSize) as Record<string, unknown>[];
   const open = currentCash(h.db as unknown as Q);
-  return { items: rows.map((r) => toItem(r, !!open, operatorId)), total, page: p, pageSize, pages };
+  return { items: rows.map((r) => toItem(r, !!open)), total, page: p, pageSize, pages };
 }
 
 /**
  * `move`: venda de caixa já fechado aqui que não vai sozinha: recusada (o StarChef não aceita mais naquele caixa, ou ele
- * nunca abriu lá) ou de outro operador, que só ele enviaria. A que só espera a rede vai sozinha: sem o botão.
+ * nunca abriu lá). A que só espera a rede vai sozinha, no turno dela, com quem estiver logado: sem o botão.
+ * `late`: venda de um turno já fechado aqui: vai nele, seja quem for o operador logado (venda assinada).
  */
-export function toItem(r: Record<string, unknown>, cashOpen: boolean, operatorId: string | null = null): SyncItem {
+export function toItem(r: Record<string, unknown>, cashOpen: boolean): SyncItem {
   const status = r.status as SyncItem["status"];
   return { id: str(r.id), type: str(r.event_type), status, attempts: Number(r.attempts), reason: (r.failure_reason as string | null) ?? null,
     createdAt: str(r.created_at), lastAttemptAt: (r.last_attempt_at as string | null) ?? null, operatorId: (r.operator_id as string | null) ?? null,
     saleNumber: (r.sale_number as number | null) ?? null, totalCents: (r.total_cents as number | null) ?? null, priority: Number(r.priority) > 0 && status !== "sent",
-    move: cashOpen && r.cash_status === "closed" && (status === "blocked" || ((status === "pending" || status === "failed") && r.operator_id !== operatorId)) };
+    move: cashOpen && r.cash_status === "closed" && status === "blocked", late: r.event_type === "sale.completed" && r.cash_status === "closed" };
 }
 
 /**

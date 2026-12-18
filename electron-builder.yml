@@ -19,7 +19,11 @@ extraResources:
     to: icon.ico
   - from: build/icon.png
     to: icon.png
-publish: null
+# Atualização do instalador do Windows (electron-updater): gera o latest.yml ao lado do .exe e o app-update.yml dentro
+# do app. Quem publica é o workflow Build (o empacotamento roda com --publish never). Mesmo endereço de src/main/update.
+publish:
+  provider: generic
+  url: https://github.com/Matheus-Matta/app-desktop-starchef-pdv/releases/latest/download
 npmRebuild: false # módulos N-API: já vêm prontos
 # Travas gravadas no executável (as mesmas do STARRP)
 electronFuses:

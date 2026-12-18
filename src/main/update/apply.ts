@@ -1,7 +1,6 @@
 /**
  * Como trocar a versão em cada jeito de instalar. Sem Electron: testável.
- *   win-setup  instalador NSIS em silêncio, depois que o app fecha, na MESMA pasta (/D) e no mesmo modo; ele reabre o app
- *              (--force-run) e o roteiro confere que abriu, tentando de novo se não
+ *   win-setup  não passa por aqui: é o electron-updater (nsis.ts), que roda o próprio instalador
  *   win-zip    zip portátil no Windows: extrai na pasta de atualizações do app e, depois que ele fecha, copia por cima da
  *              MESMA pasta (robocopy /MIR: substitui tudo e apaga o que saiu da versão). Atalhos e o caminho não mudam.
  *   linux-zip  o mesmo no Linux
@@ -69,22 +68,20 @@ function splash(version: string, status: string): string {
   ].join("\r\n");
 }
 
-/**
- * O que rodar, já desligado do app, para concluir a troca. `newDir`: pasta já extraída (zip); `file`: o pacote baixado.
- * Se a troca de pasta falhar, a versão antiga volta para o lugar e abre: o caixa nunca fica sem app.
- */
 /** Registro de cada troca, na pasta de atualizações: o app lê a última linha "ERRO" para dizer por que não atualizou. */
 export const LOG = "atualizacao.log";
 
 /**
- * `version`: a versão que deve ficar instalada (conferida no .exe ao final). `admin`: a pasta do app não é gravável por
- * este usuário (instalado "para todos" em Arquivos de Programas): o instalador roda elevado, com o aviso do Windows.
+ * O que rodar, já desligado do app, para concluir a troca. `newDir`: pasta já extraída (zip); `file`: o pacote baixado.
+ * Se a troca de pasta falhar, a versão antiga volta para o lugar e abre: o caixa nunca fica sem app.
+ * `version`: a versão que deve ficar instalada (conferida no .exe ao final).
  */
-export function plan(kind: UpdateKind, o: { pid: number; execPath: string; file: string; newDir?: string; scriptDir: string; version: string; admin?: boolean }): Plan {
+export function plan(kind: UpdateKind, o: { pid: number; execPath: string; file: string; newDir?: string; scriptDir: string; version: string }): Plan {
+  if (kind === "win-setup") throw new Error("O instalador do Windows é atualizado pelo electron-updater.");
   // caminhos do sistema de destino, não de quem roda (os testes rodam os dois tipos em qualquer sistema)
   const path = kind.startsWith("win-") ? win32 : posix;
   const app = path.dirname(o.execPath);
-  if (kind === "win-setup" || kind === "win-zip") {
+  if (kind === "win-zip") {
     const quiet = "/NFL /NDL /NJH /NJS /NP";
     const head = [
       "$ErrorActionPreference = 'SilentlyContinue'",
@@ -122,43 +119,25 @@ export function plan(kind: UpdateKind, o: { pid: number; execPath: string; file:
       "if (Aberto 15) { Log 'app reaberto' } else { Log 'ERRO: o app não reabriu sozinho; abra pelo atalho' }",
       "Remove-Item -LiteralPath $etapa -Force",
     ];
-    const body = kind === "win-setup"
-      ? [
-        // Na MESMA pasta do app aberto (/D, sempre o último e sem aspas) e no mesmo modo: sem isso o instalador em
-        // silêncio podia ir para a pasta padrão, e o atalho continuava abrindo a versão antiga.
-        // Sem --force-run: quem abre o app é o roteiro, depois de tirar a trava (aberto pelo instalador, ele veria a
-        // trava ainda viva e fecharia).
-        `$setup = ${ps(o.file)}`,
-        `$argumentos = @('/S', '--updated', '${o.admin ? "/allusers" : "/currentuser"}', "/D=$app")`,
-        "Etapa \"Instalando a versão $versao… (pode levar alguns minutos)\"",
-        // Sem -Wait: no Windows PowerShell ele espera também os processos que o instalador abre, e o roteiro parava ali.
-        // Espera só o instalador, com limite.
-        `$p = Start-Process -FilePath $setup -ArgumentList $argumentos -PassThru${o.admin ? " -Verb RunAs" : ""}`,
-        "if ($p) {",
-        "  if ($p.WaitForExit(600000)) { Log \"instalador terminou com código $($p.ExitCode)\" } else { Log 'ERRO: o instalador não terminou em 10 minutos' }",
-        "} else { Log 'ERRO: o instalador não abriu (permissão de administrador negada?)' }",
-        ...tail,
-        "",
-      ]
-      : [
-        // Copiar por cima, e não renomear pastas: o Windows não renomeia a pasta que algum processo usa como pasta
-        // atual (o app aberto com dois cliques, o Explorer nela).
-        `$new = ${ps(o.newDir ?? "")}; $bak = ${ps(path.join(o.scriptDir, "versao-anterior"))}`,
-        "Etapa \"Instalando a versão $versao…\"",
-        // cópia da versão atual: se a nova não entrar inteira, ela volta e o caixa nunca fica sem app
-        `robocopy $app $bak /MIR /R:2 /W:1 ${quiet} | Out-Null`,
-        "$ok = $false",
-        "if ($LASTEXITCODE -lt 8) {",
-        // processos filhos do Electron podem segurar arquivos por alguns segundos depois do principal
-        `  for ($i = 0; $i -lt 3 -and -not $ok; $i++) { robocopy $new $app /MIR /R:10 /W:1 ${quiet} | Out-Null; $ok = $LASTEXITCODE -lt 8; if (-not $ok) { Log "cópia falhou (robocopy $LASTEXITCODE)"; Start-Sleep -Seconds 2 } }`,
-        `  if (-not $ok) { robocopy $bak $app /MIR /R:10 /W:1 ${quiet} | Out-Null; Log 'ERRO: arquivos do app em uso; a versão anterior voltou' }`,
-        "} else { Log \"ERRO: não deu para guardar a versão atual (robocopy $LASTEXITCODE)\" }",
-        ...tail,
-        "Start-Sleep -Seconds 8",
-        "Remove-Item -LiteralPath $new -Recurse -Force",
-        "Remove-Item -LiteralPath $bak -Recurse -Force",
-        "",
-      ];
+    const body = [
+      // Copiar por cima, e não renomear pastas: o Windows não renomeia a pasta que algum processo usa como pasta
+      // atual (o app aberto com dois cliques, o Explorer nela).
+      `$new = ${ps(o.newDir ?? "")}; $bak = ${ps(path.join(o.scriptDir, "versao-anterior"))}`,
+      "Etapa \"Instalando a versão $versao…\"",
+      // cópia da versão atual: se a nova não entrar inteira, ela volta e o caixa nunca fica sem app
+      `robocopy $app $bak /MIR /R:2 /W:1 ${quiet} | Out-Null`,
+      "$ok = $false",
+      "if ($LASTEXITCODE -lt 8) {",
+      // processos filhos do Electron podem segurar arquivos por alguns segundos depois do principal
+      `  for ($i = 0; $i -lt 3 -and -not $ok; $i++) { robocopy $new $app /MIR /R:10 /W:1 ${quiet} | Out-Null; $ok = $LASTEXITCODE -lt 8; if (-not $ok) { Log "cópia falhou (robocopy $LASTEXITCODE)"; Start-Sleep -Seconds 2 } }`,
+      `  if (-not $ok) { robocopy $bak $app /MIR /R:10 /W:1 ${quiet} | Out-Null; Log 'ERRO: arquivos do app em uso; a versão anterior voltou' }`,
+      "} else { Log \"ERRO: não deu para guardar a versão atual (robocopy $LASTEXITCODE)\" }",
+      ...tail,
+      "Start-Sleep -Seconds 8",
+      "Remove-Item -LiteralPath $new -Recurse -Force",
+      "Remove-Item -LiteralPath $bak -Recurse -Force",
+      "",
+    ];
     // Com BOM: sem ele o Windows PowerShell lê o roteiro no código de página antigo e um acento no caminho ("Área de
     // Trabalho", usuário "João") vira outro texto — a troca não achava as pastas e o app ficava na versão antiga.
     const text = "﻿" + [...head, ...body].join("\r\n");

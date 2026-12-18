@@ -44,6 +44,17 @@ export type SaleItem = {
 export type Address = { street: string; number: string; complement: string; district: string; city: string; state: string; zip: string; reference: string };
 export type Service = { kind: "counter" | "takeaway" | "delivery"; customerId: string; customerName: string; addressId: string | null; addressText: string; phone?: string; address?: Address };
 
+/**
+ * O cliente escolhido vira o cliente da venda. Entrega: o endereço escolhido. Balcão e retirada: o endereço principal
+ * vai junto só para a nota fiscal (a venda continua presencial e sem endereço de entrega).
+ */
+export function customerService(kind: Service["kind"], c: { id: string; name: string; phone: string; addresses: ({ id: string; text: string; parts?: Address } & Partial<Address>)[] }, chosen?: { id: string; text: string; parts?: Address } & Partial<Address>): Service {
+  const a = chosen ?? c.addresses[0];
+  const parts: Address | undefined = a?.parts ?? (a?.street ? { street: a.street, number: a.number ?? "", complement: a.complement ?? "", district: a.district ?? "", city: a.city ?? "", state: (a.state ?? "").toUpperCase(), zip: a.zip ?? "", reference: a.reference ?? "" } : undefined);
+  const delivery = kind === "delivery" && !!a;
+  return { kind, customerId: c.id, customerName: c.name.slice(0, 180), addressId: delivery ? a.id : null, addressText: delivery ? a.text : "", ...(c.phone ? { phone: c.phone } : {}), ...(parts ? { address: parts } : {}) };
+}
+
 export type Payment = { id: string; method: PayMethod; amountCents: Cents; /** NSU ou referência. */ reference?: string; /** Cobrança TEF (src/main/tef). */ tefId?: string };
 
 export type Sale = {

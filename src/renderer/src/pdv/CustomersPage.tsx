@@ -10,7 +10,7 @@ import { Button, cx, Empty, Input, Page, selecting, Table, Tag } from "../ui";
 const fail = { ok: false as const, error: "Processo principal sem resposta." };
 const FIELDS: [string, string, string][] = [["street", "Rua", "col-span-4"], ["number", "Número", "col-span-2"], ["complement", "Complemento", "col-span-3"], ["district", "Bairro", "col-span-3"], ["city", "Cidade", "col-span-4"], ["state", "UF", "col-span-2"], ["zip", "CEP", "col-span-2"], ["reference", "Referência", "col-span-4"]];
 
-export function CustomersPage({ onUse, onClose }: { onUse: (c: Customer) => void; onClose: () => void }) {
+export function CustomersPage({ onUse, onClose }: { onUse: (c: CustomerDetail) => void; onClose: () => void }) {
   const [text, setText] = useState("");
   const [found, setFound] = useState<Customer[]>([]);
   const [total, setTotal] = useState(0);
@@ -65,7 +65,7 @@ export function CustomersPage({ onUse, onClose }: { onUse: (c: Customer) => void
 }
 
 /** Detalhes do cliente; "Editar" troca para o formulário. Sem id: cadastro novo. */
-function CustomerView({ id, onUse, onBack, onCreated }: { id: string | null; onUse: (c: Customer) => void; onBack: () => void; onCreated: (id: string) => void }) {
+function CustomerView({ id, onUse, onBack, onCreated }: { id: string | null; onUse: (c: CustomerDetail) => void; onBack: () => void; onCreated: (id: string) => void }) {
   const [c, setC] = useState<CustomerDetail | null>(null);
   const [form, setForm] = useState<Record<string, string> | null>(id ? null : {});
   const [error, setError] = useState<string | null>(null);

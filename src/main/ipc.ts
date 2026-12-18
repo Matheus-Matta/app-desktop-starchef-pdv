@@ -249,7 +249,7 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
   })));
   handle("sync:counts", () => result(() => hooks.sync.counts(db())));
   handle("sync:list", () => result(() => hooks.sync.list(db())));
-  handle("sync:page", (q: unknown) => result(() => hooks.sync.page(db(), (q ?? {}) as SyncQuery, who())));
+  handle("sync:page", (q: unknown) => result(() => hooks.sync.page(db(), (q ?? {}) as SyncQuery)));
   handle("sync:move-cash", (id: string) => thenPush(result(() => hooks.sync.moveToOpenCash(db(), String(id), who()))));
   handle("sync:retry-all", () => thenPush(result(() => hooks.sync.retryAll(db(), who()))));
   handle("sync:retry", (id: string) => thenPush(result(() => { hooks.sync.retry(db(), String(id), who()); return null; })));

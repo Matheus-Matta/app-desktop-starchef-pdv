@@ -29,6 +29,8 @@ const STATUS_TEXT: Record<string, string> = { rejected: "Nota recusada.", blocke
 
 export const SUPPORTED = ["cash.opened", "cash.withdrawal", "cash.supply", "cash.closed", "cash.approval", "sale.completed", "fiscal_document.updated", "command.items", "command.kitchen", "command.note", "command.void", "command.link", "command.transfer", "table.order", "table.void", "table.release"] as const;
 const IN = SUPPORTED.map((t) => `'${t}'`).join(",");
+/** A venda (linha de `sync_outbox`) é de um turno já fechado neste terminal: vai nele, por quem estiver logado. */
+export const LATE = "EXISTS (SELECT 1 FROM cash_sessions cs WHERE cs.id = json_extract(sync_outbox.payload,'$.cashSessionId') AND cs.status='closed')";
 
 type Row = { id: string; seq: number; event_type: string; entity_id: string; operator_id: string | null; payload: string; attempts: number };
 type CashRow = { id: string; station_id: string | null; remote_id: string | null; remote_note: string | null; opening_cents: number; operator_id: string | null; open_approval: string | null };
@@ -86,8 +88,11 @@ export class CommercialSync {
     await this.checkOpenings(c.h, c.api);
     // Só o que ESTE operador fez: o backend grava a venda em nome de quem está autenticado. Lançamento de comanda não mexe
     // em dinheiro e trava a cobrança dela: vai com quem estiver (quem lançou fica na auditoria daqui).
+    // A venda de um turno já fechado aqui também vai com quem estiver: assinada por este terminal, o StarChef (3.2.20+) a
+    // põe no turno em que ela foi feita, em nome do dono dele. Antes ela ficava presa até aquele operador entrar de novo.
+    const late = this.d.sign ? ` OR (event_type='sale.completed' AND ${LATE})` : "";
     const rows = c.h.raw.prepare(`SELECT id, seq, event_type, entity_id, operator_id, payload, attempts FROM sync_outbox
-      WHERE event_type IN (${IN}) AND status IN ('pending','failed','sending') AND (operator_id = ? OR event_type LIKE 'command.%' OR event_type LIKE 'table.%') AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY priority DESC, seq LIMIT 200`).all(c.operatorId, new Date(this.now()).toISOString()) as Row[];
+      WHERE event_type IN (${IN}) AND status IN ('pending','failed','sending') AND (operator_id = ? OR event_type LIKE 'command.%' OR event_type LIKE 'table.%'${late}) AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY priority DESC, seq LIMIT 200`).all(c.operatorId, new Date(this.now()).toISOString()) as Row[];
     let lanes = [rows.filter((r) => r.event_type.startsWith("cash.")), rows.filter((r) => !r.event_type.startsWith("cash."))];
     let moved = 0;
     // Uma pista pode esperar a outra (a venda espera a abertura; o fechamento espera as vendas). Se a outra andou, quem
@@ -242,7 +247,10 @@ export class CommercialSync {
       if (!(e instanceof ApiError) || ![400, 404, 409].includes(e.status)) throw e;
       // O turno desta venda já fechou lá e o StarChef não a aceitou nele (servidor sem a venda atrasada no turno
       // fechado, ou turno que não é mais deste operador): vai no caixa aberto agora, como o "Enviar no caixa aberto".
+      // A de OUTRO operador não muda de gaveta sozinha (StarChef sem a venda de outro operador no turno, ou venda sem
+      // assinatura): fica recusada na F9, com "Enviar no caixa aberto" para quem decidir.
       if (row.event_type === "sale.completed" && /não está mais aberta/i.test(e.message)) {
+        if (row.operator_id !== this.d.current()?.operatorId) throw new Refused(`O StarChef não aceitou a venda no turno em que ela foi feita (${e.message.replace(/\.$/, "")}). Atualize o StarChef (3.2.20 ou mais novo) e use Reenviar, ou use "Enviar no caixa aberto".`);
         const moved = (() => { try { return moveToOpenCash(h, row.id, row.operator_id, true); } catch { return null; } })();
         if (moved) throw new Hold(`${moved} O StarChef não aceitou mais no turno dela.`);
       }
@@ -560,7 +568,7 @@ export class CommercialSync {
   get simulated() { return this.d.simulated?.() ?? false; }
 
   /** A F9: em páginas, por data, com o filtro (pendentes, enviadas, todas). */
-  page(h: Handle, q?: SyncQuery, operatorId: string | null = null): SyncPage { return page(h, IN, q, operatorId); }
+  page(h: Handle, q?: SyncQuery): SyncPage { return page(h, IN, q); }
 
   /** Venda de um caixa já fechado aqui que o StarChef não aceita mais nele: vai no caixa aberto agora. */
   moveToOpenCash(h: Handle, id: string, operatorId: string | null) { return moveToOpenCash(h, id, operatorId); }

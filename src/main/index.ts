@@ -14,18 +14,19 @@ import { type Handle, open } from "./database/index.ts";
 import { dailyBackup, prune } from "./database/maintenance.ts";
 import { startFiscal } from "./fiscal/index.ts";
 import { startHardware } from "./hardware/index.ts";
-import { registerBusinessIpc, type Register } from "./ipc.ts";
+import { registerBusinessIpc, type Register, resultAsync } from "./ipc.ts";
 import { sealed, vault, warmVault } from "./security/vault.ts";
 import { makeSigner } from "./security/signing.ts";
 import { isOffline, refreshCommands, refreshCustomers } from "./services/commands.ts";
 import { refreshCoupons } from "./services/coupons.ts";
 import { refreshTableOrders } from "./services/tableOrders.ts";
 import { refreshOrders } from "./services/orders.ts";
-import { nowIso } from "./services/common.ts";
+import { audit, nowIso } from "./services/common.ts";
 import type { UpdateGuard } from "./update/guard.ts";
 import { startUpdate } from "./update/index.ts";
 import { startTef } from "./tef/index.ts";
 import { CommercialSync } from "./sync/commercial.ts";
+import { due, getSchedule, markRun, setSchedule } from "./sync/schedule.ts";
 
 let win: BrowserWindow | null = null;
 let operator: SessionService | null = null;
@@ -214,6 +215,43 @@ function registerIpc(s: SessionService) {
   setInterval(cook, 10_000).unref();
   const tef = startTef(handle as unknown as Register, s, () => win);
   sync = new CommercialSync({ current: () => s.context(), secrets: sealed, sign: makeSigner(sealed), cashProof: (remote, nonce) => s.cashProof(remote, nonce), simulated: () => f.simulated(), onChange: () => { if (win && !win.isDestroyed()) win.webContents.send("sync:change"); } });
+  // Reenvio automático no horário do dia (F9 e F8 › Nota fiscal): confere a cada minuto, uma vez por dia.
+  const scheduled = async () => {
+    if (!s.info() || !sync) return;
+    const h = s.handle(), plan = getSchedule(h), at = new Date();
+    if (!due(plan, at)) return;
+    markRun(h, at, null);
+    const done: string[] = [];
+    try {
+      if (plan.sync) {
+        const n = sync.retryAll(h, s.operatorId);
+        done.push(n ? `${n} operação(ões) de volta à fila` : "nenhuma operação pendente");
+        pushNow();
+      }
+      if (plan.fiscal) {
+        const r = await f.retryAll();
+        done.push(`${r.done} nota(s) refeita(s)${r.skipped ? `, ${r.skipped} não` : ""}`);
+      }
+    } catch (e) {
+      done.push(`erro: ${e instanceof Error ? e.message : "desconhecido"}`);
+      console.error("[reenvio automático]", e);
+    }
+    try { if (h === s.handle()) markRun(h, at, done.join("; ")); } catch { /* sessão fechada no meio */ }
+    if (win && !win.isDestroyed()) win.webContents.send("sync:change");
+  };
+  let checking = false;
+  setInterval(() => {
+    if (checking) return;
+    checking = true;
+    void scheduled().catch((e: unknown) => console.error("[reenvio automático]", e)).finally(() => { checking = false; });
+  }, 60_000).unref();
+  handle("sync:schedule", () => resultAsync(async () => getSchedule(s.handle())));
+  handle("sync:set-schedule", (patch: { sync?: unknown; fiscal?: unknown; time?: unknown }) => resultAsync(async () => {
+    const h = s.handle(), next = setSchedule(h, typeof patch === "object" && patch ? patch : {});
+    audit(h.db, "sync.schedule", "settings", null, `${next.time}: envio ${next.sync ? "ligado" : "desligado"}, notas ${next.fiscal ? "ligado" : "desligado"}`, s.operatorId);
+    if (win && !win.isDestroyed()) win.webContents.send("sync:change");
+    return next;
+  }));
   registerBusinessIpc(handle as unknown as Register, s, {
     onSale: (h, sale) => { f.service.onSale(h, sale); hw.kitchen.onSale(h, sale); }, sync, printCommand: (h, o) => hw.kitchen.printCommand(h, o), printTable: (h, sale, label, only) => hw.kitchen.sendTable(h, sale, label, only), cancelNote: (h, id, reason) => f.service.cancel(h, id, reason), printText: (t) => hw.print.autoText(t),
     seal: (id, secret) => sealed.set(id, secret),

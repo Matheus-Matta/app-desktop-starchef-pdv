@@ -159,14 +159,17 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     kick();
     return null;
   }));
-  handle("fiscal:retry-all", () => resultAsync(async () => {
-    // Uma vez o cadastro de agora (produto ou perfil corrigido no StarChef), depois todas com ele.
+  // "Refazer todas" (botão e reenvio automático do horário): uma vez o cadastro de agora (produto ou perfil corrigido no
+  // StarChef), depois todas com ele.
+  const retryAll = async () => {
     if (session.info()?.mode === "online") await session.refreshCatalog().catch(() => undefined);
     const h = session.handle();
     const r = service.retryAll(h, (saleId) => loadSale(h, saleId), session.operatorId);
     kick();
+    notify();
     return r;
-  }));
+  };
+  handle("fiscal:retry-all", () => resultAsync(retryAll));
   handle("fiscal:documents", (q: FiscalDocQuery) => resultAsync(async () => documentsPage(session.handle(), q ?? {})));
   /** Pedido sem nota para imprimir: emite em contingência agora (o renderer imprime o DANFE em seguida). */
   handle("fiscal:contingency", (saleId: unknown) => resultAsync(async () => {
@@ -194,7 +197,7 @@ export function startFiscal(handle: Register, session: SessionService, window: (
   }));
 
   return {
-    service, kick,
+    service, kick, retryAll,
     simulated: () => simulated,
     clear() { pfx = null; },
     stop() {

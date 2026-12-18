@@ -708,7 +708,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
           onSaved={(s) => { pdv.setBarcode(s.barcode); pdv.say("success", "Equipamentos salvos."); }} />
         {dlg === "cash" && <CashPage cash={pdv.cash} operator={session.name} isAdmin={session.isAdmin} needPassword={session.cashPassword} saleInProgress={t.count > 0} onClose={close} onReport={() => go("report")}
           onDone={(message, ok) => { pdv.say(ok === false ? "warning" : "success", message); void pdv.refresh(); }} />}
-        {dlg === "customers" && <CustomersPage onClose={close} onUse={(c) => { pdv.apply((s) => S.setService(s, { kind: "counter", customerId: c.id, customerName: c.name.slice(0, 180), addressId: null, addressText: "" }), `Cliente ${c.name} na venda.`); show("sale"); }} />}
+        {dlg === "customers" && <CustomersPage onClose={close} onUse={(c) => { pdv.apply((s) => S.setService(s, S.customerService("counter", c, c.addresses.find((a) => a.isDefault))), `Cliente ${c.name} na venda.`); show("sale"); }} />}
         <CashOpDialog op={dlg === "openCash" ? "open" : null} saleInProgress={t.count > 0} needPassword={session.cashPassword} isAdmin={session.isAdmin} onClose={close} onDone={(message) => { pdv.say("success", message); void pdv.refresh(); }} />
         {(dlg === "pay" || behindPay) && <Checkout sale={sale} operator={session.name} onClose={close} onUndo={() => pdv.undo("pay")}
           onAdd={(m, cents, ref, tefId) => pdv.apply((s) => S.addPayment(s, m, cents, crypto.randomUUID(), ref, tefId), undefined, paymentUndo)}

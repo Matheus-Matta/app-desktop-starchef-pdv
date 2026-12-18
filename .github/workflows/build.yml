@@ -1,7 +1,7 @@
 # Gera o StarChef Desktop para Windows e Linux.
 #   - Windows: instalador (.exe) e zip portátil (descompacte e abra "StarChef Desktop.exe")
 #   - Linux:   instalador (.deb) e zip portátil (descompacte e abra "starchef-desktop")
-# Roda ao enviar uma tag v* (cria a release com os arquivos e o latest.json da atualização automática)
+# Roda ao enviar uma tag v* (cria a release com os arquivos, o latest.yml e o latest.json da atualização automática)
 # ou pela aba Actions (só deixa os arquivos no run). A tag precisa ser v + a versão do package.json.
 name: Build
 
@@ -71,6 +71,7 @@ jobs:
             dist/StarChef-Desktop-*.exe
             dist/StarChef-Desktop-*.zip
             dist/StarChef-Desktop-*.deb
+            dist/latest*.yml
           if-no-files-found: error
 
   release:
@@ -86,7 +87,8 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # latest.json: o que a atualização automática dos terminais lê (versão, arquivo, SHA-256 e tamanho)
+      # latest.json: o que a atualização do portátil, do Linux e das versões até 0.1.16 lê (versão, arquivo, SHA-256 e
+      # tamanho). O instalador do Windows a partir da 0.1.17 lê o latest.yml, que vem pronto do empacotamento.
       - name: Gerar o manifesto da atualização
         run: node scripts/manifesto.mjs dist "${{ github.ref_name }}" "${{ github.repository }}"
         env:

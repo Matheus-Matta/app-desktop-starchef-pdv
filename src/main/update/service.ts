@@ -1,12 +1,12 @@
 /**
- * Atualização do aplicativo, como no PDV do StarChef: o manifesto `latest.json` da última release no GitHub diz a
+ * Atualização do portátil (Windows e Linux) e do .deb, como no PDV do StarChef (o instalador do Windows é o nsis.ts): o manifesto `latest.json` da última release no GitHub diz a
  * versão e, para cada jeito de instalar, o arquivo com SHA-256 e tamanho. A confiança vem do https do GitHub e do hash;
  * com `PUBLIC_KEY` preenchida, o manifesto também precisa da assinatura Ed25519 (ver docs/05-atualizacao.md).
  * Bancos e filas ficam na pasta de dados do usuário e não são tocados.
  */
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -77,16 +77,6 @@ export class UpdateService {
   private get on() { return !!this.d.feed && this.d.kind !== null; }
   private set(patch: Partial<UpdateState>) { this.state = { ...this.state, ...patch }; this.d.onChange?.(); }
 
-  /** O instalador da versão em uso fica guardado com este nome: é o caminho de volta (guard.ts). */
-  private setupPath(version: string) { return join(this.d.dir, `StarChef-Desktop-Setup-${version}.exe`); }
-  private pathFor(a: Artifact, version: string) { return this.d.kind === "win-setup" ? this.setupPath(version) : join(this.d.dir, a.name); }
-
-  /** Instalador guardado da versão em uso, se ela veio por atualização. */
-  async current(): Promise<{ file: string; sha256: string } | null> {
-    if (this.d.kind !== "win-setup") return null;
-    const file = this.setupPath(this.d.version), sha256 = (await readFile(`${file}.sha256`, "utf8").catch(() => "")).trim();
-    return /^[0-9a-f]{64}$/.test(sha256) && (await hashOf(file)) === sha256 ? { file, sha256 } : null;
-  }
 
   /** Consulta e, havendo versão nova, baixa. `blocking`: a tela de atualização cobre o sistema enquanto baixa. */
   async check(o: { blocking?: boolean } = {}): Promise<void> {
@@ -103,12 +93,12 @@ export class UpdateService {
       if (m.version === this.d.blocked?.()) return this.set({ status: "current", version: null, message: `A versão ${m.version} não abriu aqui e foi desfeita.` });
       const a = m.files[kind];
       if (!a) throw new Error(`A versão ${m.version} não tem pacote para este computador.`);
-      const file = this.pathFor(a, m.version);
+      const file = join(this.d.dir, a.name);
       if (this.ready?.artifact.sha256 === a.sha256 && (await hashOf(file)) === a.sha256) return this.set({ status: "ready", version: m.version, progress: 100, blocking: !!o.blocking });
       this.ready = null;
       this.set({ status: "downloading", version: m.version, progress: 0, blocking: !!o.blocking });
       await mkdir(this.d.dir, { recursive: true });
-      const keep = [file, this.setupPath(this.d.version)].flatMap((k) => [k, `${k}.sha256`]);
+      const keep = [file, `${file}.sha256`];
       for (const f of await readdir(this.d.dir)) if (/\.(exe|zip|deb|part|sha256)$/.test(f) && !keep.includes(join(this.d.dir, f))) await rm(join(this.d.dir, f), { force: true });
       if ((await hashOf(file)) !== a.sha256) await this.download(get, a, file, abort.signal);
       await writeFile(`${file}.sha256`, a.sha256);

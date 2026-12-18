@@ -19,7 +19,7 @@ const REF: Reference = { printers: [], scales: [], stations: [{ id: "st", name: 
   { id: "m-deb", name: "Cartão de Débito", type: "card", reference: false }, { id: "m-pix", name: "PIX", type: "pix", reference: true }] };
 
 type Call = { method: string; path: string; body: Record<string, unknown>; key?: string };
-function rig() {
+function rig(signed = false) {
   const h = open(":memory:"), calls: Call[] = [], clock = { t: Date.parse("2026-11-24T15:00:00Z") }, op = { id: "u1" };
   saveReference(h, REF);
   const b = { fail: null as null | ((c: Call) => Error | null), openStatus: "open", remoteStatus: "open", total: "", paid: "paid", current: null as Record<string, unknown> | null, methods: [] as Record<string, unknown>[] };
@@ -34,7 +34,8 @@ function rig() {
     if (path === "/orders/submit/") return { order: { sequence: 77, total: b.total || body.expected_total, payment_status: b.paid } };
     return { id: "rc1", status: b.remoteStatus };
   } } as unknown as ApiClient;
-  const sync = new CommercialSync({ current: () => ({ h, api, operatorId: op.id, restaurantId: "R" }), onChange: () => {}, now: () => clock.t });
+  const sync = new CommercialSync({ current: () => ({ h, api, operatorId: op.id, restaurantId: "R" }), onChange: () => {}, now: () => clock.t,
+    ...(signed ? { sign: async () => ({ chave: "k", valor: "v" }) } : {}) });
   const status = () => h.raw.prepare("SELECT event_type t, status s FROM sync_outbox ORDER BY seq").all().map((r) => `${(r as { t: string }).t}:${(r as { s: string }).s}`);
   const reason = () => (h.raw.prepare("SELECT failure_reason r FROM sync_outbox WHERE failure_reason IS NOT NULL ORDER BY seq LIMIT 1").get() as { r: string } | undefined)?.r ?? "";
   const run = async (ms = 0) => { clock.t += ms; await sync.run(); };
@@ -230,6 +231,54 @@ test("eventos de outro operador não são enviados com o login deste", async () 
   r.op.id = "u1";
   await r.run();
   assert.equal(r.calls.length, 2);
+});
+
+/** Turno de u1: a abertura chegou, a venda ficou sem rede e o caixa fechou aqui. Depois entra u2 neste PDV. */
+async function lateSale(signed: boolean) {
+  const r = rig(signed);
+  r.cash();
+  await r.run();
+  r.sell("v1");
+  r.b.fail = (c) => (c.path === "/orders/submit/" ? new OfflineError("Servidor sem resposta.") : null);
+  await r.run();
+  closeCash(r.h, { countedCents: 11300, operatorId: "u1" });
+  r.b.fail = null;
+  r.op.id = "u2";
+  return r;
+}
+const submits = (r: ReturnType<typeof rig>) => r.calls.filter((c) => c.path === "/orders/submit/");
+
+test("venda de turno já fechado vai no turno dela com quem estiver logado (assinada pelo terminal)", async () => {
+  const r = await lateSale(true);
+  const item = r.sync.page(r.h).items.find((i) => i.type === "sale.completed")!;
+  assert.deepEqual([item.late, item.move], [true, false], "vai sozinha: sem \"Enviar no caixa aberto\"");
+  const before = submits(r).length;
+  await r.run(1e9);
+  const sent = submits(r).slice(before);
+  assert.equal(sent.length, 1);
+  assert.equal((sent[0]!.body.payments as { cash_register: string }[])[0]!.cash_register, "rc1", "no turno em que foi feita");
+  assert.ok(sent[0]!.body.assinatura, "assinada pelo terminal");
+  // o fechamento é de u1: continua esperando ele
+  assert.deepEqual(r.status(), ["cash.opened:sent", "sale.completed:sent", "cash.closed:pending"]);
+});
+
+test("venda de turno já fechado: sem assinatura neste PDV, continua esperando o operador dela", async () => {
+  const r = await lateSale(false);
+  const before = submits(r).length;
+  await r.run(1e9);
+  assert.equal(submits(r).length, before);
+});
+
+test("venda de outro operador recusada no turno dela (StarChef antigo) não muda de gaveta sozinha", async () => {
+  const r = await lateSale(true);
+  r.cash(); // u2 abre o caixa dele
+  r.b.fail = (c) => (c.path === "/orders/submit/" ? new ApiError(400, "A sessão de caixa usada neste pagamento não está mais aberta para este operador.") : null);
+  await r.run(1e9);
+  const row = r.h.raw.prepare("SELECT status s, failure_reason f, operator_id o, json_extract(payload,'$.cashSessionId') c FROM sync_outbox WHERE event_type='sale.completed'").get() as { s: string; f: string; o: string; c: string };
+  const own = (r.h.raw.prepare("SELECT id FROM cash_sessions WHERE operator_id='u1'").get() as { id: string }).id;
+  assert.deepEqual([row.s, row.o, row.c], ["blocked", "u1", own]);
+  assert.match(row.f, /turno em que ela foi feita.*3\.2\.20/);
+  assert.equal(r.sync.page(r.h).items.find((i) => i.type === "sale.completed")!.move, true, "quem decide usa \"Enviar no caixa aberto\"");
 });
 
 test("sessão vencida para a fila sem bloquear nada", async () => {

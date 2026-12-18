@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { SyncPage, SyncQuery } from "../../../shared/ipc.ts";
 import { brl } from "../../../shared/money.ts";
 import { Button, cx, Dialog, Empty, Table, Tag } from "../ui";
+import { RetryScheduleBar } from "./RetrySchedule.tsx";
 
 const TYPE: Record<string, string> = { "cash.opened": "Abertura de caixa", "cash.withdrawal": "Sangria", "cash.supply": "Suprimento", "cash.closed": "Fechamento de caixa", "cash.approval": "Autorização de caixa", "sale.completed": "Venda", "fiscal_document.updated": "Nota fiscal", "command.items": "Lançamento em comanda", "command.kitchen": "Cozinha da comanda", "command.note": "Observação de comanda", "command.void": "Cancelamento na comanda", "command.link": "Comanda na mesa", "command.transfer": "Troca de mesa", "table.order": "Pedido de mesa", "table.void": "Cancelamento na mesa", "table.release": "Mesa liberada" };
 const STATUS: Record<SyncPage["items"][number]["status"], [string, string]> = { pending: ["Na fila", "brand"], sending: ["Enviando", "brand"], failed: ["Sem conexão", "warning"], blocked: ["Recusada", "danger"], sent: ["Enviada", "success"] };
@@ -96,18 +97,18 @@ export function SyncDialog({ open, operatorId, onClose }: { open: boolean; opera
                 <td className="font-semibold text-strong">{TYPE[i.type] ?? i.type}{i.saleNumber ? ` ${i.saleNumber}` : ""}</td>
                 <td className="whitespace-nowrap"><Tag tone={STATUS[i.status][1]}>{STATUS[i.status][0]}</Tag>{i.priority && <Tag spaced tone="brand">Prioridade</Tag>}</td>
                 <td className="text-muted">{i.move ? <>{i.reason ? `${i.reason} ` : ""}O caixa desta venda já foi fechado: envie no caixa aberto.</>
-                  : i.status !== "sent" && i.operatorId !== operatorId && !i.type.startsWith("command.") && !i.type.startsWith("table.") ? "Será enviada quando o operador que a fez entrar." : i.reason ?? ""}</td>
+                  : i.status !== "sent" && i.operatorId !== operatorId && !i.late && !i.type.startsWith("command.") && !i.type.startsWith("table.") ? "Será enviada quando o operador que a fez entrar." : i.reason ?? ""}</td>
                 <td className="num text-right font-semibold whitespace-nowrap text-strong">{i.totalCents !== null && brl(i.totalCents)}</td>
                 <td className="text-right whitespace-nowrap">
                   {i.move && (confirming === i.id
                     ? <Button variant="danger" size="sm" data-action="move-cash-confirm" title="O valor entra no turno aberto no StarChef; a venda e o fechamento do turno dela aqui não mudam" onClick={() => void act(window.starchef.sync.moveToOpenCash(i.id))}>Confirmar</Button>
                     : <Button variant="ghost" size="sm" data-action="move-cash" icon="pi pi-arrow-right" title="O caixa desta venda já foi fechado: ela vai no caixa aberto agora, em seu nome" onClick={() => setConfirming(i.id)}>Enviar no caixa aberto</Button>)}
                   {i.status === "blocked" && (i.type.startsWith("command.") && i.type !== "command.kitchen" || i.type.startsWith("cash.")) && <Button variant="ghost" size="sm" title={i.type.startsWith("cash.") ? "Caixa que nunca abriu no StarChef e já foi fechado aqui" : i.type === "command.items" ? "O StarChef recusou: este item não existe na comanda" : "O StarChef recusou: descartar deixa a comanda como está lá"} onClick={() => void act(window.starchef.sync.discard(i.id))}>Descartar</Button>}
-                  {i.status === "blocked" && i.type === "sale.completed" && i.operatorId === operatorId && !i.move && (
+                  {i.status === "blocked" && i.type === "sale.completed" && (i.operatorId === operatorId || i.late) && !i.move && (
                     <Button variant="ghost" size="sm" title="Produto mudou no StarChef: refaz com o cadastro de agora, mantendo o valor cobrado (a diferença vira desconto ou acréscimo)" onClick={() => void act(window.starchef.sync.redo(i.id))}>Refazer</Button>
                   )}
                   {(i.status === "blocked" || i.status === "failed") && <Button variant="ghost" size="sm" onClick={() => void act(window.starchef.sync.retry(i.id))}>Reenviar</Button>}
-                  {i.status !== "sent" && i.status !== "sending" && (i.operatorId === operatorId || i.type.startsWith("command.") || i.type.startsWith("table.")) && (
+                  {i.status !== "sent" && i.status !== "sending" && (i.operatorId === operatorId || i.late || i.type.startsWith("command.") || i.type.startsWith("table.")) && (
                     <Button variant="ghost" size="sm" icon="pi pi-angle-double-up" title="Fura a vez: vai antes das outras da mesma fila, já" onClick={() => void act(window.starchef.sync.prioritize(i.id))}>Enviar agora</Button>
                   )}
                 </td>
@@ -126,7 +127,8 @@ export function SyncDialog({ open, operatorId, onClose }: { open: boolean; opera
       </div>
       {error && <p role="alert" className="shrink-0 px-3 pt-2 text-[12.5px] font-semibold text-danger-text">{error}</p>}
       {note && !error && <p role="status" className="shrink-0 px-3 pt-2 text-[12.5px] font-semibold text-success-text">{note}</p>}
-      <p className="shrink-0 border-t border-line-subtle p-3 text-[12px] text-muted">Reenviar nunca duplica: cada venda e recebimento leva a mesma identificação em toda tentativa. Duas filas andam juntas: a do caixa (em ordem) e a dos pedidos; venda recusada não trava o fechamento. "Enviar agora" fura a vez na fila dela. Venda de um caixa já fechado vai no turno dela (o StarChef refaz o fechamento daquele turno); se ele não aceitar lá, vai sozinha no caixa aberto.</p>
+      <div className="shrink-0 border-t border-line-subtle px-3 pt-2"><RetryScheduleBar open={open} kind="sync" /></div>
+      <p className="shrink-0 p-3 text-[12px] text-muted">Reenviar nunca duplica: cada venda e recebimento leva a mesma identificação em toda tentativa. Duas filas andam juntas: a do caixa (em ordem) e a dos pedidos; venda recusada não trava o fechamento. "Enviar agora" fura a vez na fila dela. Venda de um caixa já fechado vai no turno dela, mesmo com outro operador logado (o StarChef refaz o fechamento daquele turno); se ele não aceitar lá, a sua vai sozinha no caixa aberto e a de outro operador espera você decidir.</p>
     </Dialog>
   );
 }

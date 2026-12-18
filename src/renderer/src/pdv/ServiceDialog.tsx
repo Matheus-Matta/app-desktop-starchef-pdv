@@ -5,7 +5,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 
 import type { Customer } from "../../../shared/ipc.ts";
-import type { Service } from "../../../shared/sale.ts";
+import { customerService, type Service } from "../../../shared/sale.ts";
 import { Button, cx, Dialog, Empty, Input, Kbd, Table } from "../ui";
 
 const FIELDS: [string, string, string][] = [["name", "Nome", "col-span-4"], ["phone", "Telefone / WhatsApp", "col-span-2"], ["street", "Rua", "col-span-4"], ["number", "Número", "col-span-2"], ["complement", "Complemento", "col-span-3"], ["district", "Bairro", "col-span-3"], ["city", "Cidade", "col-span-4"], ["state", "UF", "col-span-2"], ["reference", "Referência", "col-span-6"]];
@@ -38,7 +38,7 @@ export function ServiceDialog({ open, service, onPick, onClose }: { open: boolea
     return () => { clearTimeout(t); seq.current++; };
   }, [open, load]);
   useEffect(() => { list.current?.querySelector(`[data-customer-index="${index}"]`)?.scrollIntoView({ block: "nearest" }); }, [index]);
-  const pick = (c: Customer, kind: Service["kind"], a?: Customer["addresses"][number]) => { onPick({ kind, customerId: c.id, customerName: c.name.slice(0, 180), addressId: a?.id ?? null, addressText: a?.text ?? "", ...(c.phone ? { phone: c.phone } : {}), ...(a?.parts ? { address: a.parts } : {}) }); onClose(); };
+  const pick = (c: Customer, kind: Service["kind"], a?: Customer["addresses"][number]) => { onPick(customerService(kind, c, a)); onClose(); };
   const create = async () => {
     if (saving) return;
     if (!form?.name?.trim()) return setError("Informe o nome do cliente.");

@@ -186,6 +186,8 @@ const bridge: StarchefBridge = {
     redo: (id) => ipcRenderer.invoke("sync:redo", id),
     discard: (id) => ipcRenderer.invoke("sync:discard", id),
     now: () => ipcRenderer.invoke("sync:now"),
+    schedule: () => ipcRenderer.invoke("sync:schedule"),
+    setSchedule: (patch) => ipcRenderer.invoke("sync:set-schedule", patch ?? {}),
     onChange: (fn) => on("sync:change", fn),
   },
 };

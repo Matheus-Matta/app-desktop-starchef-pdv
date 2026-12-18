@@ -177,18 +177,8 @@ test("jeito de instalar: desinstalador ao lado do .exe = instalado; /opt = .deb;
   assert.equal(detectKind("darwin", "/Applications/x", has([])), null);
 });
 
-test("troca de versão: instalador em silêncio na MESMA pasta; portátil do Windows copia por cima da MESMA pasta e devolve a anterior se falhar", () => {
-  const win = plan("win-setup", { pid: 1, execPath: "C:\\a\\StarChef Desktop.exe", file: "C:\\u\\setup.exe", scriptDir: "C:\\u", version: "0.2.0" });
-  assert.equal(win.command, "powershell.exe");
-  assert.ok(win.script!.text.startsWith("\uFEFF"), "com BOM: acento no caminho");
-  assert.match(win.script!.text, /Wait-Process -Id 1[\s\S]*\$setup = 'C:\\u\\setup\.exe'[\s\S]*'\/S', '--updated', '\/currentuser', "\/D=\$app"\)[\s\S]*-PassThru\r\n[\s\S]*WaitForExit\(600000\)/);
-  assert.doesNotMatch(win.script!.text, /RunAs|-Wait\b|--force-run/, "sem -Wait (o PowerShell 5.1 esperaria o app) e sem --force-run (quem abre é o roteiro, depois da trava)");
-  // visível e travado: trava antes de tudo, janela com a etapa; a trava sai antes de abrir o app
-  assert.match(win.script!.text, /Set-Content -LiteralPath \$trava -Value \$PID[\s\S]*atualizando\.ps1[\s\S]*Wait-Process[\s\S]*Instalando a versão[\s\S]*Remove-Item -LiteralPath \$trava[\s\S]*Start-Process -FilePath \$exe[\s\S]*Remove-Item -LiteralPath \$etapa/);
-  assert.deepEqual(win.extra!.map((f) => f.file), ["C:\\u\\atualizando.ps1"]);
-  assert.ok(win.extra![0]!.text.startsWith("\uFEFF") && win.extra![0]!.text.includes("versão 0.2.0") && win.extra![0]!.text.includes("TopMost = $true"), "janela com a versão, na frente");
-  const adm = plan("win-setup", { pid: 1, execPath: "C:\\Program Files\\StarChef Desktop\\StarChef Desktop.exe", file: "C:\\u\\setup.exe", scriptDir: "C:\\u", version: "0.2.0", admin: true });
-  assert.match(adm.script!.text, /'\/allusers'[\s\S]*-PassThru -Verb RunAs/, "instalado para todos: elevado");
+test("troca de versão: o instalador não passa pelo roteiro; portátil do Windows copia por cima da MESMA pasta e devolve a anterior se falhar", () => {
+  assert.throws(() => plan("win-setup", { pid: 1, execPath: "C:\\a\\StarChef Desktop.exe", file: "C:\\u\\setup.exe", scriptDir: "C:\\u", version: "0.2.0" }), /electron-updater/);
   const z = plan("win-zip", { pid: 42, execPath: "D:\\pdv d'Ana\\StarChef Desktop.exe", file: "x.zip", newDir: "C:\\u\\nova-versao", scriptDir: "C:\\u", version: "0.2.0" });
   assert.equal(z.command, "powershell.exe");
   assert.match(z.script!.text, /Wait-Process -Id 42/);
@@ -225,28 +215,6 @@ test("roteiro de troca do Windows funciona de verdade: atualiza a MESMA pasta (m
   assert.ok(existsSync(mark), "reabriu");
   assert.equal(existsSync(join(updates, LOCK)), false, "sem trava depois da troca");
   assert.match(readFileSync(join(updates, LOG), "utf8"), /troca para 0\.2\.0 \(win-zip\) em .*Área de Trabalho/, "registra a troca, com o acento certo");
-  rmSync(join(base, ".."), { recursive: true, force: true });
-});
-
-test("roteiro do instalador funciona de verdade: espera o app, roda na MESMA pasta, registra o código e reabre", { skip: process.platform !== "win32" }, () => {
-  const base = join(mkdtempSync(join(tmpdir(), "starchef-setup-")), "Área de Trabalho"), app = join(base, "StarChef Desktop"), updates = join(base, "updates"), mark = join(base, "abriu.txt"), got = join(base, "argumentos.txt");
-  mkdirSync(app, { recursive: true }); mkdirSync(updates);
-  writeFileSync(join(app, "abrir.cmd"), `@echo aberto> "%~dp0..\\abriu.txt"\r\n`);
-  // instalador de mentira: guarda os argumentos que recebeu
-  writeFileSync(join(updates, "setup.cmd"), `@echo %*> "%~dp0..\\argumentos.txt"\r\n@exit /b 0\r\n`);
-  const p = plan("win-setup", { pid: 999_999, execPath: join(app, "abrir.cmd"), file: join(updates, "setup.cmd"), scriptDir: updates, version: "0.2.0" });
-  // o "app" de mentira é um .cmd (não fica como processo da pasta): abriu = o arquivo marcador existe
-  writeFileSync(p.script!.file, p.script!.text.replace("if (& $deApp) { return $true }", `if (Test-Path -LiteralPath '${mark.replace(/'/g, "''")}') { return $true }`));
-  for (const f of p.extra ?? []) writeFileSync(f.file, f.text);
-  execFileSync(p.command, p.args.filter((a) => a !== "-WindowStyle" && a !== "Hidden"), { stdio: "ignore", timeout: 120_000 });
-  for (let i = 0; i < 50 && !existsSync(mark); i++) execFileSync("powershell.exe", ["-NoProfile", "-Command", "Start-Sleep -Milliseconds 100"]);
-  assert.match(readFileSync(got, "latin1").trim(), /^\/S --updated \/currentuser \/D=/, "silencioso, como atualização, na pasta do app");
-  assert.equal(existsSync(join(updates, LOCK)) || existsSync(join(updates, STATUS)), false, "trava e etapa saem: o app abre e a janela fecha");
-  assert.ok(existsSync(mark), "reabriu");
-  const log = readFileSync(join(updates, LOG), "utf8");
-  assert.match(log, /instalador terminou com código 0/);
-  assert.match(log, /app reaberto/);
-  assert.match(log, /ERRO: depois da troca o app ainda está na versão/, "o .exe de mentira não tem versão: o registro diz que não trocou");
   rmSync(join(base, ".."), { recursive: true, force: true });
 });
 

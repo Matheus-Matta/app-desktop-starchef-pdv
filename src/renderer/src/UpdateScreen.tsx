@@ -52,7 +52,7 @@ export function UpdateScreen() {
         <div>
           <h1 className="text-[20px] font-bold text-strong">{title}</h1>
           <p className="mt-1 text-[13.5px] text-muted">
-            {installing ? "O StarChef Desktop vai fechar e abrir de novo sozinho." : "Baixando a atualização do StarChef Desktop. Não desligue o computador."}
+            {installing ? "O StarChef Desktop vai fechar e abrir de novo sozinho em cerca de 1 minuto. Enquanto isso, não abra o PDV nem desligue o computador." : "Baixando a atualização do StarChef Desktop. Não desligue o computador."}
           </p>
         </div>
         <div className="w-full">

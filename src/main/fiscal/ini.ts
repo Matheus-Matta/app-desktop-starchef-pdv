@@ -16,11 +16,14 @@ export type DocLine = {
   pisCst: string; pisRate: number; pisValue: number; cofinsCst: string; cofinsRate: number; cofinsValue: number; approx: number; base: number;
   ibsCbs?: IbsCbsRule | null;
 };
+type Customer = { name: string; phone: string; address: Address | null; text: string };
 /** Retrato fiscal da venda: mudança posterior de cadastro não altera a nota. */
 export type Snapshot = {
   environment: "1" | "2"; crt: string; issuer: FiscalKit["issuer"]; lines: DocLine[]; document: string | null;
   /** Venda de entrega: cliente e endereço. Com CPF/CNPJ vão na identificação do consumidor; sem, no texto da nota. */
-  delivery?: { name: string; phone: string; address: Address | null; text: string };
+  delivery?: Customer;
+  /** Cliente no balcão ou na retirada: mesma regra da entrega, mas a venda continua presencial. */
+  customer?: Customer;
   /** Perfil com problema que foi trocado (pelo padrão da loja, ou sem IBS/CBS) para a nota não ficar bloqueada. */
   warnings?: string[];
   payments: { tPag: string; cents: number; /** Só pagamento integrado (TEF). */ card?: { acquirerCnpj: string; brand: string; authorization: string } }[]; change: number; total: number;
@@ -139,8 +142,8 @@ export function snapshot(sale: Sale, kit: FiscalKit, profileIdOf: (productId: st
       pisCst: p.pisCst, pisRate, pisValue: taxOf(base, pisRate), cofinsCst: p.cofinsCst, cofinsRate, cofinsValue: taxOf(base, cofinsRate), approx: taxOf(base, p.approx), base, ...(ibsCbs ? { ibsCbs } : {}) };
   });
   const sv = sale.service;
-  const delivery = sv?.kind === "delivery" ? { name: clean(sv.customerName).slice(0, 60), phone: (sv.phone ?? "").replace(/\D/g, "").slice(-14), address: sv.address ?? null, text: clean(sv.addressText) } : null;
-  return { environment: kit.environment, crt: kit.crt, issuer: kit.issuer, lines, document: sale.document, ...(delivery ? { delivery } : {}), ...(warnings.length ? { warnings } : {}),
+  const who: Customer | null = sv ? { name: clean(sv.customerName).slice(0, 60), phone: (sv.phone ?? "").replace(/\D/g, "").slice(-14), address: sv.address ?? null, text: clean(sv.addressText) } : null;
+  return { environment: kit.environment, crt: kit.crt, issuer: kit.issuer, lines, document: sale.document, ...(who ? sv!.kind === "delivery" ? { delivery: who } : { customer: who } : {}), ...(warnings.length ? { warnings } : {}),
     payments: sale.payments.map((p) => ({ tPag: TPAG[p.method], cents: p.amountCents })), change: t.change, total: t.total };
 }
 
@@ -201,25 +204,26 @@ export function buildIni(s: Snapshot, o: { series: number; number: number; cNF: 
 }
 
 /**
- * Cliente da entrega na nota. Com CPF/CNPJ: nome, endereço e telefone na identificação do consumidor. O endereço ali
- * pede o código IBGE da cidade, e o cadastro do cliente não tem: só vai quando a cidade é a da loja (a entrega quase
- * sempre é). Sem CPF/CNPJ, ou de outra cidade: "Entrega: nome - endereço - Fone" nas informações complementares.
+ * Cliente da venda na nota (entrega, balcão ou retirada). Com CPF/CNPJ: nome, endereço e telefone na identificação do
+ * consumidor. O endereço ali pede o código IBGE da cidade, e o cadastro do cliente não tem: só vai quando a cidade é a
+ * da loja (quase sempre é). Sem CPF/CNPJ, ou de outra cidade: "Entrega: nome - endereço - Fone" (ou "Cliente: …" no
+ * balcão e na retirada) nas informações complementares. O ponto de referência só vai na entrega.
  */
 export function destination(s: Snapshot): { name: string; address: Record<string, string>; note: string } {
-  const d = s.delivery;
+  const d = s.delivery ?? s.customer, entrega = !!s.delivery;
   if (!d) return { name: "", address: {}, note: "" };
   const a = d.address, e = s.issuer, plain = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toUpperCase();
   const local = !!a && !!a.street && plain(a.city) === plain(e.city) && plain(a.state) === plain(e.uf);
   if (s.document && local) {
     const zip = a!.zip.replace(/\D/g, "");
-    return { name: d.name, note: a!.reference ? `Entrega - Ref: ${clean(a!.reference)}`.slice(0, 500) : "",
+    return { name: d.name, note: entrega && a!.reference ? `Entrega - Ref: ${clean(a!.reference)}`.slice(0, 500) : "",
       address: { xLgr: clean(a!.street).slice(0, 60), nro: clean(a!.number).slice(0, 60) || "S/N", xCpl: clean(a!.complement).slice(0, 60), xBairro: clean(a!.district).slice(0, 60) || "NAO INFORMADO",
         cMun: e.cityIbge, xMun: e.city, UF: e.uf, ...(zip.length === 8 ? { CEP: zip } : {}), ...(d.phone.length >= 8 ? { Fone: d.phone } : {}) } };
   }
   const where = a && a.street
-    ? [[a.street, a.number].filter(Boolean).join(", "), a.complement, a.district, [a.city, a.state].filter(Boolean).join("/"), a.zip && `CEP ${a.zip}`, a.reference && `Ref: ${a.reference}`].filter(Boolean).join(" - ")
+    ? [[a.street, a.number].filter(Boolean).join(", "), a.complement, a.district, [a.city, a.state].filter(Boolean).join("/"), a.zip && `CEP ${a.zip}`, entrega && a.reference && `Ref: ${a.reference}`].filter(Boolean).join(" - ")
     : d.text;
-  const note = ["Entrega: " + d.name, where, d.phone && `Fone: ${d.phone}`].filter(Boolean).map((x) => clean(String(x))).join(" - ");
+  const note = [(entrega ? "Entrega: " : "Cliente: ") + d.name, where, d.phone && `Fone: ${d.phone}`].filter(Boolean).map((x) => clean(String(x))).join(" - ");
   return { name: s.document ? d.name : "", address: {}, note: note.slice(0, 500) };
 }
 

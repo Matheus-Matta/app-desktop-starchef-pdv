@@ -57,6 +57,8 @@ export type SyncItem = {
   priority: boolean;
   /** Venda de um caixa já fechado aqui, ainda por enviar, com um caixa aberto agora: pode ir nele ("Enviar no caixa aberto"). */
   move?: boolean;
+  /** Venda de um turno já fechado aqui: vai nele com quem estiver logado (assinada pelo terminal). */
+  late?: boolean;
 };
 /** F9: pendentes, enviadas ou todas; mais recentes ou mais antigas primeiro (pela data em que aconteceu). */
 export type SyncQuery = { filter?: "open" | "sent" | "all"; order?: "newest" | "oldest"; page?: number; pageSize?: number };
@@ -109,6 +111,8 @@ export type FiscalDocQuery = { list?: "failed" | "issued"; search?: string; orde
 /** `counts.redo`: recusadas e bloqueadas, as que o "Refazer todas" pega. */
 export type FiscalDocPage = { items: FiscalDoc[]; total: number; page: number; pageSize: number; pages: number; counts: { failed: number; issued: number; redo: number } };
 export type FiscalRedoAll = { done: number; skipped: number; reasons: string[] };
+/** Reenvio automático diário: operações para o StarChef (`sync`) e notas com erro (`fiscal`), num horário HH:MM. */
+export type RetrySchedule = { sync: boolean; fiscal: boolean; time: string; lastRunAt: string | null; lastResult: string | null };
 export type FiscalSetup = { password: string; cscToken: string; cscId: string; series: number; nextNumber: number; enabled: boolean };
 export type FiscalStatusInfo = {
   ready: boolean; emitter: { ok: boolean; engine: string; message: string };
@@ -417,6 +421,9 @@ export interface StarchefBridge {
     /** Só lançamento de comanda recusado pelo StarChef. */
     discard(id: string): Promise<Result<null>>;
     now(): Promise<Result<null>>;
+    /** Reenvio automático diário (F9 e F8 › Nota fiscal). */
+    schedule(): Promise<Result<RetrySchedule>>;
+    setSchedule(patch: Partial<Pick<RetrySchedule, "sync" | "fiscal" | "time">>): Promise<Result<RetrySchedule>>;
     onChange(fn: () => void): () => void;
   };
 }

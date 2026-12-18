@@ -9,6 +9,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { FiscalDoc, FiscalDocPage, FiscalStatusInfo } from "../../../shared/ipc.ts";
 import { brl } from "../../../shared/money.ts";
 import { Button, cx, Dialog, Input, Table, Tag } from "../ui";
+import { RetryScheduleBar } from "./RetrySchedule.tsx";
 import { VoidPanel } from "./VoidPanel.tsx";
 
 const STATUS: Record<FiscalDoc["status"], [string, string]> = {
@@ -228,6 +229,7 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
           ? <><Button variant="secondary" loading={redoing} data-action="fiscal-retry-all-confirm" onClick={() => void retryAll()}>Confirmar: refazer {docs!.counts.redo}</Button><Button variant="ghost" onClick={() => setConfirming(false)}>Voltar</Button></>
           : <Button variant="secondary" icon="pi pi-replay" data-action="fiscal-retry-all" title="Recusadas e bloqueadas: refaz cada uma com o cadastro de agora (baixado do StarChef antes) e volta à fila" onClick={() => setConfirming(true)}>Refazer todas ({docs!.counts.redo})</Button>)}
       </div>
+      {list === "failed" && <div className="mb-2"><RetryScheduleBar open={open} kind="fiscal" /></div>}
       {list === "failed" && (docs?.counts.failed ?? 0) > 0 && <p className="mb-2 text-[12px] text-muted">Na fila, conferindo, recusadas e bloqueadas. A situação de cada uma também vai ao StarChef, para a retaguarda ver o erro. Corrija o produto ou o perfil no StarChef antes de refazer: o Refazer baixa o cadastro de agora.</p>}
       {note && <p role="status" className={cx("mb-2 text-[12.5px] font-semibold", note.ok ? "text-success-text" : "text-warning-text")}>{note.text}</p>}
       <div className="overflow-auto rounded-lg border border-line"><Table cols={[["Venda"], ["Nota"], ["Situação"], ["Detalhe"], ["Total", "text-right"], ["Ações", "text-right"]]}>
