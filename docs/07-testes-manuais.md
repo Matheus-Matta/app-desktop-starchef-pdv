@@ -92,6 +92,8 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 - [ ] 3b.7 Sem rede: com a comanda já sincronizada, lança e imprime; volta a rede e o item chega uma vez (F9).
 - [ ] 3b.8 Mudar no StarChef o prazo do cartão e o tempo de peso parado; Sincronizar; a tela usa os novos.
 - [ ] 3b.9 Sem impressora: o prato entra e aparece o aviso "a etiqueta não saiu".
+- [ ] 3b.10 Balança que só transmite quando o peso muda, com o tempo de peso parado da loja em 5 s ou mais: o prato parado é pesado (a tela pede a leitura sozinha se a balança emudecer).
+- [ ] 3b.11 Leitor de cartão USB (teclado), serial e o que cola na área de transferência: os três lançam.
 
 ## 4. Impressora e gaveta
 - [ ] 4.1 Teste de impressão em cada conexão usada: USB/Windows, rede, serial.

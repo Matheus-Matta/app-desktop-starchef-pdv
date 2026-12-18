@@ -161,6 +161,21 @@ test("serviço: confirmação automática com o peso parado, com ou sem o sinal 
   }
 });
 
+test("serviço: tempo de peso parado longo (Balança Rápida, até 30 s) não é engolido pelo 'parou de transmitir'", async () => {
+  const r = rig();
+  await r.config();
+  const seen: WeighEvent[] = [];
+  r.m.start("Balança Rápida", (e) => seen.push(e), 0, 5000);
+  for (let i = 0; i < 3; i++) r.send("S000450\r"); // balança que só transmite quando o peso muda: depois, silêncio
+  r.advance(5100);
+  await new Promise((ok) => setTimeout(ok, 250));
+  assert.deepEqual([seen.at(-1)!.state, seen.at(-1)!.canConfirm], ["valid", true], "o prato parado vale");
+  r.advance(2000);
+  await new Promise((ok) => setTimeout(ok, 250));
+  assert.equal(seen.at(-1)!.state, "no_response", "balança muda de verdade continua avisada");
+  r.m.cancelAll();
+});
+
 test("serviço: quadro partido antes da sessão não contamina o peso", async () => {
   const r = rig();
   await r.config();

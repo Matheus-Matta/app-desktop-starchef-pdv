@@ -39,6 +39,8 @@ export function QuickScalePage({ open, onClose, say }: { open: boolean; onClose:
   const [history, setHistory] = useState<{ id: string; command: string; grams: number; totalCents: number; at: string; printError: string | null }[]>([]);
   const machine = useRef<QuickScaleMachine | null>(null);
   const session = useRef<string | null>(null);
+  const lastEvent = useRef<WeighEvent | null>(null);
+  const asks = useRef(0), askedAt = useRef(0);
   const input = useRef<HTMLInputElement>(null);
   const refresh = useCallback(() => render((n) => n + 1), []);
 
@@ -70,6 +72,8 @@ export function QuickScalePage({ open, onClose, say }: { open: boolean; onClose:
     const off = window.starchef.scale.onWeigh((e) => {
       if (!alive || e.sessionId !== session.current) return;
       setEvent(e);
+      lastEvent.current = e;
+      if (e.state !== "no_response") asks.current = 0;
       const m = machine.current;
       if (m && m.sample({ netGrams: e.netGrams, ready: e.canConfirm, at: Date.now() }, productRef.current)) { beep(true); setCode(""); }
       refresh();
@@ -82,8 +86,16 @@ export function QuickScalePage({ open, onClose, say }: { open: boolean; onClose:
       return r.data;
     }).catch(() => null));
     const clock = setInterval(() => {
-      const m = machine.current;
-      if (m?.tick(Date.now())) { beep(false); setCode(""); }
+      const m = machine.current, now = Date.now();
+      if (m?.tick(now)) { beep(false); setCode(""); }
+      // Balança que só transmite quando o peso muda e emudeceu esperando o prato: pede a leitura (até 3 vezes), como o PDV
+      // antigo. Com o prato lançado ainda nela, não: o peso dela é conhecido.
+      const e = lastEvent.current;
+      if (m?.state === "weight" && !m.holding && e?.state === "no_response" && asks.current < 3 && now - askedAt.current > 1500 && session.current) {
+        asks.current += 1;
+        askedAt.current = now;
+        void window.starchef.scale.request(session.current).catch(() => undefined);
+      }
       refresh();
     }, 250);
     // Leitor serial e leitor que cola na área de transferência: o cartão também chega por eles.

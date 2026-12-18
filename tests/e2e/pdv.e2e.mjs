@@ -521,8 +521,7 @@ try {
     await step("command");
     assert.match(await app.js("document.querySelector('[data-quick-total]').textContent"), /31,4[56]/);
     assert.equal(await app.focus(), "Comanda");
-    await app.type("7");
-    await app.key("Enter");
+    await app.burst("7000007"); // o leitor do cartão: rajada de teclas com Enter
     await step("done");
     for (let i = 0; i < 60 && backend.notes.length === before; i++) await sleep(100);
     assert.deepEqual([backend.notes.length, backend.notes.at(-1).quantity, backend.notes.at(-1).product], [before + 1, "0.450", kilo.split(",")[1]], "foi ao StarChef como item por quilo");

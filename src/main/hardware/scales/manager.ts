@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 
 import type { ScaleLink, ScaleSettings, WeighEvent } from "../../../shared/scale.ts";
 import { type Frame, FrameDecoder, protocolFor, type ScaleProtocol } from "./protocols.ts";
-import { WeighingSession } from "./session.ts";
+import { WEIGH_DEFAULTS, WeighingSession } from "./session.ts";
 
 export interface ScaleTransport {
   open(onData: (bytes: Uint8Array) => void, onClose: (reason: string) => void): Promise<void>;
@@ -142,7 +142,10 @@ export class ScaleManager {
     }
     const id = randomUUID();
     this.decoder?.reset(); // um quadro pela metade, de antes da sessão, não pode completar agora
-    const w = new WeighingSession(id, this.now(), { toleranceGrams: this.settings?.toleranceGrams ?? 2, settleMs: settleMs ?? this.settings?.settleMs ?? 2000, tareGrams });
+    const settle = settleMs ?? this.settings?.settleMs ?? 2000;
+    // O silêncio só vale depois do tempo de peso parado: balança que transmite só quando o peso muda fica muda com o prato
+    // parado, e o "parou de transmitir" chegando antes do peso valer não deixaria pesar nunca (estabilidade da loja ≥ 4 s).
+    const w = new WeighingSession(id, this.now(), { toleranceGrams: this.settings?.toleranceGrams ?? 2, settleMs: settle, silenceMs: Math.max(WEIGH_DEFAULTS.silenceMs, settle + 1500), tareGrams });
     const timer = setInterval(() => {
       this.poll();
       this.tick();
