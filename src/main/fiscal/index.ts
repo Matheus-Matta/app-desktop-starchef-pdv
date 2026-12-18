@@ -72,6 +72,8 @@ export function startFiscal(handle: Register, session: SessionService, window: (
   };
   // Comunicador abriu (ou o token foi corrigido): a fila anda na hora; fechou: a tela fica sabendo.
   let up: boolean | null = null;
+  // O A1 do StarChef (`provision`, abaixo): a conferência em andamento e a última, por usuário.
+  let provisioning: Promise<unknown> | null = null, lastCheck = { at: 0, user: "" };
   const watch = async () => {
     await loaded;
     const health = await transport.health();
@@ -80,7 +82,8 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     if (ok === up) return;
     up = ok;
     notify();
-    if (ok) { kick(); sefaz(); void provision(); }
+    // O comunicador voltou (reinstalado, pasta apagada?): confere o A1 já, sem esperar o intervalo de 15 min.
+    if (ok) { kick(); sefaz(); lastCheck = { at: 0, user: "" }; void provision(); }
   };
   void watch();
   const watchTimer = setInterval(() => void watch(), 10_000);
@@ -104,7 +107,6 @@ export function startFiscal(handle: Register, session: SessionService, window: (
 
   // O A1 vem do StarChef (`provision.ts`): ao entrar um gerente, quando o comunicador sobe e a cada 15 min. Só no caixa
   // que emite, ou quando pedido na F8 (`force`).
-  let provisioning: Promise<unknown> | null = null, lastCheck = { at: 0, user: "" };
   const provision = (force = false): Promise<unknown> => {
     const c = session.context(), info = session.info();
     if (!c || info?.mode !== "online" || provisioning) return provisioning ?? Promise.resolve();

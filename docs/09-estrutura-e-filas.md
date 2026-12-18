@@ -364,7 +364,9 @@ impressora deste PC. As regras são as do PDV antigo e estão em `shared/quickSc
 
 - só peso **parado** e acima de 5 g vira pesagem; o preço do kg congela nessa hora;
 - um prazo só para o cartão; passou, a pesagem é descartada e o prato é pesado de novo;
-- cada pesagem tem um UUID, que é o id do item: a mesma pesagem lançada duas vezes não cria dois itens;
+- cada pesagem tem um UUID; o id do item é o que o StarChef dá ao prato (`uuid5` dele, `pesagem_por_uuid.py` lá,
+  `weighingItemId` aqui). Assim a venda que cobra o prato, o cancelamento e a cozinha citam o item que existe lá, e a mesma
+  pesagem lançada duas vezes não cria dois itens;
 - o prato lançado que continua na balança (até 10 g de diferença) **não** é cobrado do próximo cartão; sai quando o peso
   volta a zero, muda, ou o operador toca em "É outro prato: pesar".
 

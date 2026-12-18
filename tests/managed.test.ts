@@ -101,3 +101,23 @@ test("onde fica o executável: ao lado do app instalado; no desenvolvimento, em 
   assert.equal(managedExe({ packaged: false, resourcesPath: "/r", appPath: "/a" }), join("/a", "resources", "comunicador", process.platform === "win32" ? "win" : "linux", exe));
   assert.equal(managedExe({ packaged: false, resourcesPath: "/r", appPath: "/a", override: "/x/AcbrFiscal" }), "/x/AcbrFiscal");
 });
+
+test("embutido: duas aberturas ao mesmo tempo (Reparar durante a reabertura) abrem UM comunicador; fechar no meio da abertura não deixa nenhum", async () => {
+  const { m, dataDir } = rig();
+  const spawned: number[] = [];
+  const watch = setInterval(() => { const p = (m as unknown as { child: { pid?: number } | null }).child?.pid; if (p && !spawned.includes(p)) spawned.push(p); }, 5);
+  try {
+    await Promise.all([m.start(), m.start(), m.start()]);
+    assert.equal(m.state.state, "running");
+    assert.equal(spawned.length, 1, `processos: ${spawned.join(",")}`);
+  } finally {
+    clearInterval(watch);
+    await m.stop();
+  }
+  const opening = m.start();
+  await m.stop();
+  await opening;
+  assert.equal(m.state.state, "off");
+  assert.equal((m as unknown as { child: unknown }).child, null, "nada ficou aberto");
+  assert.equal(readEnv(join(dataDir, ".env")).ACBR_HOST, "127.0.0.1");
+});

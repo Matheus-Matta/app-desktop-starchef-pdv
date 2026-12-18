@@ -114,7 +114,9 @@ O instalador do desktop agora leva o Comunicador Fiscal dentro (doc 10). O build
 `AcbrFiscal-<versão>-windows-x64.zip` / `-linux-x64.tar.gz` e confere o SHA-256 no `SHA256SUMS.txt`. Hoje o Release
 (v1.3.2) só tem o `.exe` portátil e o AppImage: a branch `feature/comunicador-avulso` passa a publicar também o avulso.
 Sem publicar uma versão com ele, a próxima tag do desktop **falha** no passo Empacotar (de propósito: nunca sai instalador
-sem comunicador). Posso fazer commit, push e a tag v1.3.3 do comunicador?
+sem comunicador). A versão está fixada em `package.json` (`comunicadorFiscal.versao` = 1.3.3): o instalador leva sempre a
+mesma, e trocar de comunicador é mudar esse número numa versão do desktop. Posso fazer commit, push e a tag v1.3.3 do
+comunicador?
 
 **Resposta:**
 

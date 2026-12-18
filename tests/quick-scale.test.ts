@@ -5,7 +5,7 @@ import { ApiError, OfflineError, type ApiClient } from "../src/main/backend/api.
 import { fetchReference, saveReference } from "../src/main/backend/reference.ts";
 import { open } from "../src/main/database/index.ts";
 import * as C from "../src/main/services/commands.ts";
-import { quickScaleInfo, weighingLabel, weighInto } from "../src/main/services/quickScale.ts";
+import { quickScaleInfo, uuid5, weighingItemId, weighingLabel, weighInto } from "../src/main/services/quickScale.ts";
 import { CommercialSync } from "../src/main/sync/commercial.ts";
 import { QuickScaleMachine, quickScaleTimes } from "../src/shared/quickScale.ts";
 
@@ -95,6 +95,14 @@ test("tempos da loja nos limites do StarChef; sem o campo, os padrões", () => {
 });
 
 const ID = "dddddddd-0000-4000-8000-000000000007", W = "aaaaaaaa-0000-4000-8000-000000000001";
+/** `uuid.uuid5(UUID("8c3e5a17-…"), "pesagem:" + W)` no Python: o id que o StarChef dá ao prato (pesagem_por_uuid.py). */
+const ITEM = "83a9ad06-39f3-55e5-8391-f83b7cede5e5";
+
+test("o prato tem aqui o MESMO id que o StarChef dá a ele: a venda, o cancelamento e a cozinha citam o item de lá", () => {
+  assert.equal(weighingItemId(W), ITEM);
+  assert.equal(weighingItemId(W.toUpperCase()), ITEM);
+  assert.equal(uuid5("6ba7b810-9dad-11d1-80b4-00c04fd430c8", "python.org"), "886313e1-3b8a-5372-9b90-0c9aee199e5d", "exemplo da documentação do Python");
+});
 function rig(o: { scaleStatus?: number } = {}) {
   const h = open(":memory:"), calls: [string, Record<string, unknown>][] = [], b = { offline: false };
   saveReference(h, { stations: [], scales: [{ id: "bal-1", name: "Balança do salão", port: "COM3", protocol: "toledo", baudRate: 9600, productId: "kilo" }], methods: [], printers: [], quickScale: { commandTimeoutS: 30, stabilityS: 2 } });
@@ -132,7 +140,7 @@ test("pesagem na comanda: pela fila, sem esperar a rede; a mesma pesagem não en
   assert.equal((await weighInto(r.c, { weighingId: W, code: "700", grams: 650, productId: "kilo" }, "bal-1")).duplicate, true);
   assert.equal(r.h.raw.prepare("SELECT count(*) n FROM sync_outbox WHERE event_type='command.items'").get()!.n, 1);
   const items = (await C.commandItems(r.c, ID)).items;
-  assert.deepEqual(items.map((i) => [i.id, i.qtyMilli, i.totalCents]), [[W, 650, 5194]], "na comanda daqui já aparece");
+  assert.deepEqual(items.map((i) => [i.id, i.qtyMilli, i.totalCents]), [[ITEM, 650, 5194]], "na comanda daqui já aparece");
   await r.push();
   assert.deepEqual(r.calls, [["/scales/bal-1/checkout-command/", { command_code: "700", weight_kg: "0.650", tare_kg: "0.000", id: W, weighed_product: "kilo", print: false }]]);
   assert.equal(r.h.raw.prepare("SELECT action FROM audit_logs WHERE action='scale.weighing'").all().length, 1);
@@ -144,7 +152,7 @@ test("pesagem: balança removida do StarChef (ou sem permissão) entra como item
   await weighInto(r.c, { weighingId: W, code: "7", grams: 500, productId: "kilo" }, "bal-1");
   await r.push();
   assert.deepEqual(r.calls.map(([p]) => p), ["/scales/bal-1/checkout-command/", "/commands/ID/items/"]);
-  assert.deepEqual(r.calls[1]![1], { id: W, product: "kilo", quantity: "0.500" });
+  assert.deepEqual(r.calls[1]![1], { id: ITEM, product: "kilo", quantity: "0.500" }, "o mesmo id do prato que a pesagem daria");
 
   const s = rig();
   await C.refreshCommands(s.online);
@@ -179,4 +187,14 @@ test("cadastro da loja: tempos da Balança Rápida e produto de cada balança", 
   const ref = await fetchReference(api, "r", "u");
   assert.deepEqual(ref.quickScale, { commandTimeoutS: 60, stabilityS: 4 });
   assert.equal(ref.scales[0]!.productId, "kilo");
+});
+
+test("prato cancelado antes de ir à nuvem sai da fila e nada vai ao StarChef", async () => {
+  const r = rig();
+  await C.refreshCommands(r.online);
+  await weighInto(r.c, { weighingId: W, code: "700", grams: 650, productId: "kilo" }, "bal-1");
+  await C.voidItem(r.c, ID, ITEM, { reason: "prato errado", cashPassword: "" });
+  assert.equal((await C.commandItems(r.c, ID)).items.length, 0);
+  await r.push();
+  assert.deepEqual(r.calls, []);
 });

@@ -1,9 +1,12 @@
 /**
- * Balança Rápida: a pesagem entra na comanda pela MESMA fila dos lançamentos (`command.items`), com o id da pesagem como
- * id do item. Assim cancelar, mandar à cozinha, a F9 e a cópia da comanda sem rede funcionam como para qualquer item; só
+ * Balança Rápida: a pesagem entra na comanda pela MESMA fila dos lançamentos (`command.items`). O id do item é o MESMO
+ * que o StarChef dá à anotação da pesagem (`pesagem_por_uuid.id_da_anotacao`, uuid5 do id da pesagem): a venda que cobra
+ * o prato, o cancelamento e a rodada da cozinha citam o item que existe lá. Assim cancelar, mandar à cozinha, a F9 e a cópia da comanda sem rede funcionam como para qualquer item; só
  * o envio muda: vai a `POST /scales/{id}/checkout-command/` (histórico da balança no StarChef), ver `sync/commercial.ts`.
  * A etiqueta com o número da comanda sai aqui, na hora: é ela que impede o prato de cair na comanda de outro cliente.
  */
+import { createHash } from "node:crypto";
+
 import type { QuickScaleInfo } from "../../shared/ipc.ts";
 import { brl, formatQty, lineTotal } from "../../shared/money.ts";
 import { getProduct } from "../backend/catalog.ts";
@@ -12,8 +15,23 @@ import type { Handle } from "../database/index.ts";
 import { type Ctx, findCommand } from "./commands.ts";
 import { audit, DomainError, enqueue, nowIso, type Q } from "./common.ts";
 
-/** O que vai junto do item na fila: para onde a pesagem é registrada no StarChef. */
-export type WeighingPayload = { scale: string | null; code: string; grams: number; tareGrams: number };
+/** O que vai junto do item na fila: para onde a pesagem é registrada no StarChef. `id`: o da pesagem (o da leitura lá). */
+export type WeighingPayload = { id: string; scale: string | null; code: string; grams: number; tareGrams: number };
+
+/** Espaço dos ids calculados da pesagem no StarChef (`apps/printers/pesagem_por_uuid.py`). Não muda nunca. */
+const PESAGEM_NS = "8c3e5a17-2b9d-4f61-a0c4-7d1e9b3f5a62";
+
+/** UUID versão 5 (RFC 4122), igual ao `uuid.uuid5` do Python. */
+export function uuid5(namespace: string, name: string): string {
+  const b = createHash("sha1").update(Buffer.from(namespace.replace(/-/g, ""), "hex")).update(name, "utf8").digest().subarray(0, 16);
+  b[6] = (b[6]! & 0x0f) | 0x50;
+  b[8] = (b[8]! & 0x3f) | 0x80;
+  const x = b.toString("hex");
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
+}
+
+/** O id da anotação que a pesagem vira no StarChef. */
+export const weighingItemId = (weighingId: string) => uuid5(PESAGEM_NS, `pesagem:${weighingId.toLowerCase()}`);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Acima disto não é prato (balança de bancada de self-service vai a 15 kg ou 30 kg). */
@@ -33,7 +51,7 @@ export type Weighed = { command: string; label: string; duplicate: boolean };
 
 /** Lança a pesagem na comanda lida. A mesma pesagem de novo não cria outro item. */
 export async function weighInto(c: Ctx, input: WeighInput, scaleId: string | null): Promise<Weighed> {
-  const weighingId = typeof input.weighingId === "string" && UUID.test(input.weighingId) ? input.weighingId : null;
+  const weighingId = typeof input.weighingId === "string" && UUID.test(input.weighingId) ? input.weighingId.toLowerCase() : null;
   if (!weighingId) throw new DomainError("Pesagem sem identificação. Pese de novo.");
   const grams = input.grams, tare = Number.isSafeInteger(input.tareGrams) ? (input.tareGrams as number) : 0;
   if (!Number.isSafeInteger(grams) || (grams as number) <= 0 || (grams as number) > MAX_GRAMS) throw new DomainError("Peso inválido. Pese de novo.");
@@ -41,13 +59,14 @@ export async function weighInto(c: Ctx, input: WeighInput, scaleId: string | nul
   if (!p || p.unit !== "KG") throw new DomainError("Escolha o produto por quilo desta pesagem.");
   const cmd = await findCommand(c, input.code);
   const label = cmd.number || cmd.code;
-  const had = c.h.raw.prepare("SELECT 1 FROM sync_outbox WHERE event_type='command.items' AND json_extract(payload,'$.item.id')=?").get(weighingId);
+  const itemId = weighingItemId(weighingId);
+  const had = c.h.raw.prepare("SELECT 1 FROM sync_outbox WHERE event_type='command.items' AND json_extract(payload,'$.item.id')=?").get(itemId);
   if (had) return { command: label, label: "", duplicate: true };
-  const item = { id: weighingId, productId: p.id, description: p.description, unit: "KG" as const, qtyMilli: grams as number, unitCents: p.unitCents, note: "", options: null };
-  const weighing: WeighingPayload = { scale: scaleId, code: cmd.code || cmd.number, grams: grams as number, tareGrams: tare };
+  const item = { id: itemId, productId: p.id, description: p.description, unit: "KG" as const, qtyMilli: grams as number, unitCents: p.unitCents, note: "", options: null };
+  const weighing: WeighingPayload = { id: weighingId, scale: scaleId, code: cmd.code || cmd.number, grams: grams as number, tareGrams: tare };
   c.h.db.transaction((tx) => {
     enqueue(tx as unknown as Q, { eventType: "command.items", entityType: "command", entityId: cmd.id, operatorId: c.operatorId, payload: { item, weighing } });
-    audit(tx as unknown as Q, "scale.weighing", "command_item", weighingId, `${label} · ${formatQty(grams as number, "KG")} kg · ${p.description}`.slice(0, 200), c.operatorId);
+    audit(tx as unknown as Q, "scale.weighing", "command_item", itemId, `${label} · ${formatQty(grams as number, "KG")} kg · ${p.description}`.slice(0, 200), c.operatorId);
   });
   return { command: label, label: weighingLabel({ command: label, description: p.description, grams: grams as number, unitCents: p.unitCents, at: new Date(nowIso()) }), duplicate: false };
 }
@@ -71,7 +90,7 @@ export function weighingLabel(o: { command: string; description: string; grams: 
 
 /** Corpo do `checkout-command` (o StarChef refaz o preço pelo cadastro dele e grava a leitura da balança). */
 export function checkoutBody(item: { id: string; productId: string }, w: WeighingPayload) {
-  return { command_code: w.code, weight_kg: (w.grams / 1000).toFixed(3), tare_kg: (w.tareGrams / 1000).toFixed(3), id: item.id, weighed_product: item.productId,
+  return { command_code: w.code, weight_kg: (w.grams / 1000).toFixed(3), tare_kg: (w.tareGrams / 1000).toFixed(3), id: w.id, weighed_product: item.productId,
     // A etiqueta já saiu aqui: o StarChef não cria outra (e não recusa a pesagem por falta de impressora lá).
     print: false };
 }

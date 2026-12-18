@@ -172,12 +172,12 @@ export class PrintService {
    * ainda sendo emitida, sai sozinha quando ficar pronta (false).
    */
   async asked(h: Handle, docId: string, saleId = ""): Promise<boolean> {
-    const p = this.need();
-    if (!docId && saleId) { // a pergunta que emite: a nota nasce agora e o DANFE sai quando ela ficar pronta
+    if (!docId && saleId) { // a pergunta que emite: a nota nasce agora (mesmo que a impressora tenha sumido) e o DANFE sai quando ela ficar pronta
       if (!this.fiscal) throw new DomainError("A emissão deste terminal não está pronta. Tente pelo botão Nota fiscal do pedido.");
-      this.fiscal.answered(h, saleId, true);
       docId = this.fiscal.issue(h, saleId);
+      this.fiscal.answered(h, saleId, true);
     }
+    const p = this.need();
     const doc = h.raw.prepare("SELECT * FROM fiscal_documents WHERE id=?").get(docId) as DocRow | undefined;
     if (doc?.status === "blocked") { // sem nota: o cupom não fiscal
       this.soldHere(h, doc.sale_id);
@@ -248,10 +248,10 @@ export class PrintService {
   /** Logo depois da operação: sem impressora não imprime; falha vira aviso na tela. */
   autoCash(paper: CashPaper, terminal: string) { if (this.settings) this.auto(this.cash(paper, terminal, false)); }
 
-  /** Texto pronto do StarChef (comprovante de cancelamento): na impressora do cupom; falha vira aviso na tela. */
   /** Texto pronto (etiqueta da pesagem) na impressora do cupom, esperando sair: a falha volta para quem pediu. */
   text(text: string) { const p = this.need(); return this.job(ticket(fit(text, p.columns), p), p); }
 
+  /** Texto pronto do StarChef (comprovante de cancelamento): na impressora do cupom; falha vira aviso na tela. */
   autoText(text: string) { const p = this.settings; if (p && text.trim()) this.auto(this.job(ticket(fit(text, p.columns), p), p)); }
 
   /** Outro serviço imprimindo na MESMA impressora do cupom: entra na fila dela. */

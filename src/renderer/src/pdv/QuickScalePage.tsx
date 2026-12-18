@@ -86,12 +86,14 @@ export function QuickScalePage({ open, onClose, say }: { open: boolean; onClose:
       if (m?.tick(Date.now())) { beep(false); setCode(""); }
       refresh();
     }, 250);
-    // Leitor serial: o cartão também chega por ele.
+    // Leitor serial e leitor que cola na área de transferência: o cartão também chega por eles.
     const offSerial = window.starchef.barcode.onSerial((c) => { if (alive) void read(c); });
+    const offClip = window.starchef.barcode.onClipboard((c) => { if (alive) void read(c); });
     return () => {
       alive = false;
       off();
       offSerial();
+      offClip();
       clearInterval(clock);
       session.current = null;
       chain = opened.then((id) => (typeof id === "string" ? window.starchef.scale.cancel(id) : null)).catch(() => null);

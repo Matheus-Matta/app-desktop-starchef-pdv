@@ -10,7 +10,7 @@
  */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { basename, dirname, join } from "node:path";
 
@@ -83,6 +83,8 @@ export type ManagedOptions = {
 
 export class ManagedCommunicator {
   private child: ChildProcess | null = null;
+  /** Abertura em andamento (até o processo existir): uma segunda chamada espera esta, não abre outro. */
+  private opening: Promise<{ child: ChildProcess; port: number } | null> | null = null;
   private stopping = false;
   private restarts: number[] = [];
   private lines: string[] = [];
@@ -157,17 +159,37 @@ export class ManagedCommunicator {
 
   async start(): Promise<void> {
     if (this.child) return;
-    if (!this.installed) return this.set("error", `O Comunicador Fiscal não veio nesta instalação (${this.o.exe}). Reinstale o StarChef Desktop.`);
+    const mine = !this.opening;
+    this.opening ??= this.open().finally(() => { this.opening = null; });
+    const r = await this.opening;
+    if (r && mine) await this.waitReady(r.child, r.port);
+  }
+
+  /** Linux: o executável que veio num zip pode chegar sem a permissão de executar (no .deb ela vem). */
+  private executable() {
+    if (process.platform === "win32" || this.o.command) return;
+    try { accessSync(this.o.exe, constants.X_OK); } catch { chmodSync(this.o.exe, statSync(this.o.exe).mode | 0o755); }
+  }
+
+  private async open(): Promise<{ child: ChildProcess; port: number } | null> {
+    if (this.child) return null;
+    if (!this.installed) {
+      this.set("error", `O Comunicador Fiscal não veio nesta instalação (${this.o.exe}). Reinstale o StarChef Desktop.`);
+      return null;
+    }
     this.stopping = false;
     this.set("starting");
     let env: Record<string, string>;
     try {
       mkdirSync(this.o.dataDir, { recursive: true });
+      this.executable();
       await this.killOrphan();
       env = await this.ensureEnv();
     } catch (e) {
-      return this.set("error", e instanceof Error ? e.message : "Não deu para preparar o comunicador.");
+      this.set("error", e instanceof Error ? e.message : "Não deu para preparar o comunicador.");
+      return null;
     }
+    if (this.stopping) { this.set("off"); return null; } // fecharam o PDV enquanto ele preparava
     // Nada de ACBR_* herdado do sistema: vale só o .env da pasta dele.
     const inherited = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^ACBR/i.test(k)));
     const child = spawn(this.o.command ?? this.o.exe, this.o.args ?? [], {
@@ -180,7 +202,7 @@ export class ManagedCommunicator {
     child.stderr?.on("data", (d) => this.record(d));
     child.on("error", (e) => this.record(`erro ao abrir: ${e.message}`));
     child.on("exit", (code) => this.exited(child, code));
-    await this.waitReady(child, Number(env.ACBR_PORT));
+    return { child, port: Number(env.ACBR_PORT) };
   }
 
   private async waitReady(child: ChildProcess, port: number) {
@@ -212,10 +234,11 @@ export class ManagedCommunicator {
   }
 
   /** Fecha o comunicador (ao sair do PDV). Espera até 5 s. */
-  stop(): Promise<void> {
+  async stop(): Promise<void> {
     this.stopping = true;
+    await this.opening?.catch(() => null); // abrindo agora: espera o processo existir para fechá-lo
     const child = this.child;
-    if (!child) { this.set("off"); return Promise.resolve(); }
+    if (!child) { this.set("off"); return; }
     return new Promise((resolve) => {
       const t = setTimeout(resolve, 5000);
       child.once("exit", () => { clearTimeout(t); resolve(); });

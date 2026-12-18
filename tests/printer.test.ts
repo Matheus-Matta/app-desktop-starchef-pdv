@@ -296,6 +296,13 @@ test("loja que emite ao confirmar a impressão (terminal emissor): pergunta sem 
   await t.settle();
   assert.equal(t.jobs.length, 1);
   assert.ok(t.jobs[0]!.includes("https://qr"));
+
+  // A impressora saiu da configuração entre a pergunta e o "sim": a nota nasce assim mesmo (o cliente pediu a NFC-e)
+  completeSale(t.h, sale("b"));
+  t.svc.afterSale(t.h, "b");
+  t.svc.configure(null);
+  await assert.rejects(t.svc.asked(t.h, "", "b"), /Nenhuma impressora/);
+  assert.equal(t.h.raw.prepare("SELECT count(*) n FROM fiscal_documents WHERE sale_id='b'").get()!.n, 1, "emitida");
 });
 
 test("impressora com falha avisa, não trava a fila e reimprime depois", async () => {
