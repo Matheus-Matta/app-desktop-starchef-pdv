@@ -33,7 +33,7 @@ export function saleDetail(h: Handle, id: unknown): OrderDetail {
     fiscalNumber: note?.number ? `${note.series}/${note.number}` : "", fiscalMessage: note?.message ?? "",
     items: items.map((i) => ({ description: String(i.description), quantity: `${formatQty(Number(i.qty_milli), i.unit as "UN" | "KG")}${i.unit === "KG" ? " kg" : ""}`, unitCents: Number(i.unit_cents), totalCents: Number(i.total_cents), cancelled: false, note: i.options ? String((JSON.parse(String(i.options)) as { note?: string }).note ?? "") : "" })),
     // a gaveta recebeu o dinheiro com o troco junto
-    payments: (h.raw.prepare("SELECT method, amount_cents a, reference r FROM payments WHERE sale_id=?").all(String(id)) as { method: string; a: number; r: string | null }[]).map((p, n, all) => { const c = p.method === "cash" && all.findIndex((x) => x.method === "cash") === n ? change : 0; return { method: METHOD[p.method] ?? p.method, amountCents: p.a - c, changeCents: c, reference: p.r ?? "", status: s.status === "cancelled" ? "refunded" : "approved" }; }) };
+    payments: (h.raw.prepare("SELECT method, amount_cents a, reference r FROM payments WHERE sale_id=?").all(String(id)) as { method: string; a: number; r: string | null }[]).map((p, n, all) => { const at = all.findIndex((x) => x.method === "cash"), c = n === (at >= 0 ? at : all.length - 1) ? change : 0; /* troco do dinheiro; sem dinheiro (loja que dá troco em cartão), da última forma */ return { method: METHOD[p.method] ?? p.method, amountCents: p.a - c, changeCents: c, reference: p.r ?? "", status: s.status === "cancelled" ? "refunded" : "approved" }; }) };
 }
 const METHOD: Record<string, string> = { cash: "Dinheiro", pix: "PIX", credit: "Crédito", debit: "Débito", voucher: "Voucher" };
 

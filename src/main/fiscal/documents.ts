@@ -58,11 +58,12 @@ export function renumber(h: Handle, id: string, series?: number) {
 }
 
 /** Nota que nem chegou a ter número: o cadastro não permite. Fica visível na pendência da venda e vai ao StarChef. */
-export function createBlocked(h: Handle, saleId: string, environment: string, reason: string) {
+export function createBlocked(h: Handle, saleId: string, environment: string, reason: string): string {
   const at = nowIso(), id = randomUUID();
   h.raw.prepare(`INSERT INTO fiscal_documents (id,sale_id,model,environment,series,number,cnf,snapshot,status,tp_emis,message,attempts,created_at,updated_at)
     VALUES (?,?,'65',?,0,NULL,'','','blocked','1',?,0,?,?)`).run(id, saleId, environment, reason, at, at);
   update(h, id, {}, true);
+  return id;
 }
 
 export const getDoc = (h: Handle, id: string) => h.raw.prepare("SELECT * FROM fiscal_documents WHERE id=?").get(id) as DocRow | undefined;

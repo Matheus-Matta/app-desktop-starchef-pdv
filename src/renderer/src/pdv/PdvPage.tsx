@@ -711,7 +711,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
         {dlg === "customers" && <CustomersPage onClose={close} onUse={(c) => { pdv.apply((s) => S.setService(s, S.customerService("counter", c, c.addresses.find((a) => a.isDefault))), `Cliente ${c.name} na venda.`); show("sale"); }} />}
         <CashOpDialog op={dlg === "openCash" ? "open" : null} saleInProgress={t.count > 0} needPassword={session.cashPassword} isAdmin={session.isAdmin} onClose={close} onDone={(message) => { pdv.say("success", message); void pdv.refresh(); }} />
         {(dlg === "pay" || behindPay) && <Checkout sale={sale} operator={session.name} onClose={close} onUndo={() => pdv.undo("pay")}
-          onAdd={(m, cents, ref, tefId) => pdv.apply((s) => S.addPayment(s, m, cents, crypto.randomUUID(), ref, tefId), undefined, paymentUndo)}
+          onAdd={(m, cents, ref, tefId, nonCash) => pdv.apply((s) => S.addPayment(s, m, cents, crypto.randomUUID(), ref, tefId, nonCash), undefined, paymentUndo)}
           onCoupon={(c, silent) => pdv.apply((s) => S.setCoupon(s, c), silent ? (c ? `Cupom ${c.code} conferido de novo: − ${brl(c.cents)}.` : "A venda mudou e o cupom saiu.") : c ? `Cupom ${c.code} aplicado: − ${brl(c.cents)}.` : "Cupom retirado.", silent ? undefined : couponUndo)}
           onRemove={(id) => pdv.apply((s) => S.removePayment(s, id))}
           onFee={(on) => pdv.apply((s) => (s.fee ? S.setFee(s, { ...s.fee, on }) : s), on ? "Taxa de serviço incluída." : "Taxa de serviço retirada.", feeUndo)}

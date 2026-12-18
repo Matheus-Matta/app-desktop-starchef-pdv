@@ -331,6 +331,30 @@ venda vai paga e o StarChef emite na nuvem.
 
 ---
 
+## 6b. Configurações do restaurante no PDV
+
+Baixadas no login e no Sincronizar (`GET /restaurants/{id}/` e `GET /pdv/config/`, em `backend/reference.ts` e
+`backend/session.ts`) e guardadas na loja: valem sem rede. Campo ausente (StarChef antigo ou perfil sem acesso ao
+cadastro) vale o comportamento anterior, nunca um palpite.
+
+| No StarChef | Campo | No PDV |
+|---|---|---|
+| Taxa de serviço (%) | `default_service_fee_percent` | Taxa da venda; a venda é recusada se a taxa mudou com ela aberta |
+| Exigir caixa aberto | `require_open_cash_register` | Sempre exigido aqui (a venda e o número fiscal nascem no turno) |
+| Troco em cartão, PIX e voucher | `allow_change_on_non_cash` | Ligado: o excedente vira troco da gaveta; nunca na cobrança integrada (TEF). Conferido também ao gravar a venda |
+| Margem do fechamento | `cash_closing_tolerance` | Diferença até a margem fecha sem autorização |
+| IP server local / Só nuvem | `ip_server_local`, `somente_nuvem` | O StarChef manda o IP vazio quando é só nuvem |
+| Comandas por mesa | `max_commands_per_table` | Conferido aqui antes de abrir comanda na mesa |
+| Carência e prazo para cancelar item | `cancellation_grace_seconds`, `item_cancel_window_seconds` | Aplicados pelo StarChef: cancelar item de comanda é feito com rede e volta com o motivo |
+| Cancelar sem senha | `cancel_without_password` | Sem senha; motivo sempre pedido |
+| Layout do PDV | `pdv_layout` | Restaurante (cartões) ou mercado (leitor e lista) |
+| Recibo automático | `auto_print_receipt` | Recibo ao concluir, quando não há NFC-e |
+| Perguntar antes do DANFE | `ask_print_danfe` | "Imprimir a NFC-e?" ao concluir |
+| Emissão da NFC-e | `nfce_emission_mode` | Com a nota emitida neste PDV: `always` reserva o número na venda; `on_print` só no "sim" da pergunta "Emitir e imprimir a NFC-e?" (o "não" imprime o recibo e deixa a venda sem nota); `never` só pelo botão Nota fiscal do pedido ou pela retaguarda. Com a nota na nuvem, quem aplica é o StarChef |
+| Comprovante de cancelamento | `print_cancellation_receipt` | O StarChef monta e este PDV imprime |
+| Código do operador (garçom) | `require_operator_code` | Só no app do garçom |
+| Balança Rápida | `quick_scale_command_timeout_seconds`, `quick_scale_stability_seconds` | Ver a Balança Rápida |
+
 ## 7. Para quem for mexer
 
 **Novo tipo de evento na fila comercial:**

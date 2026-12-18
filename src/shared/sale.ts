@@ -2,7 +2,7 @@
  * Domínio da venda do PDV: funções puras e imutáveis (sem React, sem Electron).
  * A tela e o processo principal usam a mesma conta; o principal refaz tudo antes de gravar.
  */
-import { type Cents, lineTotal, type Milli, percentOf } from "./money.ts";
+import { brl, type Cents, lineTotal, type Milli, percentOf } from "./money.ts";
 
 export type Unit = "UN" | "KG";
 export type PayMethod = "cash" | "pix" | "credit" | "debit" | "voucher";
@@ -144,8 +144,8 @@ export function totals(sale: Sale): Totals {
   const paid = sale.payments.reduce((sum, p) => sum + p.amountCents, 0);
   const cash = sale.payments.filter((p) => p.method === "cash").reduce((sum, p) => sum + p.amountCents, 0);
   const remaining = Math.max(0, total - paid);
-  // Só dinheiro gera troco: o excedente de outras formas é recusado em `addPayment`.
-  const change = paid > total ? Math.min(cash, paid - total) : 0;
+  // O que passou do total volta como troco (da gaveta). Só de outra forma que não dinheiro se a loja deixar: `addPayment`.
+  const change = paid > total ? paid - total : 0;
   return { count, subtotal, discounts, coupon, surcharges, fee, total, paid, remaining, change };
 }
 
@@ -276,11 +276,19 @@ export function setSurcharge(sale: Sale, id: string, surchargeCents: Cents): Sal
   });
 }
 
-export function addPayment(sale: Sale, method: PayMethod, amountCents: Cents, id: string, reference = "", tefId?: string): Sale {
+/**
+ * `nonCashChange`: "Permitir troco em cartão, PIX e voucher" da loja — o excedente sai da gaveta como troco. Cobrança
+ * integrada (TEF) nunca passa do restante: o cartão é cobrado do valor digitado.
+ */
+export function addPayment(sale: Sale, method: PayMethod, amountCents: Cents, id: string, reference = "", tefId?: string, nonCashChange = false): Sale {
   if (!Number.isInteger(amountCents) || amountCents <= 0) throw new RangeError("Valor de pagamento inválido.");
   const t = totals(sale);
   if (t.count === 0) throw new Error("Venda sem itens.");
-  if (method !== "cash" && amountCents > t.remaining) throw new RangeError("Pagamento eletrônico não pode exceder o valor restante.");
+  if (t.remaining === 0 && sale.payments.length > 0) throw new RangeError("A venda já está paga.");
+  if (method !== "cash" && amountCents > t.remaining) {
+    if (tefId) throw new RangeError("Pagamento integrado não pode exceder o valor restante.");
+    if (!nonCashChange) throw new RangeError(`Este restaurante dá troco só em dinheiro: receba no máximo ${brl(t.remaining)}.`);
+  }
   return { ...sale, payments: [...sale.payments, { id, method, amountCents, ...(method !== "cash" && reference.trim() ? { reference: reference.trim().slice(0, 60) } : {}), ...(tefId ? { tefId } : {}) }] };
 }
 

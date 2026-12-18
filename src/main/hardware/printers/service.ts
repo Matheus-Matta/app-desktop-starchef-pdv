@@ -2,7 +2,7 @@
 import type { Handle } from "../../database/index.ts";
 import type { DocRow } from "../../fiscal/documents.ts";
 import type { Snapshot } from "../../fiscal/ini.ts";
-import { loadReference, methodFor } from "../../backend/reference.ts";
+import { loadReference, methodFor, nfceMode } from "../../backend/reference.ts";
 import { loadKit } from "../../fiscal/kit.ts";
 import { DomainError, nowIso } from "../../services/common.ts";
 import { loadSale } from "../../services/sales.ts";
@@ -16,6 +16,16 @@ export type PrintDeps = {
   send: (p: PrinterSettings, bytes: Uint8Array) => Promise<void>; store: () => StoreInfo; onError: (message: string) => void;
   /** Loja com "Perguntar antes de imprimir a NFC-e": a tela pergunta e responde por `asked`. */
   ask?: (q: DanfeQuestion) => void;
+};
+
+/** A emissão deste terminal, para a loja que emite ao confirmar a impressão (ligada depois: o fiscal sobe à parte). */
+export type PrintFiscal = {
+  /** Este terminal emite a NFC-e das vendas dele? (senão é a nuvem, que segue o modo da loja por conta própria) */
+  here: (h: Handle) => boolean;
+  /** Cria a nota da venda agora e devolve o id (o "sim" da pergunta). */
+  issue: (h: Handle, saleId: string) => string;
+  /** Registra a resposta da pergunta (auditoria). */
+  answered: (h: Handle, saleId: string, yes: boolean) => void;
 };
 
 /** DANFE que ficou para trás (impressora desligada) não sai sozinho horas depois, no meio de outro atendimento. */
@@ -56,7 +66,15 @@ export class PrintService {
    */
   private readonly wanted = new Map<string, boolean>();
   private readonly d: PrintDeps;
+  private fiscal: PrintFiscal | null = null;
   constructor(d: PrintDeps) { this.d = d; }
+
+  useFiscal(f: PrintFiscal) { this.fiscal = f; }
+
+  /** A venda espera o "Imprimir a NFC-e?" para ter nota: loja que emite ao confirmar a impressão, por este terminal. */
+  private issuesOnPrint(h: Handle, saleId: string) {
+    return !!this.d.ask && !!this.fiscal?.here(h) && nfceMode(h) === "on_print" && !h.raw.prepare("SELECT 1 FROM fiscal_documents WHERE sale_id=?").get(saleId);
+  }
 
   configure(s: PrinterSettings | null) { this.settings = s; }
 
@@ -79,6 +97,12 @@ export class PrintService {
     const fiscal = h.raw.prepare("SELECT status FROM fiscal_documents WHERE sale_id=?").get(saleId) as { status: string } | undefined;
     // "Imprimir recibo automaticamente" da loja (StarChef) e a impressora deste terminal precisam estar ligados.
     const auto = p.autoReceipt && loadReference(h).printing?.autoReceipt !== false;
+    // Emite ao confirmar a impressão: a pergunta vem sempre (é ela que emite); o recibo só se a resposta for não.
+    if (this.issuesOnPrint(h, saleId)) {
+      if (open) this.auto(this.job(Uint8Array.from(drawerPulse(p)), p));
+      this.d.ask!({ docId: "", saleId, number: null, contingency: false, issue: true });
+      return;
+    }
     // Com nota a caminho o DANFE é o comprovante; nota bloqueada não deixa o cliente sem papel.
     if (auto && (!fiscal || fiscal.status === "blocked")) this.auto(this.job(this.receiptBytes(h, saleId, p, open, false), p));
     else if (open) this.auto(this.job(Uint8Array.from(drawerPulse(p)), p));
@@ -115,7 +139,9 @@ export class PrintService {
   /** Chamado quando a fila fiscal anda. Cada nota sai uma vez; contingência sai em duas vias. */
   afterFiscal(h: Handle, now = Date.now()) {
     const p = this.settings;
-    if (!p?.autoDanfe || !h.raw.open) return;
+    if (!p || !h.raw.open) return;
+    // DANFE automático desligado aqui: só sai o que o operador pediu na pergunta que emite
+    if (!p.autoDanfe && ![...this.wanted.values()].some(Boolean)) return;
     const ask = this.asking(h);
     // Pediram o DANFE e a nota não saiu: avisa uma vez (o cliente está esperando o papel).
     for (const [id, yes] of this.wanted) {
@@ -127,6 +153,7 @@ export class PrintService {
     const rows = h.raw.prepare("SELECT * FROM fiscal_documents WHERE status IN ('authorized','contingency') AND printed_at IS NULL AND created_at >= ? ORDER BY created_at").all(new Date(now - FRESH_MS).toISOString()) as DocRow[];
     for (const doc of rows) {
       const answer = this.wanted.get(doc.id);
+      if (!p.autoDanfe && answer !== true) continue;
       if (ask && answer === undefined) continue; // ainda sem resposta: sai quando o operador disser sim
       this.wanted.delete(doc.id);
       if (!this.claim(h, doc.id) || answer === false) continue;
@@ -144,8 +171,13 @@ export class PrintService {
    * "Sim" ao "Imprimir a NFC-e?": as mesmas vias que sairiam sozinhas. Nota pronta sai agora (devolve true);
    * ainda sendo emitida, sai sozinha quando ficar pronta (false).
    */
-  async asked(h: Handle, docId: string): Promise<boolean> {
+  async asked(h: Handle, docId: string, saleId = ""): Promise<boolean> {
     const p = this.need();
+    if (!docId && saleId) { // a pergunta que emite: a nota nasce agora e o DANFE sai quando ela ficar pronta
+      if (!this.fiscal) throw new DomainError("A emissão deste terminal não está pronta. Tente pelo botão Nota fiscal do pedido.");
+      this.fiscal.answered(h, saleId, true);
+      docId = this.fiscal.issue(h, saleId);
+    }
     const doc = h.raw.prepare("SELECT * FROM fiscal_documents WHERE id=?").get(docId) as DocRow | undefined;
     if (doc?.status === "blocked") { // sem nota: o cupom não fiscal
       this.soldHere(h, doc.sale_id);
@@ -165,7 +197,13 @@ export class PrintService {
   }
 
   /** "Não imprimir": a nota segue normalmente, só o papel não sai. */
-  declined(h: Handle, docId: string) {
+  declined(h: Handle, docId: string, saleId = "") {
+    if (!docId && saleId) { // sem nota, por escolha: o recibo da loja sai, como numa venda sem NFC-e
+      this.fiscal?.answered(h, saleId, false);
+      const p = this.settings;
+      if (p?.autoReceipt && loadReference(h).printing?.autoReceipt !== false) this.auto(this.job(this.receiptBytes(h, saleId, p, false, false), p));
+      return;
+    }
     this.wanted.set(docId, false);
     this.afterFiscal(h);
   }

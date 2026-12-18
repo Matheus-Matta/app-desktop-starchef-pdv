@@ -238,9 +238,64 @@ test("cadastro da loja: lê as duas opções de impressão; sem acesso ao cadast
     if (path.startsWith("/restaurants/")) { if (!store) throw new ApiError(403, "sem acesso"); return store; }
     return { results: [] };
   } }) as unknown as ApiClient;
-  assert.deepEqual((await fetchReference(api({ auto_print_receipt: false, ask_print_danfe: true }), "r", "u")).printing, { autoReceipt: false, askDanfe: true });
-  assert.deepEqual((await fetchReference(api({}), "r", "u")).printing, { autoReceipt: true, askDanfe: false });
-  assert.deepEqual((await fetchReference(api(null), "r", "u")).printing, { autoReceipt: true, askDanfe: false });
+  assert.deepEqual((await fetchReference(api({ auto_print_receipt: false, ask_print_danfe: true }), "r", "u")).printing, { autoReceipt: false, askDanfe: true, nfce: "always" });
+  assert.deepEqual((await fetchReference(api({}), "r", "u")).printing, { autoReceipt: true, askDanfe: false, nfce: "always" });
+  assert.deepEqual((await fetchReference(api(null), "r", "u")).printing, { autoReceipt: true, askDanfe: false, nfce: "always" });
+  // "Emitir ao confirmar a impressão" liga a pergunta (é ela que emite); modo desconhecido vale "sempre"
+  assert.deepEqual((await fetchReference(api({ nfce_emission_mode: "on_print", ask_print_danfe: false }), "r", "u")).printing, { autoReceipt: true, askDanfe: true, nfce: "on_print" });
+  assert.equal((await fetchReference(api({ nfce_emission_mode: "never" }), "r", "u")).printing?.nfce, "never");
+  assert.equal((await fetchReference(api({ nfce_emission_mode: "talvez" }), "r", "u")).printing?.nfce, "always");
+});
+
+test("loja que emite ao confirmar a impressão (terminal emissor): pergunta sem nota; sim emite e imprime quando ficar pronta, não sai o recibo", async () => {
+  const r = rig({ drawer: false });
+  saveReference(r.h, { stations: [], methods: [], printers: [], scales: [], printing: { autoReceipt: true, askDanfe: true, nfce: "on_print" } });
+  const issued: string[] = [], answers: string[] = [];
+  let here = true;
+  r.svc.useFiscal({ here: () => here, issue: (_h, saleId) => { issued.push(saleId); r.doc(saleId, "pending"); return `d-${saleId}`; }, answered: (_h, saleId, yes) => answers.push(`${saleId}:${yes ? "sim" : "não"}`) });
+
+  completeSale(r.h, sale("a"));
+  r.svc.afterSale(r.h, "a");
+  await r.settle();
+  assert.equal(r.jobs.length, 0, "nem recibo nem DANFE antes da resposta");
+  assert.deepEqual(r.asks.map((q) => [q.saleId, q.docId, q.issue]), [["a", "", true]]);
+  assert.equal(await r.svc.asked(r.h, "", "a"), false, "a nota nasceu agora e ainda vai à SEFAZ");
+  assert.deepEqual(issued, ["a"]);
+  r.h.raw.prepare("UPDATE fiscal_documents SET status='authorized' WHERE id='d-a'").run();
+  r.svc.afterFiscal(r.h);
+  await r.settle();
+  assert.equal(r.jobs.length, 1);
+  assert.ok(r.jobs[0]!.includes("https://qr"), "saiu o DANFE");
+
+  // Não: sem nota, sai o recibo da loja (recibo automático ligado)
+  completeSale(r.h, sale("b"));
+  r.svc.afterSale(r.h, "b");
+  r.svc.declined(r.h, "", "b");
+  await r.settle();
+  assert.deepEqual(issued, ["a"], "o não não emite");
+  assert.equal(r.h.raw.prepare("SELECT count(*) n FROM fiscal_documents WHERE sale_id='b'").get()!.n, 0);
+  assert.ok(r.jobs.at(-1)!.includes("NAO E DOCUMENTO FISCAL"));
+  assert.deepEqual(answers, ["a:sim", "b:não"]);
+
+  // A nota é da nuvem (este terminal não emite): a pergunta que emite não aparece aqui
+  here = false;
+  completeSale(r.h, sale("c"));
+  r.svc.afterSale(r.h, "c");
+  assert.equal(r.asks.some((q) => q.saleId === "c"), false);
+
+  // Terminal com o DANFE automático desligado: a pergunta vem assim mesmo (senão a loja nunca teria nota) e o sim imprime
+  const t = rig({ autoDanfe: false, drawer: false });
+  saveReference(t.h, { stations: [], methods: [], printers: [], scales: [], printing: { autoReceipt: true, askDanfe: true, nfce: "on_print" } });
+  t.svc.useFiscal({ here: () => true, issue: (_h, saleId) => { t.doc(saleId, "pending"); return `d-${saleId}`; }, answered: () => undefined });
+  completeSale(t.h, sale("a"));
+  t.svc.afterSale(t.h, "a");
+  assert.equal(t.asks.length, 1);
+  await t.svc.asked(t.h, "", "a");
+  t.h.raw.prepare("UPDATE fiscal_documents SET status='authorized'").run();
+  t.svc.afterFiscal(t.h);
+  await t.settle();
+  assert.equal(t.jobs.length, 1);
+  assert.ok(t.jobs[0]!.includes("https://qr"));
 });
 
 test("impressora com falha avisa, não trava a fila e reimprime depois", async () => {

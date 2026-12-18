@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { methodFor } from "../src/main/backend/reference.ts";
+import { methodFor, saveReference } from "../src/main/backend/reference.ts";
 import { open } from "../src/main/database/index.ts";
 import { MIGRATIONS } from "../src/main/database/migrations.ts";
 import { buildIni, type Snapshot } from "../src/main/fiscal/ini.ts";
@@ -28,12 +28,29 @@ test("voucher com referência: gravado, enviado e fora da gaveta", () => {
   assert.deepEqual(body.payments.map((p) => [p.payment_method, p.metadata, p.card_subtype]), [["v", { reference: "123456" }, undefined], ["c", undefined, "credit"]]);
 });
 
-test("voucher não dá troco nem passa do restante; loja sem voucher não tem forma", () => {
-  assert.throws(() => addPayment(base(), "voucher", 1001, "a"), /exceder/);
+test("voucher não dá troco nem passa do restante (loja que não deixa); loja sem voucher não tem forma", () => {
+  assert.throws(() => addPayment(base(), "voucher", 1001, "a"), /troco só em dinheiro: receba no máximo R\$\s10,00/);
   assert.equal(totals(addPayment(base(), "voucher", 1000, "a")).change, 0);
+  // "Permitir troco em cartão, PIX e voucher": o excedente vira troco; na cobrança integrada (TEF) nunca
+  assert.equal(totals(addPayment(base(), "voucher", 1500, "a", "", undefined, true)).change, 500);
+  assert.equal(totals(addPayment(base(), "pix", 2000, "a", "", undefined, true)).change, 1000);
+  assert.throws(() => addPayment(base(), "credit", 1500, "a", "", "tef-1", true), /integrado não pode exceder/);
+  assert.throws(() => addPayment(addPayment(base(), "pix", 1000, "a"), "cash", 100, "b"), /já está paga/);
   assert.equal(methodFor({ ...REF, methods: [] }, "voucher"), null);
   assert.equal(addPayment(base(), "cash", 1000, "a", "x").payments[0]!.reference, undefined);
   assert.throws(() => parseSale({ ...base(), payments: [{ id: "a", method: "voucher", amountCents: 1, reference: "x".repeat(61) }] }), /referência/);
+});
+
+test("troco em cartão: só se a loja deixar (conferido também ao gravar); o troco sai da gaveta", () => {
+  const h = open(":memory:");
+  openCash(h, { openingCents: 5000, stationId: "x", operatorId: "u" });
+  const over = addPayment(base(), "voucher", 1500, "a", "", undefined, true);
+  saveReference(h, { ...REF, methods: [...REF.methods, { id: "d", name: "Dinheiro", type: "cash", reference: false }] });
+  assert.throws(() => completeSale(h, over, "u"), /troco só em dinheiro/);
+  saveReference(h, { ...REF, methods: [...REF.methods, { id: "d", name: "Dinheiro", type: "cash", reference: false }], nonCashChange: true });
+  const done = completeSale(h, over, "u");
+  assert.equal(done.changeCents, 500);
+  assert.equal(currentCash(h.db)!.expectedCents, 4500, "os R$ 5 de troco saíram da gaveta");
 });
 
 test("nota: voucher é tPag 10 sem grupo do cartão; crédito, débito e PIX levam tpIntegra", () => {

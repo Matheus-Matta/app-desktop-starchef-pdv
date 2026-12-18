@@ -27,6 +27,8 @@ export type Reference = {
   feeBp?: number;
   /** Margem do restaurante para o fechamento: diferença até ela não pede autorização (`cash_closing_tolerance`). */
   closingToleranceCents?: number;
+  /** "Permitir troco em cartão, PIX e voucher" (`allow_change_on_non_cash`). Ausente: só dinheiro dá troco. */
+  nonCashChange?: boolean;
   /** Comandas por mesa (`max_commands_per_table`); 0 = sem limite. */
   maxCommandsPerTable?: number;
   /** `busy`: o turno aberto agora no StarChef por OUTRO terminal (o backend recusa abrir este caixa até ele ser finalizado). */
@@ -40,15 +42,21 @@ export type Reference = {
   /** Dados da loja para o cabeçalho dos comprovantes (como no StarChef). */
   establishment?: Establishment;
   /** Impressão do cadastro da loja no StarChef (`auto_print_receipt`, `ask_print_danfe`). Ausente: recibo automático, sem pergunta. */
-  printing?: { autoReceipt: boolean; askDanfe: boolean };
+  printing?: { autoReceipt: boolean; askDanfe: boolean; nfce?: NfceMode };
   /** Tela de venda escolhida no cadastro da loja (`pdv_layout`). Ausente (StarChef antigo): restaurante. */
   layout?: PdvLayout;
 };
+/**
+ * Quando a NFC-e da venda nasce (`nfce_emission_mode` da loja). always: na venda. on_print: só no "sim" do "Imprimir a
+ * NFC-e?" (o "não" deixa a venda sem nota). never: só quando alguém pede, no botão Nota fiscal do pedido ou na retaguarda.
+ */
+export type NfceMode = "always" | "on_print" | "never";
 /** restaurant: grade de produtos em cartões (setas e Espaço). market: frente de caixa com leitor e lista de itens. */
 export type PdvLayout = "restaurant" | "market";
 /** NFC-e pronta esperando o "Imprimir a NFC-e?" da loja. */
 /** `problem`: a nota foi bloqueada já na venda (motivo); o "sim" imprime o cupom NÃO fiscal no lugar do DANFE. */
-export type DanfeQuestion = { docId: string; saleId: string; number: number | null; contingency: boolean; problem?: string };
+/** `issue`: a nota ainda não existe (loja que emite ao confirmar a impressão): o "sim" a emite e imprime; `docId` vazio. */
+export type DanfeQuestion = { docId: string; saleId: string; number: number | null; contingency: boolean; problem?: string; issue?: boolean };
 export type Establishment = { tradeName: string; legalName: string; cnpj: string; ie: string; phone: string; address: string; city: string; state: string; zip: string };
 export type SyncItem = {
   id: string; type: string; status: "pending" | "sending" | "sent" | "failed" | "blocked"; attempts: number; reason: string | null; createdAt: string; lastAttemptAt: string | null;
@@ -392,8 +400,9 @@ export interface StarchefBridge {
     note(saleId: string): Promise<Result<null>>;
     /** Resposta "sim" ao "Imprimir a NFC-e?": imprime as vias da nota (duas em contingência). */
     /** true = saiu agora; false = sai sozinho quando a nota ficar pronta. */
-    askedNote(docId: string): Promise<Result<boolean>>;
-    declinedNote(docId: string): Promise<Result<null>>;
+    /** `saleId` com `docId` vazio: a pergunta que emite (`DanfeQuestion.issue`). */
+    askedNote(docId: string, saleId?: string): Promise<Result<boolean>>;
+    declinedNote(docId: string, saleId?: string): Promise<Result<null>>;
     onAskNote(fn: (q: DanfeQuestion) => void): () => void;
     onError(fn: (message: string) => void): () => void;
   };

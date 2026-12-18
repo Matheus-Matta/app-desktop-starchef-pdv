@@ -8,6 +8,7 @@
 import type { FiscalSetup, FiscalStatusInfo } from "../../shared/ipc.ts";
 import type { Sale } from "../../shared/sale.ts";
 import type { Handle } from "../database/index.ts";
+import { nfceMode } from "../backend/reference.ts";
 import { audit, DomainError, nowIso, type Q } from "../services/common.ts";
 import type { Answer, FiscalTransport } from "./communicator.ts";
 import { tefApproval } from "../tef/service.ts";
@@ -152,13 +153,38 @@ export class FiscalService {
     const t = this.terminal(h), kit = loadKit(h);
     // A nota da nuvem: nada aqui. O envio leva a venda e pede a emissão ao StarChef (sync/commercial.ts).
     if (emissionFor(kit, t.enabled) !== "terminal") return;
-    if (!kit) return D.createBlocked(h, sale.id, "2", "Dados fiscais da loja ainda não baixados.");
+    // Loja que emite só ao confirmar a impressão, ou nunca sozinha: a nota (e o número) nasce quando alguém pede — o "sim"
+    // do "Imprimir a NFC-e?" (`issueOnPrint`) ou o botão Nota fiscal do pedido. Reservar agora deixaria buraco no "não".
+    if (nfceMode(h) !== "always") return;
+    this.create(h, sale, t.series, kit!);
+  }
+
+  private create(h: Handle, sale: Sale, series: number, kit: FiscalKit): string {
     try {
-      D.createDocument(h, sale.id, t.series, this.snapshot(h, sale, kit));
+      return D.createDocument(h, sale.id, series, this.snapshot(h, sale, kit));
     } catch (e) {
       if (!(e instanceof FiscalDocumentError || e instanceof DomainError)) throw e;
-      D.createBlocked(h, sale.id, kit.environment, e.message);
+      return D.createBlocked(h, sale.id, kit.environment, e.message);
     }
+  }
+
+  /**
+   * "Imprimir a NFC-e?" respondido com sim, na loja que emite ao confirmar a impressão: a nota nasce agora (número
+   * reservado agora) e vai à fila como qualquer outra. Já existindo (duas respostas), devolve a mesma.
+   */
+  issueOnPrint(h: Handle, sale: Sale, operatorId: string | null): string {
+    const t = this.terminal(h), kit = loadKit(h);
+    if (emissionFor(kit, t.enabled) !== "terminal") throw new DomainError("A NFC-e desta venda não é emitida por este terminal.");
+    if ((h.raw.prepare("SELECT status s FROM sales WHERE id=?").get(sale.id) as { s: string } | undefined)?.s !== "completed") throw new DomainError("Só venda concluída e não cancelada tem nota.");
+    const id = h.raw.transaction(() => {
+      const had = h.raw.prepare("SELECT id FROM fiscal_documents WHERE sale_id=? ORDER BY created_at DESC LIMIT 1").get(sale.id) as { id: string } | undefined;
+      if (had) return had.id;
+      const made = this.create(h, sale, t.series, kit!);
+      audit(h.db as unknown as Q, "fiscal.issued_on_print", "fiscal_document", made, "", operatorId);
+      return made;
+    })();
+    this.d.onChange?.();
+    return id;
   }
 
   private snapshot(h: Handle, sale: Sale, kit: FiscalKit): Snapshot {

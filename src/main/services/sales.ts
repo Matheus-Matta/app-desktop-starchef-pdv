@@ -34,6 +34,9 @@ export function completeSale(h: Handle, raw: unknown, operatorId: string | null 
     const off = sale.payments.find((p) => !payable(loadReference(h)).includes(p.method));
     if (off) throw new DomainError(`${PAY_LABEL[off.method]} não é forma de pagamento deste restaurante no StarChef: remova o pagamento e use outra forma (ou cadastre lá e use Sincronizar).`);
     const tt = totals(sale);
+    // "Permitir troco em cartão, PIX e voucher" desligado (ou cadastro sem o campo): o troco não passa do dinheiro.
+    const inCash = sale.payments.filter((p) => p.method === "cash").reduce((a, p) => a + p.amountCents, 0);
+    if (tt.change > inCash && loadReference(h).nonCashChange !== true) throw new DomainError("Este restaurante dá troco só em dinheiro: o pagamento em outra forma passou do total. Remova-o e lance o valor exato.");
     if (sale.coupon && sale.coupon.key !== couponKey(sale)) throw new DomainError("A venda mudou depois do cupom. Aplique o cupom de novo no pagamento.");
     // O StarChef recusa desconto sem gerente: recusar aqui evita uma venda que nunca seria aceita lá.
     if (tt.discounts > 0 && !canDiscount && !approved) throw new DomainError("Desconto precisa da senha do restaurante ou de um gerente. Aplique o desconto de novo para pedir a senha.");

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { saveReference } from "../src/main/backend/reference.ts";
 import { open } from "../src/main/database/index.ts";
 import type { Answer } from "../src/main/fiscal/communicator.ts";
 import { documentsPage, getDoc, setNextNumber } from "../src/main/fiscal/documents.ts";
@@ -109,6 +110,25 @@ test("autorizada: número reservado com a venda, gravada em 'sending' ANTES de s
   assert.deepEqual(events, ["cash.opened", "sale.completed", "fiscal_document.updated"]);
   await r.run(1e6);
   assert.equal(r.calls.length, 1, "autorizada nunca é reenviada");
+});
+
+test("loja que emite ao confirmar a impressão ou nunca: a venda não reserva número; o sim cria a nota uma vez, no próximo número", async () => {
+  const r = rig({ [E]: [OK] });
+  saveReference(r.h, { stations: [], methods: [], printers: [], scales: [], printing: { autoReceipt: true, askDanfe: true, nfce: "on_print" } });
+  r.sell("v1");
+  r.sell("v2");
+  assert.equal(r.h.raw.prepare("SELECT count(*) n FROM fiscal_documents").get()!.n, 0, "nada reservado: o não não deixa buraco");
+  const id = r.svc.issueOnPrint(r.h, loadSale(r.h, "v2")!, "u1");
+  assert.equal(r.svc.issueOnPrint(r.h, loadSale(r.h, "v2")!, "u1"), id, "duas respostas, uma nota");
+  assert.deepEqual([getDoc(r.h, id)!.status, getDoc(r.h, id)!.number], ["pending", 7], "o número é o próximo, sem pular");
+  assert.deepEqual(r.h.raw.prepare("SELECT action FROM audit_logs WHERE action='fiscal.issued_on_print'").all().length, 1);
+  await r.run();
+  assert.equal(getDoc(r.h, id)!.status, "authorized");
+  saveReference(r.h, { stations: [], methods: [], printers: [], scales: [], printing: { autoReceipt: true, askDanfe: false, nfce: "never" } });
+  r.sell("v3");
+  assert.equal(r.h.raw.prepare("SELECT count(*) n FROM fiscal_documents WHERE sale_id='v3'").get()!.n, 0);
+  r.h.raw.prepare("UPDATE settings SET value=? WHERE key='fiscal.terminal'").run(JSON.stringify({ enabled: false, series: 50, cscId: "1" }));
+  assert.throws(() => r.svc.issueOnPrint(r.h, loadSale(r.h, "v3")!, "u1"), /não é emitida por este terminal/);
 });
 
 test("falha ao gravar a nota desfaz a venda e devolve o número", () => {

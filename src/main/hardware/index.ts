@@ -123,8 +123,8 @@ export function startHardware(handle: Register, store: () => Handle, who: () => 
   }));
   handle("printer:receipt", (saleId: unknown) => resultAsync(async () => { await print.receipt(store(), String(saleId ?? "")); return null; }));
   handle("printer:note", (saleId: unknown) => resultAsync(async () => { await print.note(store(), String(saleId ?? "")); return null; }));
-  handle("printer:asked-note", (docId: unknown) => resultAsync(() => print.asked(store(), String(docId ?? ""))));
-  handle("printer:declined-note", (docId: unknown) => resultAsync(async () => { print.declined(store(), String(docId ?? "")); return null; }));
+  handle("printer:asked-note", (docId: unknown, saleId: unknown) => resultAsync(() => print.asked(store(), String(docId ?? ""), typeof saleId === "string" ? saleId : "")));
+  handle("printer:declined-note", (docId: unknown, saleId: unknown) => resultAsync(async () => { print.declined(store(), String(docId ?? ""), typeof saleId === "string" ? saleId : ""); return null; }));
   handle("printer:reprint", (saleId?: string) => resultAsync(async () => { await print.reprint(store(), typeof saleId === "string" ? saleId : undefined); return null; }));
   handle("barcode:read-clipboard", () => resultAsync(async () => {
     store();

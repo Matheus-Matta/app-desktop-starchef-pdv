@@ -130,21 +130,23 @@ export function ConfirmDialog({ open, title, message, confirmLabel, onConfirm, o
  */
 export function DanfeQuestionDialog({ blocked, say }: { blocked: boolean; say: (tone: "success" | "danger", message: string) => void }) {
   const [queue, setQueue] = useState<DanfeQuestion[]>([]);
-  useEffect(() => window.starchef.printer.onAskNote((q) => setQueue((l) => (l.some((x) => x.docId === q.docId) ? l : [...l, q]))), []);
+  // a pergunta que emite ainda não tem nota: a venda é que identifica
+  const key = (x: DanfeQuestion) => x.docId || `venda:${x.saleId}`;
+  useEffect(() => window.starchef.printer.onAskNote((q) => setQueue((l) => (l.some((x) => key(x) === key(q)) ? l : [...l, q]))), []);
   const q = queue[0];
   const next = useCallback(() => setQueue((l) => l.slice(1)), []);
   const skip = () => {
     if (!q) return;
     next();
-    void window.starchef.printer.declinedNote(q.docId).catch(() => undefined);
+    void window.starchef.printer.declinedNote(q.docId, q.issue ? q.saleId : undefined).catch(() => undefined);
   };
   const print = () => {
     if (!q) return;
     next();
-    void window.starchef.printer.askedNote(q.docId).then((r) => say(r.ok ? "success" : "danger", !r.ok ? r.error : q.problem ? "Cupom não fiscal enviado à impressora." : r.data ? "NFC-e enviada à impressora." : "A NFC-e sai na impressora assim que ficar pronta."));
+    void window.starchef.printer.askedNote(q.docId, q.issue ? q.saleId : undefined).then((r) => say(r.ok ? "success" : "danger", !r.ok ? r.error : q.problem ? "Cupom não fiscal enviado à impressora." : r.data ? "NFC-e enviada à impressora." : q.issue ? "NFC-e emitida: sai na impressora assim que ficar pronta." : "A NFC-e sai na impressora assim que ficar pronta."));
   };
   return (
-    <Dialog open={!!q && !blocked} title={q?.problem ? "NFC-e não emitida" : "Imprimir a NFC-e?"} onClose={skip} width={400}
+    <Dialog open={!!q && !blocked} title={q?.problem ? "NFC-e não emitida" : q?.issue ? "Emitir e imprimir a NFC-e?" : "Imprimir a NFC-e?"} onClose={skip} width={400}
       footer={<><Button variant="secondary" onClick={skip}>Não imprimir <Kbd>Esc</Kbd></Button>
         <Button variant="primary" onClick={print}>{q?.problem ? "Imprimir cupom" : "Imprimir"} <Kbd>Enter</Kbd></Button></>}>
       {q?.problem ? (
@@ -152,6 +154,11 @@ export function DanfeQuestionDialog({ blocked, say }: { blocked: boolean; say: (
           <p role="alert" className="rounded-lg bg-warning-subtle px-3 py-2 font-semibold text-warning-text">{q.problem}</p>
           <p>A venda foi gravada, mas a nota não pode ser emitida até o cadastro ser corrigido no StarChef (F8 › Nota fiscal mostra a nota bloqueada). Imprimir o cupom não fiscal para o cliente?</p>
         </div>
+      ) : q?.issue ? (
+        <p className="text-[13.5px] text-body">
+          Esta loja emite a NFC-e só quando o cliente quer o cupom. Imprimir emite a nota agora e o DANFE sai assim que ela ficar pronta.
+          Não imprimir deixa a venda sem nota (o botão Nota fiscal do pedido emite depois, se precisar).
+        </p>
       ) : (
         <p className="text-[13.5px] text-body">
           NFC-e nº {q?.number}: o DANFE sai sozinho assim que a nota ficar pronta. Se não imprimir agora, Ctrl + P reimprime depois.

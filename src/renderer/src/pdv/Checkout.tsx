@@ -1,7 +1,8 @@
 /**
  * Enter na venda — pagamento, no desenho do STARRP: à esquerda a conferência (itens, cliente, totais e pagamentos); à direita a forma,
  * o valor e o teclado. O valor entra com dígitos pela direita (centavos); enquanto ninguém digita, acompanha o que falta.
- * Os pagamentos moram na venda: voltar (Esc) não perde o que foi lançado. Troco só em dinheiro.
+ * Os pagamentos moram na venda: voltar (Esc) não perde o que foi lançado. Troco em dinheiro; em cartão, PIX e voucher só se a
+ * loja deixar (StarChef › Restaurante), e nunca na cobrança integrada (TEF).
  */
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
@@ -23,7 +24,7 @@ const plain = (cents: Cents) => (cents / 100).toLocaleString("pt-BR", { minimumF
 
 type Props = {
   sale: S.Sale; operator: string;
-  onAdd: (m: S.PayMethod, cents: Cents, reference: string, tefId?: string) => string | null; onRemove: (id: string) => void;
+  onAdd: (m: S.PayMethod, cents: Cents, reference: string, tefId?: string, nonCashChange?: boolean) => string | null; onRemove: (id: string) => void;
   onFee: (on: boolean) => void; onFinish: () => void; onClose: () => void;
   /** Esc: desfaz a última ação do pagamento; false = nada a desfazer, aí volta. */
   onUndo: () => boolean;
@@ -44,6 +45,7 @@ export default function Checkout({ sale, operator, onAdd, onRemove, onFee, onFin
   const [pinpad, setPinpad] = useState<string | null>(null); // não nulo = falando com o TEF
   // Só as formas que o StarChef deste restaurante tem (cadastro guardado: vale sem rede). Até ler, todas.
   const [payable, setPayable] = useState<S.PayMethod[] | null>(null);
+  const [nonCash, setNonCash] = useState(false); // "Permitir troco em cartão, PIX e voucher" da loja
   // Nenhuma reconhecida (cadastro estranho lá): todas, para não parar o caixa; o envio confere.
   const shown = useMemo(() => { const f = payable ? METHODS.filter((m) => payable.includes(m.id)) : METHODS; return f.length ? f : METHODS; }, [payable]);
   useEffect(() => { if (!shown.some((m) => m.id === method)) setMethod(shown[0]!.id); }, [shown, method]);
@@ -52,7 +54,7 @@ export default function Checkout({ sale, operator, onAdd, onRemove, onFee, onFin
 
   useEffect(() => {
     void window.starchef.tef.info().then((r) => setTef(r.ok ? r.data : null), () => setTef(null));
-    void window.starchef.hardware.reference().then((r) => { if (r.ok && r.data.payable) setPayable(r.data.payable); }, () => undefined);
+    void window.starchef.hardware.reference().then((r) => { if (r.ok && r.data.payable) setPayable(r.data.payable); if (r.ok) setNonCash(r.data.nonCashChange === true); }, () => undefined);
     return window.starchef.tef.onMessage((m) => setPinpad((now) => (now === null ? now : m)));
   }, []);
   const part = splitPart(t.remaining, people);
@@ -61,7 +63,7 @@ export default function Checkout({ sale, operator, onAdd, onRemove, onFee, onFin
   const integrated = tef?.methods.includes(method) ?? false;
   const done = t.remaining === 0 && sale.payments.length > 0;
   const cash = method === "cash";
-  const change = cash ? Math.max(cents - t.remaining, 0) : 0;
+  const change = cash || (nonCash && !integrated) ? Math.max(cents - t.remaining, 0) : 0;
   const choose = (m: S.PayMethod) => { setMethod(m); setError(null); setTyped(false); setReference(""); amount.current?.focus(); };
   const typeCents = (n: Cents) => { setTyped(true); setError(null); setCents(Math.min(n, 999_999_999)); };
 
@@ -75,7 +77,7 @@ export default function Checkout({ sale, operator, onAdd, onRemove, onFee, onFin
     if (pinpad !== null || done) return;
     if (value <= 0) { finishing.current = false; return setError("Informe o valor."); }
     if (integrated) return void charge(value);
-    added(onAdd(method, value, reference));
+    added(onAdd(method, value, reference, undefined, nonCash));
   };
   const charge = async (value: Cents) => {
     setError(null);

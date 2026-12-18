@@ -1,5 +1,5 @@
 /** Cadastros da loja que o terminal usa sem rede: caixas, formas de pagamento, impressoras e balanças (backend v3). */
-import type { Reference, StationBusy } from "../../shared/ipc.ts";
+import type { NfceMode, Reference, StationBusy } from "../../shared/ipc.ts";
 import type { Handle } from "../database/index.ts";
 import { nowIso } from "../services/common.ts";
 import { type ApiClient, ApiError } from "./api.ts";
@@ -40,15 +40,20 @@ export async function fetchReference(api: ApiClient, restaurantId: string, userI
     if (e instanceof ApiError) return {}; // perfil sem acesso ao cadastro: sem taxa automática
     throw e;
   })) as Record<string, unknown>;
+  // Sem o campo (StarChef antigo ou perfil sem acesso ao cadastro): sempre, como era.
+  const nfce: NfceMode = store.nfce_emission_mode === "on_print" || store.nfce_emission_mode === "never" ? store.nfce_emission_mode : "always";
   return {
     establishment: { tradeName: text(store.trade_name), legalName: text(store.legal_name), cnpj: text(store.cnpj), ie: text(store.state_registration), phone: text(store.phone),
       address: text(store.address), city: text(store.city), state: text(store.state), zip: text(store.zip_code) },
     feeBp: Math.min(10_000, decimalToCents(store.default_service_fee_percent) ?? 0),
     closingToleranceCents: decimalToCents(store.cash_closing_tolerance) ?? 0,
+    // Sem o campo (StarChef antigo ou perfil sem acesso ao cadastro): troco só em dinheiro, como era — lá nunca é recusado.
+    nonCashChange: store.allow_change_on_non_cash === true,
     // Sem o campo (StarChef antigo ou perfil sem acesso ao cadastro): sem limite aqui; o StarChef ainda confere.
     maxCommandsPerTable: int(store.max_commands_per_table, 0),
     // Mesmos padrões do StarChef: recibo automático ligado, pergunta do DANFE desligada.
-    printing: { autoReceipt: store.auto_print_receipt !== false, askDanfe: store.ask_print_danfe === true },
+    // "Emitir ao confirmar a impressão" liga a pergunta: é ela que emite (o StarChef também garante isso no cadastro).
+    printing: { autoReceipt: store.auto_print_receipt !== false, askDanfe: store.ask_print_danfe === true || nfce === "on_print", nfce },
     // Restaurante é o padrão (também para StarChef sem o campo e perfil sem acesso ao cadastro).
     layout: store.pdv_layout === "market" ? "market" : "restaurant",
     // O backend só abre caixa em que o operador está vinculado.
@@ -82,6 +87,9 @@ export function loadReference(h: Handle): Reference {
   const row = h.raw.prepare("SELECT value FROM settings WHERE key='reference'").get() as { value: string } | undefined;
   return row ? (JSON.parse(row.value) as Reference) : EMPTY_REFERENCE;
 }
+
+/** Quando a NFC-e da venda nasce (`nfce_emission_mode` da loja). Sem o cadastro baixado ou StarChef antigo: sempre. */
+export const nfceMode = (h: Handle): NfceMode => loadReference(h).printing?.nfce ?? "always";
 
 const VOUCHER_NAME = /voucher|\bvale\b|ticket|refeicao|alimentacao|alelo|sodexo|pluxee|\bvr\b|\bva\b|ben\s*visa|\bflash\b|\bcaju\b|swile/;
 

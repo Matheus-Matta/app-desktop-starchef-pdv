@@ -21,7 +21,8 @@ import { isOffline, refreshCommands, refreshCustomers } from "./services/command
 import { refreshCoupons } from "./services/coupons.ts";
 import { refreshTableOrders } from "./services/tableOrders.ts";
 import { refreshOrders } from "./services/orders.ts";
-import { audit, nowIso } from "./services/common.ts";
+import { audit, DomainError, nowIso } from "./services/common.ts";
+import { loadSale } from "./services/sales.ts";
 import type { UpdateGuard } from "./update/guard.ts";
 import { startUpdate } from "./update/index.ts";
 import { startTef } from "./tef/index.ts";
@@ -173,6 +174,18 @@ function registerIpc(s: SessionService) {
     pushNow();
   }));
   const hw = (hardware = startHardware(handle as unknown as Register, () => s.handle(), () => ({ name: s.info()?.restaurantName ?? "", operator: s.info()?.name ?? "" }), () => win));
+  // Loja que emite ao confirmar a impressão: o "sim" do "Imprimir a NFC-e?" cria a nota deste terminal.
+  hw.print.useFiscal({
+    here: (h) => f.service.terminal(h).enabled,
+    issue: (h, saleId) => {
+      const sale = loadSale(h, saleId);
+      if (!sale) throw new DomainError("Venda deste terminal não encontrada.");
+      const id = f.service.issueOnPrint(h, sale, s.operatorId);
+      f.kick();
+      return id;
+    },
+    answered: (h, saleId, yes) => audit(h.db, yes ? "fiscal.print_question_yes" : "fiscal.print_question_no", "sale", saleId, "", s.operatorId),
+  });
   guard = startUpdate(handle as unknown as Register, s, () => win);
   /**
    * As cópias que a operação usa (comandas, mesas, pedidos, clientes, cupons): baixadas ao entrar, no Sincronizar e a
