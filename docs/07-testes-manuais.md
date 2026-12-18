@@ -26,7 +26,9 @@ O que os testes automáticos **não** conseguem provar: equipamento real, SEFAZ 
 ## 1. Fiscal (SEFAZ de homologação)
 Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 
-- [ ] 1.0 Instalar e abrir o **Comunicador Fiscal** (app-fiscal-acbr) neste PC e deixá-lo aberto. Em F8 › Nota fiscal › Comunicador Fiscal: endereço da tela Acesso dele (normalmente `http://127.0.0.1:8030`), colar o token, **Salvar e testar**. Esperado: "Conectado". Fechar o comunicador: em até 10 s aparece "Comunicador desconectado"; venda feita assim fica na fila e sai sozinha ao abrir de novo. Token errado: "recusou o token".
+- [ ] 1.0 Instalação nova, sem comunicador à parte: F8 › Nota fiscal › Comunicador Fiscal mostra **O do StarChef (vem instalado)**, "Funcionando", a versão e a porta. No Gerenciador de Tarefas, `AcbrFiscal.exe` está aberto; fechá-lo à força: em segundos o PDV o abre de novo. **Reparar** reinicia. Fechar o PDV fecha o comunicador junto.
+- [ ] 1.0a Certificado do StarChef (StarChef 3.2.21+, A1 cadastrado na loja): entrar como **caixa** num PC novo mostra "Falta um gerente entrar neste caixa". Entrar como **gerente**: em até 1 min aparece "Certificado A1 do StarChef: recebido", com a validade, sem escolher arquivo nem digitar senha. No StarChef, a auditoria mostra `desktop_certificate_delivered` com o terminal. Trocar o A1 no StarChef e clicar **Baixar do StarChef**: o novo vale. Em `%APPDATA%\StarChef Desktop` não aparece o .pfx nem a senha.
+- [ ] 1.0b2 Comunicador à parte (quem já usava): **Outro, instalado à parte**, endereço da tela Acesso dele (normalmente `http://127.0.0.1:8030`), colar o token, **Salvar e testar**. Esperado: "Conectado"; o do StarChef fecha. Fechar o comunicador: em até 10 s aparece "Comunicador desconectado"; venda feita assim fica na fila e sai sozinha ao abrir de novo. Token errado: "recusou o token". Atualizando um PDV que já tinha token salvo, ele continua no comunicador à parte.
 - [ ] 1.0b Com "SEFAZ simulada" ligada no comunicador: aparece a etiqueta vermelha "SEFAZ SIMULADA" e a nota **não** vai ao StarChef. Desligue antes de testar com a SEFAZ.
 - [ ] 1.1 F8 › Nota fiscal: escolher o A1, senha, CSC, série própria e ligar. Esperado: "A1 até …", "CSC guardado", "Fiscal: ok".
 - [ ] 1.2 Senha errada e certificado de outro CNPJ. Esperado: recusa com o motivo, nada salvo.
@@ -165,7 +167,8 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 - [ ] 9.4 Fechar o app: o visor fecha junto.
 
 ## 10. Instalação e atualização
-- [ ] 10.1 Instalar em Windows limpo (10 e 11), sem nada de desenvolvimento. Abre e conecta ao Comunicador Fiscal instalado à parte.
+- [ ] 10.1 Instalar em Windows limpo (10 e 11) e em Linux (Ubuntu 22.04+, pelo .deb), sem nada de desenvolvimento. Abre, e o Comunicador Fiscal que veio junto sobe sozinho (F8 › Nota fiscal: "Funcionando").
+- [ ] 10.1b Com outro programa já na porta 8031: o comunicador do StarChef sobe na próxima porta livre e o PDV conecta.
 - [ ] 10.2 Antivírus da loja não bloqueia (sem assinatura digital, pode acusar).
 - [ ] 10.3 Desinstalar e reinstalar: vendas e configurações continuam.
 - [ ] 10.4 Ligar a atualização (`05-atualizacao.md`) e ir de uma versão para outra: pede para terminar a venda; abre na nova com os dados.

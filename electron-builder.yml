@@ -46,6 +46,10 @@ win:
   artifactName: "StarChef-Desktop-${version}-${os}-${arch}-portatil.${ext}"
   files:
     - "!node_modules/better-sqlite3/prebuilds/linux*"
+  # o Comunicador Fiscal deste sistema (scripts/comunicador.mjs): o PDV o abre de resources/comunicador
+  extraResources:
+    - from: resources/comunicador/win
+      to: comunicador
 nsis:
   artifactName: "StarChef-Desktop-Setup-${version}.${ext}"
   oneClick: false
@@ -71,5 +75,8 @@ linux:
   synopsis: PDV offline do StarChef
   files:
     - "!node_modules/better-sqlite3/prebuilds/win32*"
+  extraResources:
+    - from: resources/comunicador/linux
+      to: comunicador
 deb:
   artifactName: "StarChef-Desktop-${version}-linux-amd64.${ext}"

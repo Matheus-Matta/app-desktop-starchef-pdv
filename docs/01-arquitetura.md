@@ -1,6 +1,6 @@
 # Arquitetura — StarChef Desktop
 
-Decisões tomadas na Fase 1 (base: STARRP Desktop; ver `00-diagnostico.md`).
+Decisões tomadas na Fase 1 (base: STARRP Desktop; ver `00-diagnostico.md`). Estrutura detalhada e filas de envio: `09-estrutura-e-filas.md`.
 
 ## Processos
 - **main** (`src/main`): janela, segurança, IPC. Dono de banco, fiscal, serial, clipboard, impressão, TEF, atualização e sync.

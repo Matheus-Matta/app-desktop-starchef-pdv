@@ -1,6 +1,6 @@
 # Pendências
 
-O que falta para dar o planejamento por encerrado e **depende do dono do projeto**. Responda na linha **Resposta**. Atualizado em 25/11/2026.
+O que falta para dar o planejamento por encerrado e **depende do dono do projeto**. Responda na linha **Resposta**. Atualizado em 18/12/2026.
 
 | # | Pendência | O que trava | Prioridade |
 |---|---|---|---|
@@ -14,9 +14,11 @@ O que falta para dar o planejamento por encerrado e **depende do dono do projeto
 | 8 | ~~Atualização automática~~ | — | Ligada em 27/11/2026 (pelo GitHub) |
 | 9 | Assinatura digital do instalador | Aviso do Windows | Média |
 | 10 | TEF e PIX integrado | Cartão sem digitar | Baixa |
-| 11 | Balança Rápida | Item do plano fora desta versão | Baixa |
+| 11 | Balança Rápida | Em andamento (doc 10, 18/12/2026) | Média |
 | 12 | Consumo interno | Item do plano | Baixa |
 | 13 | Emitente com CNPJ alfanumérico | Só empresas abertas com o CNPJ novo | Baixa |
+| 16 | Publicar o comunicador avulso (app-fiscal-acbr) | Build do desktop a partir da próxima tag | Alta |
+| 17 | Publicar o StarChef com a venda atrasada e o A1 do desktop | Venda de turno fechado por outro operador; A1 automático | Alta |
 
 ---
 
@@ -106,10 +108,31 @@ A tela Emitente do `app-fiscal-acbr` agora pede só certificado e senha (branch 
 
 **Resposta:** commit, push e tag (26/11/2026). Feito: tag **v1.2.0** enviada (main), com a inutilização e o CSC na chamada. O GitHub gera o instalador pela tag; instale-o no PC no lugar do comunicador atual.
 
+## 16. Publicar o comunicador avulso (app-fiscal-acbr)
+O instalador do desktop agora leva o Comunicador Fiscal dentro (doc 10). O build baixa do Release do `app-fiscal-acbr` o
+`AcbrFiscal-<versão>-windows-x64.zip` / `-linux-x64.tar.gz` e confere o SHA-256 no `SHA256SUMS.txt`. Hoje o Release
+(v1.3.2) só tem o `.exe` portátil e o AppImage: a branch `feature/comunicador-avulso` passa a publicar também o avulso.
+Sem publicar uma versão com ele, a próxima tag do desktop **falha** no passo Empacotar (de propósito: nunca sai instalador
+sem comunicador). Posso fazer commit, push e a tag v1.3.3 do comunicador?
+
+**Resposta:**
+
+## 17. Publicar o StarChef: venda atrasada e A1 do desktop
+Duas branches a partir de `release/v3.0.0`, testadas, sem merge:
+- `fix/venda-atrasada-outro-operador` (enviada): venda assinada de um turno fechado entra no turno dela mesmo com outro
+  operador no caixa. O desktop 0.1.17 já usa; num StarChef mais antigo a venda fica recusada com o motivo.
+- `feature/certificado-do-desktop` (só local, D:\projetos\starchef-certificado): `GET /fiscal/config/{id}/desktop-certificate/`
+  entrega o A1 ao PDV, só para gerente da loja ou admin, terminal não revogado, com auditoria
+  `desktop_certificate_delivered`. Sem ela, o desktop mostra "precisa do StarChef 3.2.21" e o A1 segue sendo escolhido à mão.
+
+Posso juntar as duas na `release/v3.0.0` e publicar (3.2.20 e 3.2.21, ou uma só)?
+
+**Resposta:**
+
 ---
 
 ## Decisões já tomadas
-- Certificado e senha digitados no comunicador; o CSC e o resto vêm do StarChef (26/11/2026).
+- Certificado: até 18/12/2026, A1 e senha digitados no comunicador. Desde 18/12/2026 (doc 10), o comunicador vem no instalador e o PDV grava nele o A1 cadastrado no StarChef quando um gerente entra no caixa; à mão continua possível. O CSC e o resto vêm do StarChef.
 - Código de barras é o `ean` do produto.
 - Testes manuais ficam com você.
 - Taxa de serviço: percentual do cadastro da loja sobre o subtotal, entra ao cobrar comanda e o caixa pode tirar.

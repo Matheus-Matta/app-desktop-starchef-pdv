@@ -18,6 +18,8 @@ const STATUS: Record<FiscalDoc["status"], [string, string]> = {
 };
 
 const PAGE_SIZE = 50;
+const MANAGED = { off: "Fechado", starting: "Abrindo…", running: "Aberto", error: "Com problema" } as const;
+const SOURCE = { ok: "conferido", needs_manager: "falta um gerente entrar neste caixa", not_configured: "não cadastrado no StarChef", old_server: "StarChef sem a entrega do A1", refused: "recusado", unknown: "ainda não conferido" } as const;
 
 /** Contingência tem 24 h para ser transmitida. */
 const deadline = (d: FiscalDoc) => (d.status === "contingency" && d.contingencyAt ? ` · até ${new Date(Date.parse(d.contingencyAt) + 86_400_000).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}` : "");
@@ -99,6 +101,30 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
     setConn({ busy: false, ok: r.data.ok, message: r.data.ok ? `Conectado ao Comunicador Fiscal (${r.data.engine}).` : r.data.message });
     await load(false);
   };
+  const managed = info?.managed, source = info?.certificateSource;
+  const pickMode = async (mode: "managed" | "external") => {
+    if (conn.busy || (mode === "managed") === managed?.active) return;
+    setConn({ busy: true, message: null, ok: false });
+    const r = await window.starchef.fiscal.communicatorMode(mode).catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
+    setConn(r.ok ? { busy: false, ok: r.data.ok, message: r.data.ok ? null : r.data.message } : { busy: false, ok: false, message: r.error });
+    await load(false);
+  };
+  const repair = async () => {
+    setConn({ busy: true, message: null, ok: false });
+    const r = await window.starchef.fiscal.repair().catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
+    setConn(r.ok ? { busy: false, ok: r.data.ok, message: r.data.ok ? "Comunicador reaberto." : r.data.message } : { busy: false, ok: false, message: r.error });
+    await load(false);
+  };
+  const [fetching, setFetching] = useState(false);
+  const download = async () => {
+    setFetching(true);
+    const r = await window.starchef.fiscal.certificate().catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
+    setFetching(false);
+    if (!r.ok) return setError(r.error);
+    setError(null);
+    if (r.data.status === "ok") onSaved("Certificado A1 do StarChef conferido neste caixa.");
+    await load(false);
+  };
   const chooseFolder = async (clear: boolean) => {
     const r = await window.starchef.fiscal.xmlFolder({ clear }).catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
     if (!r.ok) return setError(r.error);
@@ -164,8 +190,25 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
         {info?.emission && <Tag tone={info.emission === "cloud" ? "brand" : "neutral"}>{info.emission === "cloud" ? "Nota: pela nuvem (StarChef)" : info.emission === "terminal" ? "Nota: por este terminal" : "Nota: desligada"}</Tag>}
       </div>
 
-      <section className="mt-3 rounded-lg border border-line p-3 text-[13px]" data-communicator={info?.emitter.ok ? "ok" : "off"}>
+      <section className="mt-3 rounded-lg border border-line p-3 text-[13px]" data-communicator={info?.emitter.ok ? "ok" : "off"} data-managed={managed?.active ? "on" : "off"}>
         <h3 className="eyebrow mb-1">Comunicador Fiscal</h3>
+        {managed?.available && (
+          <div role="radiogroup" aria-label="Qual comunicador" className="mb-2 flex flex-wrap gap-1.5">
+            {([["managed", "O do StarChef (vem instalado)"], ["external", "Outro, instalado à parte"]] as const).map(([id, label]) => (
+              <button key={id} type="button" role="radio" aria-checked={(id === "managed") === managed.active} data-mode={id} onClick={() => void pickMode(id)}
+                className={cx("h-8 rounded-full border px-3 text-[12.5px] font-semibold", (id === "managed") === managed.active ? "border-secondary bg-secondary text-on-secondary" : "border-line-strong bg-card text-body hover:border-secondary")}>{label}</button>
+            ))}
+          </div>
+        )}
+        {managed?.active ? (
+          <div className="flex flex-wrap items-center gap-2" data-managed-state={managed.state}>
+            <Tag tone={managed.state === "running" ? "success" : managed.state === "error" ? "danger" : "warning"}>{MANAGED[managed.state]}</Tag>
+            {managed.version && <span className="text-[12px] text-muted">versão {managed.version}</span>}
+            {managed.port && <span className="num text-[12px] text-muted">127.0.0.1:{managed.port}</span>}
+            <Button variant="ghost" size="sm" icon="pi pi-refresh" className="ml-auto" loading={conn.busy} onClick={() => void repair()}>Reparar</Button>
+            <p className="w-full text-[12px] text-muted">Abre e fecha junto com o StarChef Desktop, só neste computador. Ninguém digita porta nem token.</p>
+          </div>
+        ) : (<>
         <p className="mb-2 text-[12px] text-muted">Abra o Comunicador Fiscal neste computador e deixe-o aberto. O endereço e o token estão na tela Acesso dele.</p>
         <div className="flex flex-wrap items-end gap-2">
           <label className="w-[220px]">Endereço<Input aria-label="Endereço do comunicador" value={url} autoComplete="off" placeholder="http://127.0.0.1:8030" onChange={(e) => setUrl(e.target.value)} /></label>
@@ -174,6 +217,7 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
               onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void connect(); } }} /></label>
           <Button variant="secondary" icon="pi pi-link" loading={conn.busy} onClick={() => void connect()}>Salvar e testar</Button>
         </div>
+        </>)}
         {(conn.message ?? (!info?.emitter.ok ? info?.emitter.message : null)) && (
           <p role="status" className={`mt-2 text-[12.5px] font-semibold ${conn.message ? (conn.ok ? "text-success-text" : "text-danger-text") : "text-warning-text"}`}>{conn.message ?? info?.emitter.message}</p>
         )}
@@ -186,11 +230,18 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
           {kit.missing.length > 0 && <p className="mt-1 text-[12.5px] font-semibold text-danger-text">Complete no cadastro do StarChef: {kit.missing.join(", ")}.</p>}
           {info?.emission && <p className="mt-1 text-[12.5px] text-muted" data-emission={info.emission}>{MODE[info.emission]}</p>}
           <div className="mt-3 grid grid-cols-2 gap-2 text-[13px]">
+            <div className="col-span-2 flex flex-wrap items-center gap-2 rounded-md bg-hover px-2 py-1.5" data-certificate-source={source?.status ?? "unknown"}>
+              <span className="font-semibold text-strong">Certificado A1 do StarChef:</span>
+              {source?.status === "ok" && source.until ? <Tag tone="success">válido até {new Date(source.until).toLocaleDateString("pt-BR")}</Tag> : <Tag tone={source?.status === "ok" ? "success" : "warning"}>{SOURCE[source?.status ?? "unknown"]}</Tag>}
+              {source?.at && <span className="text-[12px] text-muted">recebido em {new Date(source.at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}</span>}
+              <Button variant="ghost" size="sm" icon="pi pi-cloud-download" className="ml-auto" loading={fetching} title="Só gerente ou administrador" onClick={() => void download()}>Baixar do StarChef</Button>
+              {source?.message && <p className="w-full text-[12px] text-warning-text">{source.message}</p>}
+            </div>
             <div className="col-span-2 flex items-end gap-2">
               <Button variant="secondary" icon="pi pi-file" onClick={() => void pick()}>{cert ?? "Escolher certificado A1 (.pfx)"}</Button>
               <label className="flex-1">Senha do certificado<Input type="password" autoComplete="off" aria-label="Senha do certificado" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
             </div>
-            <p className="col-span-2 text-[12px] text-muted">O certificado e a senha vão para o Comunicador Fiscal e ficam só nele. O CSC{kit.cscId ? ` (ID ${kit.cscId})` : ""} vem do cadastro fiscal do StarChef e vai junto em cada nota.</p>
+            <p className="col-span-2 text-[12px] text-muted">Sem o A1 no StarChef, escolha o arquivo aqui. O certificado e a senha vão para o Comunicador Fiscal e ficam só nele. O CSC{kit.cscId ? ` (ID ${kit.cscId})` : ""} vem do cadastro fiscal do StarChef e vai junto em cada nota.</p>
             <label>Série deste terminal<Input aria-label="Série" value={series} inputMode="numeric" disabled={info?.seriesFromServer} title={info?.seriesFromServer ? "Dada pelo StarChef: só deste PDV" : undefined} onChange={(e) => setSeries(e.target.value)} /></label>
             <label>Próximo número<Input aria-label="Próximo número" value={next} inputMode="numeric" onChange={(e) => setNext(e.target.value)} /></label>
             <p className="col-span-2 text-[12px] text-muted">{info?.seriesFromServer

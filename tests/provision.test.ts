@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { ApiError, OfflineError } from "../src/main/backend/api.ts";
+import type { ApiClient } from "../src/main/backend/api.ts";
+import { open } from "../src/main/database/index.ts";
+import type { Answer, FiscalTransport } from "../src/main/fiscal/communicator.ts";
+import { type FiscalKit, saveKit } from "../src/main/fiscal/kit.ts";
+import { certificateState, provisionCertificate } from "../src/main/fiscal/provision.ts";
+
+const KIT = { restaurantId: "r", environment: "2", crt: "1", cscId: "1", offlineContingency: true, ibsCbs: false, backendSeries: [], provider: "acbrlib", portalUrl: "", defaultProfile: null, fetchedAt: "", configId: "cfg-1",
+  issuer: { cnpj: "11222333000181", ie: "1", legalName: "LOJA", tradeName: "Loja", street: "R", number: "1", district: "C", city: "Rio", cityIbge: "3304557", uf: "RJ", zip: "22010000" }, profiles: {} } as unknown as FiscalKit;
+const A1 = { configurado: true, mudou: true, sha256: "aa11", vence_em: "2027-03-01T00:00:00Z", pfx_base64: "UEZY", senha: "s3nh@" };
+
+function rig(o: { present?: boolean; server?: (path: string) => unknown; accept?: boolean } = {}) {
+  const h = open(":memory:");
+  saveKit(h, KIT);
+  const gets: string[] = [], pushed: Record<string, unknown>[] = [];
+  let present = o.present ?? false;
+  const api = { request: async (_m: string, path: string) => {
+    gets.push(path);
+    const r = o.server ? o.server(path) : A1;
+    if (r instanceof Error) throw r;
+    return r;
+  } } as unknown as ApiClient;
+  const ans = (status: number, data: Record<string, unknown>): Answer => ({ status, data, trusted: true, notSent: false });
+  const transport: FiscalTransport = {
+    health: async () => ({ ok: true, engine: "acbrlib", message: "" }),
+    call: async (path, body) => {
+      if (path === "/v1/config/ler") return ans(200, { emitentes: present ? [{ cnpj: "11.222.333/0001-81", certificado: { presente: true, vence_em: "2027-03-01" } }] : [] });
+      if (path === "/v1/config/emitente") {
+        pushed.push(body);
+        if (o.accept === false) return ans(422, { erro: "configuracao", mensagem: "Senha do certificado inválida." });
+        present = true;
+        return ans(200, {});
+      }
+      return ans(404, {});
+    },
+  };
+  const run = (manager: boolean, force = false) => provisionCertificate({ h, api, transport, manager, operatorId: "u1", force });
+  const audits = () => (h.raw.prepare("SELECT action, detail FROM audit_logs WHERE action LIKE 'fiscal.certificate%'").all() as { action: string; detail: string }[]);
+  return { h, gets, pushed, run, audits };
+}
+
+test("gerente no caixa: o A1 do StarChef vai direto ao comunicador; aqui fica só a impressão digital", async () => {
+  const r = rig();
+  const s = await r.run(true);
+  assert.equal(s.status, "ok");
+  assert.deepEqual(r.gets, ["/fiscal/config/cfg-1/desktop-certificate/"], "sem o A1 no comunicador, não diz que tem");
+  assert.deepEqual(r.pushed, [{ cnpj: "11222333000181", certificado: { pfx_base64: "UEZY", senha: "s3nh@" } }]);
+  assert.equal(s.sha256, "aa11");
+  const saved = JSON.stringify(r.h.raw.prepare("SELECT value FROM settings WHERE key='fiscal.certificate'").get());
+  assert.ok(!saved.includes("UEZY") && !saved.includes("s3nh@"), "nem o arquivo nem a senha ficam no banco");
+  assert.ok(!JSON.stringify(r.audits()).includes("s3nh@"));
+  assert.equal(r.audits()[0]!.action, "fiscal.certificate_provisioned");
+});
+
+test("A1 igual ao do StarChef: pergunta com a impressão digital e não tira outra cópia", async () => {
+  const r = rig({ server: (p) => (p.includes("tenho=aa11") ? { configurado: true, mudou: false, sha256: "aa11", vence_em: A1.vence_em } : A1) });
+  await r.run(true);
+  r.pushed.length = 0;
+  const s = await r.run(true);
+  assert.equal(s.status, "ok");
+  assert.equal(r.gets.at(-1), "/fiscal/config/cfg-1/desktop-certificate/?tenho=aa11");
+  assert.equal(r.pushed.length, 0);
+});
+
+test("comunicador reinstalado (sem o emitente) com a impressão digital guardada: baixa de novo", async () => {
+  const r = rig();
+  await r.run(true);
+  const fresh = rig({ present: false });
+  fresh.h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('fiscal.certificate',?, 't')").run(JSON.stringify({ status: "ok", sha256: "aa11" }));
+  await fresh.run(true);
+  assert.deepEqual(fresh.gets, ["/fiscal/config/cfg-1/desktop-certificate/"], "sem ?tenho: o comunicador não tem");
+  assert.equal(fresh.pushed.length, 1);
+});
+
+test("operador de caixa não baixa o A1: sem ele no comunicador, pede um gerente; com ele, segue", async () => {
+  const sem = rig();
+  const s = await sem.run(false);
+  assert.equal(s.status, "needs_manager");
+  assert.deepEqual(sem.gets, []);
+  const com = rig({ present: true });
+  assert.equal((await com.run(false)).status, "ok");
+  assert.deepEqual(com.gets, []);
+});
+
+test("StarChef antigo (sem a rota), sem A1 cadastrado, sem rede e comunicador que recusa", async () => {
+  assert.equal((await rig({ server: () => new ApiError(404, "Not found") }).run(true)).status, "old_server");
+  assert.equal((await rig({ server: () => ({ configurado: false }) }).run(true)).status, "not_configured");
+  const off = rig({ server: () => new OfflineError("sem rede") });
+  assert.equal((await off.run(true)).status, "unknown", "sem rede nada muda");
+  const bad = rig({ accept: false });
+  const s = await bad.run(true);
+  assert.equal(s.status, "refused");
+  assert.match(s.message, /Senha do certificado inválida/);
+  assert.equal(bad.audits()[0]!.action, "fiscal.certificate_refused");
+  assert.equal(certificateState(bad.h).sha256, null, "o que não entrou no comunicador não fica como recebido");
+});

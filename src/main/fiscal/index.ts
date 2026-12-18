@@ -1,6 +1,9 @@
-/** Liga o módulo fiscal ao app: conexão com o Comunicador Fiscal aberto neste PC, IPC e fila. */
+/**
+ * Liga o módulo fiscal ao app: o Comunicador Fiscal deste PC (o que vem no instalador, aberto e cuidado aqui, ou um
+ * instalado à parte, pelo endereço e token), o certificado A1 que vem do StarChef, IPC e fila.
+ */
 import { readFileSync, statSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 
 import { app, type BrowserWindow, dialog } from "electron";
 
@@ -18,6 +21,8 @@ import { exportXml } from "./export.ts";
 import { folderState, setFolder, syncFolder } from "./folder.ts";
 import { documentsPage, getDoc } from "./documents.ts";
 import { answerRedo } from "./redo.ts";
+import { managedExe, ManagedCommunicator } from "./managed.ts";
+import { certificateState, provisionCertificate } from "./provision.ts";
 import { FiscalService } from "./service.ts";
 import { CommercialSync } from "../sync/commercial.ts";
 
@@ -26,18 +31,28 @@ const MAX_PFX = 200_000;
 export function startFiscal(handle: Register, session: SessionService, window: () => BrowserWindow | null, onProgress: (h: Handle) => void) {
   // Certificado e comunicador por variável só existem fora do app instalado (testes).
   const dev = (name: string) => (app.isPackaged ? undefined : process.env[name]);
-  // O Comunicador Fiscal é aberto à parte neste PC; aqui fica só onde ele está e o token (cofre do Windows).
-  let connection: Connection | null = dev("STARCHEF_E2E_FISCAL_URL") ? { url: dev("STARCHEF_E2E_FISCAL_URL")!, token: dev("STARCHEF_E2E_FISCAL_TOKEN") ?? "" } : null;
-  const loaded = connection ? Promise.resolve() : sealed.get(SECRET).then((v) => {
-    const c = v ? (JSON.parse(v) as Partial<Connection>) : {};
-    connection = { url: typeof c.url === "string" ? c.url : DEFAULT_URL, token: typeof c.token === "string" ? c.token : "" };
-  }).catch(() => { connection = { url: DEFAULT_URL, token: "" }; });
-  const transport = new ExternalCommunicator(() => connection);
   const notify = () => {
     if (session.info()) onProgress(session.handle());
     const w = window();
     if (w && !w.isDestroyed()) w.webContents.send("fiscal:change");
   };
+  // O comunicador que vem no instalador: aberto escondido, só neste PC, com token gerado na primeira vez. É o padrão.
+  // "Outro comunicador" (instalado à parte, endereço e token na F8) continua valendo: quem já usava, segue nele.
+  const managed = new ManagedCommunicator({
+    exe: managedExe({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath(), override: dev("STARCHEF_FISCAL_EXE") }),
+    dataDir: join(app.getPath("userData"), "comunicador"), simulator: dev("STARCHEF_FISCAL_SIMULADOR") === "1", onChange: () => notify(),
+  });
+  let mode: "managed" | "external" = "external";
+  let connection: Connection | null = dev("STARCHEF_E2E_FISCAL_URL") ? { url: dev("STARCHEF_E2E_FISCAL_URL")!, token: dev("STARCHEF_E2E_FISCAL_TOKEN") ?? "" } : null;
+  const loaded = connection ? Promise.resolve() : sealed.get(SECRET).then((v) => {
+    const c = v ? (JSON.parse(v) as Partial<Connection> & { mode?: unknown }) : {};
+    connection = { url: typeof c.url === "string" ? c.url : DEFAULT_URL, token: typeof c.token === "string" ? c.token : "" };
+    // Sem nada guardado (instalação nova) vale o embutido; quem já tinha endereço e token continua no dele.
+    mode = c.mode === "managed" || (c.mode !== "external" && !connection.token && managed.installed) ? "managed" : "external";
+  }).catch(() => { connection = { url: DEFAULT_URL, token: "" }; mode = managed.installed ? "managed" : "external"; })
+    .then(() => { if (mode === "managed") void managed.start(); });
+  const transport = new ExternalCommunicator(() => (mode === "managed" ? managed.connection() : connection));
+  const remember = () => sealed.set(SECRET, JSON.stringify({ mode, url: connection?.url ?? DEFAULT_URL, token: connection?.token ?? "" }));
   // "SEFAZ simulada" é uma opção do comunicador: nota dele não é nota, não vai ao StarChef nem sai em produção.
   let simulated = false;
   const service = new FiscalService({ transport, get allowProduction() { return app.isPackaged && !simulated; }, onChange: notify,
@@ -65,7 +80,7 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     if (ok === up) return;
     up = ok;
     notify();
-    if (ok) { kick(); sefaz(); }
+    if (ok) { kick(); sefaz(); void provision(); }
   };
   void watch();
   const watchTimer = setInterval(() => void watch(), 10_000);
@@ -85,7 +100,23 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     catch (e) { console.error("[fiscal] refazer pedido pela retaguarda", e instanceof Error ? e.message : "erro"); }
     finally { asking = false; }
   };
-  const redoTimer = setInterval(() => void redo(), 60_000);
+  const redoTimer = setInterval(() => { void redo(); void provision(); }, 60_000);
+
+  // O A1 vem do StarChef (`provision.ts`): ao entrar um gerente, quando o comunicador sobe e a cada 15 min. Só no caixa
+  // que emite, ou quando pedido na F8 (`force`).
+  let provisioning: Promise<unknown> | null = null, lastCheck = { at: 0, user: "" };
+  const provision = (force = false): Promise<unknown> => {
+    const c = session.context(), info = session.info();
+    if (!c || info?.mode !== "online" || provisioning) return provisioning ?? Promise.resolve();
+    if (!force && !service.terminal(c.h).enabled) return Promise.resolve();
+    if (!force && lastCheck.user === info.userId && Date.now() - lastCheck.at < 15 * 60_000) return Promise.resolve();
+    lastCheck = { at: Date.now(), user: info.userId };
+    provisioning = provisionCertificate({ h: c.h, api: c.api, transport, manager: session.canDiscount, operatorId: session.operatorId, force })
+      .then(() => notify())
+      .catch((e: unknown) => console.error("[fiscal] certificado do StarChef", e instanceof Error ? e.message : "erro"))
+      .finally(() => { provisioning = null; });
+    return provisioning;
+  };
 
   // O certificado escolhido fica SÓ na memória do processo principal, até salvar ou sair.
   let pfx: Buffer | null = null;
@@ -109,7 +140,44 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     await loaded;
     const h = session.handle(), c = deep === true ? session.context() : null;
     if (c && session.info()?.mode === "online") await CommercialSync.cloudNotes(h, c.api).catch(() => undefined);
-    return { ...(await service.info(h, deep === true)), communicator: { url: connection?.url ?? DEFAULT_URL, token: Boolean(connection?.token) }, xmlFolder: folderState(h) };
+    const base = await service.info(h, deep === true);
+    // Embutido fora do ar: o motivo é o dele (abrindo, caiu), não "abra o Comunicador Fiscal".
+    if (mode === "managed" && !base.emitter.ok && managed.state.state !== "running") {
+      base.emitter = { ...base.emitter, message: managed.state.message || (managed.state.state === "starting" ? "O Comunicador Fiscal do StarChef está abrindo…" : "O Comunicador Fiscal do StarChef está fechado: use Reparar em F8 › Nota fiscal.") };
+    }
+    return { ...base, communicator: { url: connection?.url ?? DEFAULT_URL, token: Boolean(connection?.token) }, xmlFolder: folderState(h),
+      managed: { available: managed.installed, active: mode === "managed", ...managed.state, log: deep === true ? managed.log.slice(-20) : [] },
+      certificateSource: certificateState(h) };
+  }));
+  /** Qual comunicador este PC usa: o que vem no StarChef ("managed") ou outro, pelo endereço e token ("external"). */
+  handle("fiscal:communicator-mode", (next: unknown) => resultAsync(async () => {
+    session.handle();
+    await loaded;
+    if (next !== "managed" && next !== "external") throw new DomainError("Escolha o comunicador do StarChef ou outro.");
+    if (next === "managed" && !managed.installed) throw new DomainError("O Comunicador Fiscal não veio nesta instalação. Reinstale o StarChef Desktop.");
+    mode = next;
+    await remember();
+    if (mode === "managed") await managed.start(); else await managed.stop();
+    up = null;
+    void watch();
+    return transport.health();
+  }));
+  /** "Reparar": fecha e abre de novo o comunicador embutido. */
+  handle("fiscal:repair", () => resultAsync(async () => {
+    session.handle();
+    if (mode !== "managed") throw new DomainError("Este PC usa outro comunicador: reabra-o por fora.");
+    await managed.restart();
+    up = null;
+    void watch();
+    return transport.health();
+  }));
+  /** Baixa (de novo) o A1 do StarChef para o comunicador. Só gerente ou administrador. */
+  handle("fiscal:certificate", () => resultAsync(async () => {
+    const h = session.handle();
+    if (!session.canDiscount) throw new DomainError("Só gerente ou administrador baixa o certificado do StarChef para este caixa.");
+    if (session.info()?.mode !== "online") throw new DomainError("Sem conexão com o StarChef: tente com a internet.");
+    await provision(true);
+    return certificateState(h);
   }));
   /** Pasta onde os XMLs são gravados sozinhos (MMAAAA\dia). `clear` para de gravar; o que já está lá fica. */
   handle("fiscal:xml-folder", (input: { clear?: unknown }) => resultAsync(async () => {
@@ -135,9 +203,10 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     let url: string;
     try { url = normalizeUrl(typeof input?.url === "string" ? input.url : ""); } catch (e) { throw new DomainError(e instanceof Error ? e.message : "Endereço inválido."); }
     const typed = typeof input?.token === "string" ? input.token.trim().slice(0, 300) : "";
-    const next = { url, token: typed || connection?.token || "" };
-    await sealed.set(SECRET, JSON.stringify(next));
-    connection = next;
+    connection = { url, token: typed || connection?.token || "" };
+    mode = "external";
+    await remember();
+    await managed.stop();
     const h = await transport.health();
     up = null;
     void watch();
@@ -145,6 +214,8 @@ export function startFiscal(handle: Register, session: SessionService, window: (
   }));
   handle("fiscal:save", (input: FiscalSetup) => resultAsync(async () => {
     const text = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
+    // Ligar a emissão sem escolher arquivo: o A1 vem do StarChef (gerente logado), antes de conferir que ele existe.
+    if (input?.enabled === true && !pfx && session.canDiscount) await provision(true);
     await service.configure(session.handle(), { password: text(input?.password, 200), cscToken: text(input?.cscToken, 100), cscId: text(input?.cscId, 10), series: input?.series, nextNumber: input?.nextNumber, enabled: input?.enabled === true }, pfx, session.operatorId);
     pfx = null;
     kick();
@@ -201,6 +272,7 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     simulated: () => simulated,
     clear() { pfx = null; },
     stop() {
+      void managed.stop();
       clearInterval(timer);
       clearInterval(sefazTimer);
       clearInterval(redoTimer);

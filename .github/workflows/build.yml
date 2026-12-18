@@ -62,6 +62,8 @@ jobs:
         env:
           # sem certificado de código: não tenta assinar
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          # scripts/comunicador.mjs consulta o Release do Comunicador Fiscal pela API do GitHub
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Guardar os arquivos
         uses: actions/upload-artifact@v4

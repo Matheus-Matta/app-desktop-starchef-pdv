@@ -1,0 +1,239 @@
+/**
+ * O Comunicador Fiscal que vem no instalador do StarChef Desktop (Windows e Linux): o mesmo `AcbrFiscal[.exe]` do
+ * app-fiscal-acbr (o que o desktop dele e o serviço Windows abrem), aberto aqui como processo filho, escondido, só
+ * neste computador (127.0.0.1). Ninguém digita porta nem token: o token e a chave do cofre dele são gerados na
+ * primeira vez, ficam no `.env` da pasta de dados dele (legível só por este usuário), e o PDV lê de lá.
+ *
+ * Portado de `desktop/src/main/servidor.js` do app-fiscal-acbr: as mesmas regras de `.env`, de comunicador órfão (o
+ * PDV foi fechado à força e ele ficou segurando a porta) e de reabrir quando cai (no máximo 5 vezes por minuto).
+ * Porta: 8031 (a 8030 é a do Comunicador instalado à parte, que pode continuar existindo); ocupada, a próxima livre.
+ */
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { basename, dirname, join } from "node:path";
+
+import type { Connection } from "./communicator.ts";
+
+export const MANAGED_PORT = 8031;
+const RESTARTS_PER_MINUTE = 5;
+const MAX_LINES = 200;
+export const EXE_NAME = process.platform === "win32" ? "AcbrFiscal.exe" : "AcbrFiscal";
+
+export type ManagedState = { state: "off" | "starting" | "running" | "error"; message: string; version: string | null; port: number | null };
+
+/** Mesmas regras do `ler_env` do comunicador: o valor vai inteiro, até o "=" do base64. */
+export function readEnv(file: string): Record<string, string> {
+  if (!existsSync(file)) return {};
+  const out: Record<string, string> = {};
+  for (const raw of readFileSync(file, "utf8").replace(/^﻿/, "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#") || !line.includes("=")) continue;
+    const i = line.indexOf("=");
+    out[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  }
+  return out;
+}
+
+export function writeEnv(file: string, values: Record<string, string>) {
+  mkdirSync(dirname(file), { recursive: true });
+  const body = "# Gravado pelo StarChef Desktop (Comunicador Fiscal embutido). Mesmo formato do .env do comunicador.\n"
+    + Object.entries(values).map(([k, v]) => `${k}=${String(v ?? "").replace(/[\r\n]/g, "")}`).join("\n") + "\n";
+  const tmp = `${file}.novo`;
+  writeFileSync(tmp, body, { encoding: "utf8", mode: 0o600 });
+  renameSync(tmp, file);
+}
+
+export function portFree(port: number, host = "127.0.0.1"): Promise<boolean> {
+  return new Promise((resolve) => {
+    const s = createServer();
+    s.once("error", () => resolve(false));
+    s.once("listening", () => s.close(() => resolve(true)));
+    s.listen(port, host);
+  });
+}
+
+/** O PID ainda é um processo com este executável? (o PID pode ter sido reaproveitado) */
+function sameImage(pid: number, name: string): boolean {
+  try {
+    if (process.platform === "win32") {
+      return execFileSync("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { encoding: "utf8", windowsHide: true }).toLowerCase().includes(`"${name.toLowerCase()}"`);
+    }
+    const cmd = readFileSync(`/proc/${pid}/comm`, "utf8").trim();
+    return name.startsWith(cmd);
+  } catch {
+    return false;
+  }
+}
+
+export type ManagedOptions = {
+  /** O AcbrFiscal[.exe]; a pasta dele tem a ACBrLib (lib/) ao lado. */
+  exe: string;
+  /** ACBR_DATA_DIR: .env, cofre dos emitentes, log. Fora da pasta do programa (a atualização troca a pasta). */
+  dataDir: string;
+  /** Testes: abre outro programa no lugar do AcbrFiscal (um comunicador falso pelo node). */
+  command?: string;
+  args?: string[];
+  simulator?: boolean;
+  onChange?: (s: ManagedState) => void;
+  /** Espera pelo /health a cada tentativa (testes encurtam). */
+  readyTimeoutMs?: number;
+};
+
+export class ManagedCommunicator {
+  private child: ChildProcess | null = null;
+  private stopping = false;
+  private restarts: number[] = [];
+  private lines: string[] = [];
+  private status: ManagedState = { state: "off", message: "", version: null, port: null };
+  private readonly o: ManagedOptions;
+  constructor(o: ManagedOptions) { this.o = o; }
+
+  get envFile() { return join(this.o.dataDir, ".env"); }
+  private get pidFile() { return join(this.o.dataDir, "comunicador.pid"); }
+  get installed() { return existsSync(this.o.exe); }
+  get state(): ManagedState { return this.status; }
+  get log(): string[] { return [...this.lines]; }
+
+  /** A versão que veio no instalador (o script de empacotamento grava `versao.txt` ao lado do executável). */
+  get version(): string | null {
+    try { return readFileSync(join(dirname(this.o.exe), "versao.txt"), "utf8").trim() || null; } catch { return null; }
+  }
+
+  /** Endereço e token de agora (o token sai do .env dele). null se ainda não subiu. */
+  connection(): Connection | null {
+    const env = readEnv(this.envFile);
+    return env.ACBRLIB_TOKEN && env.ACBR_PORT ? { url: `http://127.0.0.1:${env.ACBR_PORT}`, token: env.ACBRLIB_TOKEN } : null;
+  }
+
+  private set(state: ManagedState["state"], message = "") {
+    this.status = { state, message, version: this.version, port: Number(readEnv(this.envFile).ACBR_PORT) || null };
+    this.o.onChange?.(this.status);
+  }
+
+  private record(text: unknown) {
+    for (const l of String(text).split(/\r?\n/)) {
+      if (!l.trim()) continue;
+      this.lines.push(l);
+      if (this.lines.length > MAX_LINES) this.lines.shift();
+    }
+  }
+
+  /** Lê o .env; gera token e chave do cofre na primeira vez. Porta: a gravada, se livre; senão 8031 ou a próxima livre. */
+  private async ensureEnv(): Promise<Record<string, string>> {
+    const now = readEnv(this.envFile);
+    let port = Number(now.ACBR_PORT) || MANAGED_PORT;
+    if (!(await portFree(port))) {
+      port = 0;
+      for (let p = MANAGED_PORT; p < MANAGED_PORT + 50 && !port; p++) if (await portFree(p)) port = p;
+      if (!port) throw new Error(`Nenhuma porta livre entre ${MANAGED_PORT} e ${MANAGED_PORT + 49} neste computador.`);
+    }
+    const values = {
+      ...now,
+      ACBR_MODO: "local",
+      ACBRLIB_TOKEN: now.ACBRLIB_TOKEN || randomBytes(32).toString("base64url"),
+      ACBR_CHAVE_COFRE: now.ACBR_CHAVE_COFRE || randomBytes(32).toString("base64"),
+      ACBR_ALLOWED_ORIGINS: "",
+      ACBR_SIMULADOR: this.o.simulator ? "1" : "0",
+      ACBR_PORT: String(port),
+      ACBR_HOST: "127.0.0.1", // nunca a rede da loja: a configuração e a emissão são só deste PC
+    };
+    writeEnv(this.envFile, values);
+    return values;
+  }
+
+  /** O PDV foi encerrado à força e o comunicador ficou aberto, segurando a porta. */
+  private async killOrphan() {
+    let pid: number;
+    try { pid = Number(readFileSync(this.pidFile, "utf8")); } catch { return; }
+    rmSync(this.pidFile, { force: true });
+    const name = basename(this.o.exe);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || !sameImage(pid, name)) return;
+    this.record(`--- encerrando o comunicador anterior que ficou aberto (PID ${pid}) ---`);
+    try { process.kill(pid); } catch { return; }
+    for (let i = 0; i < 20 && sameImage(pid, name); i++) await new Promise((r) => setTimeout(r, 250));
+  }
+
+  async start(): Promise<void> {
+    if (this.child) return;
+    if (!this.installed) return this.set("error", `O Comunicador Fiscal não veio nesta instalação (${this.o.exe}). Reinstale o StarChef Desktop.`);
+    this.stopping = false;
+    this.set("starting");
+    let env: Record<string, string>;
+    try {
+      mkdirSync(this.o.dataDir, { recursive: true });
+      await this.killOrphan();
+      env = await this.ensureEnv();
+    } catch (e) {
+      return this.set("error", e instanceof Error ? e.message : "Não deu para preparar o comunicador.");
+    }
+    // Nada de ACBR_* herdado do sistema: vale só o .env da pasta dele.
+    const inherited = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^ACBR/i.test(k)));
+    const child = spawn(this.o.command ?? this.o.exe, this.o.args ?? [], {
+      env: { ...inherited, ACBR_DATA_DIR: this.o.dataDir, PYTHONIOENCODING: "utf-8" },
+      cwd: dirname(this.o.exe), windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+    });
+    this.child = child;
+    if (child.pid) writeFileSync(this.pidFile, String(child.pid));
+    child.stdout?.on("data", (d) => this.record(d));
+    child.stderr?.on("data", (d) => this.record(d));
+    child.on("error", (e) => this.record(`erro ao abrir: ${e.message}`));
+    child.on("exit", (code) => this.exited(child, code));
+    await this.waitReady(child, Number(env.ACBR_PORT));
+  }
+
+  private async waitReady(child: ChildProcess, port: number) {
+    const until = Date.now() + (this.o.readyTimeoutMs ?? 30_000);
+    while (this.child === child && Date.now() < until) {
+      try {
+        const r = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1500) });
+        if (r.status > 0) { if (this.child === child) this.set("running"); return; }
+      } catch { /* ainda subindo */ }
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    if (this.child === child) this.set("error", "O comunicador abriu, mas não respondeu em 30 s.");
+  }
+
+  private exited(child: ChildProcess, code: number | null) {
+    if (this.child !== child) return;
+    this.child = null;
+    rmSync(this.pidFile, { force: true });
+    this.record(`--- comunicador encerrou (código ${code}) ---`);
+    if (this.stopping) return this.set("off");
+    const now = Date.now();
+    this.restarts = this.restarts.filter((t) => now - t < 60_000);
+    if (this.restarts.length >= RESTARTS_PER_MINUTE) {
+      return this.set("error", `O comunicador caiu ${RESTARTS_PER_MINUTE} vezes em 1 minuto. Último registro: ${this.lines.slice(-3).join(" | ")}`);
+    }
+    this.restarts.push(now);
+    this.set("starting", "O comunicador caiu; reabrindo…");
+    setTimeout(() => { if (!this.child && !this.stopping) void this.start(); }, 2000).unref();
+  }
+
+  /** Fecha o comunicador (ao sair do PDV). Espera até 5 s. */
+  stop(): Promise<void> {
+    this.stopping = true;
+    const child = this.child;
+    if (!child) { this.set("off"); return Promise.resolve(); }
+    return new Promise((resolve) => {
+      const t = setTimeout(resolve, 5000);
+      child.once("exit", () => { clearTimeout(t); resolve(); });
+      child.kill();
+    });
+  }
+
+  /** "Reparar": fecha, zera o limite de quedas e abre de novo. */
+  async restart() {
+    await this.stop();
+    this.restarts = [];
+    await this.start();
+  }
+}
+
+/** Onde o comunicador embutido fica: ao lado do app instalado; no desenvolvimento, em resources/comunicador/<sistema>. */
+export function managedExe(o: { packaged: boolean; resourcesPath: string; appPath: string; override?: string }): string {
+  if (o.override) return o.override;
+  if (o.packaged) return join(o.resourcesPath, "comunicador", EXE_NAME);
+  return join(o.appPath, "resources", "comunicador", process.platform === "win32" ? "win" : "linux", EXE_NAME);
+}

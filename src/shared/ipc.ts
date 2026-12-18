@@ -132,7 +132,13 @@ export type FiscalStatusInfo = {
   communicator?: { url: string; token: boolean };
   /** Pasta onde os XMLs são gravados sozinhos (MMAAAA\dia); `pending` = ainda não gravados. */
   xmlFolder?: XmlFolder;
+  /** O Comunicador Fiscal que vem no instalador: se veio, se é o que este PC usa e como ele está. */
+  managed?: ManagedCommunicatorInfo;
+  /** O A1 que veio do StarChef (só a impressão digital e a validade; o arquivo e a senha nunca chegam à tela). */
+  certificateSource?: CertificateSource;
 };
+export type ManagedCommunicatorInfo = { available: boolean; active: boolean; state: "off" | "starting" | "running" | "error"; message: string; version: string | null; port: number | null; log: string[] };
+export type CertificateSource = { status: "ok" | "needs_manager" | "not_configured" | "old_server" | "refused" | "unknown"; message: string; sha256: string | null; until: string | null; at: string | null };
 export type XmlFolder = { path: string | null; pending: number; error: string | null };
 
 export type Command = { id: string; number: string; code: string; occupied: boolean; customer: string; table: string | null; tableId: string | null; items: number; totalCents: number; /** Sem servidor: só o que foi lançado aqui. */ offline?: boolean };
@@ -349,6 +355,12 @@ export interface StarchefBridge {
     retry(documentId: string): Promise<Result<null>>;
     /** Todas as recusadas e bloqueadas, com o cadastro de agora. A que não dá para refazer fica, com o motivo. */
     retryAll(): Promise<Result<FiscalRedoAll>>;
+    /** Usa o comunicador que vem no StarChef ("managed") ou outro, pelo endereço e token ("external"). */
+    communicatorMode(mode: "managed" | "external"): Promise<Result<FiscalStatusInfo["emitter"]>>;
+    /** Fecha e abre de novo o comunicador embutido. */
+    repair(): Promise<Result<FiscalStatusInfo["emitter"]>>;
+    /** Baixa (de novo) o A1 do StarChef para o comunicador. Só gerente ou administrador. */
+    certificate(): Promise<Result<CertificateSource>>;
     /** As notas deste terminal, em páginas. */
     documents(q: FiscalDocQuery): Promise<Result<FiscalDocPage>>;
     /** Números sem nota desta loja e os pedidos já feitos. */

@@ -3,3 +3,5 @@ out
 dist
 *.log
 .tmp-*
+# o Comunicador Fiscal que vai no instalador (scripts/comunicador.mjs)
+resources/comunicador

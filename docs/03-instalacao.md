@@ -6,7 +6,7 @@
 2. Na tela de entrada, confira o servidor em **Configurar servidor**. O primeiro acesso precisa de internet; depois vale offline por 7 dias.
 3. O operador precisa estar vinculado a um caixa no StarChef. Abra o caixa com **F6**.
 4. **F8 › Equipamentos**: balança, impressora, gaveta e leitor (ver `04-equipamentos.md`).
-5. **F8 › Nota fiscal**: deixe o Comunicador Fiscal instalado e aberto neste PC; nele vão só o certificado A1 e a senha. O CSC e o resto vêm do StarChef. Sem o comunicador, a nota é pedida à nuvem do StarChef.
+5. **F8 › Nota fiscal**: o Comunicador Fiscal vem no instalador e o PDV o abre sozinho (porta 8031 ou a próxima livre, só neste PC). Na primeira vez que um **gerente** entra neste caixa, o PDV baixa o certificado A1 cadastrado no StarChef e o grava no comunicador; o CSC e o resto também vêm do StarChef. Sem gerente, F8 mostra "Falta um gerente entrar neste caixa". Precisa do StarChef 3.2.21 ou mais novo; num mais antigo, escolha o A1 e a senha à mão. Quem usa um comunicador instalado à parte escolhe **Outro, instalado à parte** e informa endereço e token. Sem comunicador, a nota é pedida à nuvem do StarChef.
 6. **F8 › Cozinha**: cozinha, se este terminal imprimir pedidos.
 
 Os dados ficam em `%APPDATA%` e não são apagados ao desinstalar. Antes de cada mudança de banco e uma vez por dia é feita uma cópia em `backups`, na pasta da loja.
