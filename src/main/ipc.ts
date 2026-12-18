@@ -12,6 +12,7 @@ import { cancelSale, type NoteCanceller, recentSales, saleDetail } from "./servi
 import { busyMessage, type CancelInput } from "../shared/ipc.ts";
 import * as commands from "./services/commands.ts";
 import * as tables from "./services/tableOrders.ts";
+import { quickScaleInfo, weighInto } from "./services/quickScale.ts";
 import { checkCoupon, refreshCoupons, suggestCoupons } from "./services/coupons.ts";
 import { getOrder, listOrders, refreshOrders } from "./services/orders.ts";
 import { report } from "./services/reports.ts";
@@ -45,7 +46,7 @@ export async function resultAsync<T>(fn: () => Promise<T>): Promise<Result<T>> {
   }
 }
 
-export function registerBusinessIpc(handle: Register, session: SessionService, hooks: { cashPaper?: { auto(d: cash.CashDocData): void; print(d: cash.CashDocData): Promise<void> }; seal?: (saleId: string, secret: string) => Promise<void>; onSale: (h: Handle, sale: Sale) => void; afterSale: (saleId: string) => void; cancelNote: NoteCanceller; printText?: (text: string) => void; printCommand: commands.OfflineTicket; printTable: tables.TablePrint; sync: CommercialSync }) {
+export function registerBusinessIpc(handle: Register, session: SessionService, hooks: { quickScale?: { scaleId: () => string | null; print: (text: string) => Promise<void> }; cashPaper?: { auto(d: cash.CashDocData): void; print(d: cash.CashDocData): Promise<void> }; seal?: (saleId: string, secret: string) => Promise<void>; onSale: (h: Handle, sale: Sale) => void; afterSale: (saleId: string) => void; cancelNote: NoteCanceller; printText?: (text: string) => void; printCommand: commands.OfflineTicket; printTable: tables.TablePrint; sync: CommercialSync }) {
   const db = () => session.handle();
   const who = () => session.operatorId;
   const push = () => void hooks.sync.run().catch((e: unknown) => console.error("[sync]", e));
@@ -145,6 +146,17 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
   handle("commands:find", (code: unknown) => resultAsync(() => commands.findCommand(ctx(), code)));
   handle("commands:items", (id: unknown) => resultAsync(() => commands.commandItems(ctx(), id)));
   handle("commands:launch", (id: unknown, i: { productId?: unknown; qtyMilli?: unknown; options?: unknown }) => resultAsync(() => later(commands.launch(ctx(), id, { productId: i?.productId, qtyMilli: i?.qtyMilli, options: i?.options == null ? null : parseOptions(i.options) }))));
+  // Balança Rápida: lança a pesagem na comanda e imprime a etiqueta. Papel que não saiu não desfaz o lançamento.
+  handle("quick-scale:info", () => resultAsync(async () => quickScaleInfo(db(), hooks.quickScale?.scaleId() ?? null)));
+  handle("quick-scale:weigh", (i: Record<string, unknown> | null) => resultAsync(async () => {
+    const r = await later(weighInto(ctx(), { weighingId: i?.weighingId, code: i?.code, grams: i?.grams, tareGrams: i?.tareGrams, productId: i?.productId }, hooks.quickScale?.scaleId() ?? null));
+    let printError: string | null = null;
+    if (r.label) {
+      try { await (hooks.quickScale?.print(r.label) ?? Promise.reject(new DomainError("Sem impressora."))); }
+      catch (e) { printError = e instanceof Error ? e.message : "A etiqueta não saiu."; }
+    }
+    return { command: r.command, duplicate: r.duplicate, printError };
+  }));
   handle("commands:kitchen", (id: unknown) => resultAsync(() => later(commands.sendToKitchen(ctx(), id, hooks.printCommand))));
   handle("commands:note", (id: unknown, item: unknown, note: unknown) => resultAsync(() => later(commands.editNote(ctx(), id, item, note))));
   handle("commands:void", (id: unknown, item: unknown, i: { reason?: unknown; cashPassword?: unknown }) => resultAsync(() => later(none(commands.voidItem(ctx(), id, item, { reason: i?.reason, cashPassword: i?.cashPassword })))));

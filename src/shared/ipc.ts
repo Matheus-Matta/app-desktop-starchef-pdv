@@ -38,7 +38,9 @@ export type Reference = {
   /** As teclas de pagamento com forma no StarChef deste restaurante (só na leitura pela tela; ver `payable`). */
   payable?: ("cash" | "pix" | "credit" | "debit" | "voucher")[];
   printers: { id: string; name: string; connection: string; driver: string; endpoint: string; host: string; sectorId?: string | null; autoPrint?: boolean; port: number; baudRate: number; drawerPin: 2 | 5; drawerOnMs: number; drawerOffMs: number }[];
-  scales: { id: string; name: string; port: string; protocol: string; baudRate: number }[];
+  scales: { id: string; name: string; port: string; protocol: string; baudRate: number; productId?: string | null }[];
+  /** Balança Rápida da loja (`quick_scale_command_timeout_seconds`, `quick_scale_stability_seconds`), já nos limites. */
+  quickScale?: { commandTimeoutS: number; stabilityS: number };
   /** Dados da loja para o cabeçalho dos comprovantes (como no StarChef). */
   establishment?: Establishment;
   /** Impressão do cadastro da loja no StarChef (`auto_print_receipt`, `ask_print_danfe`). Ausente: recibo automático, sem pergunta. */
@@ -51,6 +53,8 @@ export type Reference = {
  * NFC-e?" (o "não" deixa a venda sem nota). never: só quando alguém pede, no botão Nota fiscal do pedido ou na retaguarda.
  */
 export type NfceMode = "always" | "on_print" | "never";
+/** A estação da Balança Rápida. `productId`: o produto por quilo da balança no StarChef (null = escolher). */
+export type QuickScaleInfo = { scaleId: string | null; scaleName: string; productId: string | null; products: { id: string; description: string; unitCents: number }[]; commandTimeoutS: number; stabilityS: number };
 /** restaurant: grade de produtos em cartões (setas e Espaço). market: frente de caixa com leitor e lista de itens. */
 export type PdvLayout = "restaurant" | "market";
 /** NFC-e pronta esperando o "Imprimir a NFC-e?" da loja. */
@@ -263,6 +267,11 @@ export interface StarchefBridge {
     print(doc: CashDoc, id?: string): Promise<Result<null>>;
   };
   /** Comandas e mesas: compartilhadas, só online. */
+  /** Balança Rápida: a estação desta balança e o lançamento da pesagem na comanda. */
+  quickScale: {
+    info(): Promise<Result<QuickScaleInfo>>;
+    weigh(input: { weighingId: string; code: string; grams: number; tareGrams: number; productId: string }): Promise<Result<{ command: string; duplicate: boolean; printError: string | null }>>;
+  };
   commands: {
     list(input: { text?: string; occupied?: boolean }): Promise<Result<Command[]>>;
     find(code: string): Promise<Result<Command>>;

@@ -1,0 +1,182 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { ApiError, OfflineError, type ApiClient } from "../src/main/backend/api.ts";
+import { fetchReference, saveReference } from "../src/main/backend/reference.ts";
+import { open } from "../src/main/database/index.ts";
+import * as C from "../src/main/services/commands.ts";
+import { quickScaleInfo, weighingLabel, weighInto } from "../src/main/services/quickScale.ts";
+import { CommercialSync } from "../src/main/sync/commercial.ts";
+import { QuickScaleMachine, quickScaleTimes } from "../src/shared/quickScale.ts";
+
+const KILO = { id: "kilo", description: "Refeição por Kilo", unitCents: 7990 };
+
+function machine(timeoutS = 45) {
+  let n = 0;
+  return new QuickScaleMachine({ commandTimeoutS: timeoutS, newId: () => `w${++n}` });
+}
+const at = (s: number) => 1_000_000 + s * 1000;
+
+test("Balança Rápida: só o peso parado vira pesagem; preço do kg congela na hora; 650 g a R$ 79,90 = R$ 51,94", () => {
+  const m = machine();
+  assert.equal(m.sample({ netGrams: 650, ready: false, at: at(0) }, KILO), false, "ainda oscilando");
+  assert.equal(m.sample({ netGrams: 3, ready: true, at: at(1) }, KILO), false, "prato vazio");
+  assert.equal(m.sample({ netGrams: 650, ready: true, at: at(2) }, null), false, "sem produto escolhido");
+  assert.equal(m.sample({ netGrams: 650, ready: true, at: at(3) }, KILO), true);
+  assert.equal(m.state, "command");
+  assert.deepEqual([m.weighing!.grams, m.weighing!.totalCents, m.weighing!.product.unitCents], [650, 5194, 7990]);
+  m.sample({ netGrams: 650, ready: true, at: at(4) }, { ...KILO, unitCents: 9990 });
+  assert.equal(m.weighing!.totalCents, 5194, "preço mudou depois da pesagem: vale o da pesagem");
+  assert.equal(m.remaining(at(13)), 35);
+});
+
+test("Balança Rápida: um prazo só para o cartão; passou, descarta e pesa de novo", () => {
+  const m = machine(10);
+  m.sample({ netGrams: 500, ready: true, at: at(0) }, KILO);
+  assert.equal(m.tick(at(9.9)), false);
+  assert.equal(m.tick(at(10)), true);
+  assert.equal(m.state, "weight");
+  assert.equal(m.weighing, null);
+  assert.match(m.message, /Tempo esgotado/);
+  assert.equal(m.read("700"), false, "cartão depois do prazo não lança nada");
+  assert.equal(m.sample({ netGrams: 500, ready: true, at: at(11) }, KILO), true, "o prato ainda lá: pesagem nova");
+  assert.equal(m.weighing!.id, "w2");
+});
+
+test("Balança Rápida: a mesma pesagem não vira dois itens; falhou, o cartão de novo leva a MESMA pesagem", () => {
+  const m = machine();
+  m.sample({ netGrams: 420, ready: true, at: at(0) }, KILO);
+  assert.equal(m.read("  "), false);
+  assert.equal(m.read("700"), true);
+  assert.equal(m.read("700"), false, "duplo Enter durante o lançamento");
+  m.failed("Comanda 700 não encontrada.");
+  assert.equal(m.state, "failed");
+  assert.equal(m.read("701"), true);
+  assert.equal(m.weighing!.id, "w1");
+  m.launched("701");
+  assert.deepEqual([m.state, m.command], ["done", "701"]);
+});
+
+test("Balança Rápida: o prato lançado que ficou na balança não é cobrado do próximo; saiu (ou 'é outro prato'), volta a pesar", () => {
+  const m = machine();
+  m.sample({ netGrams: 650, ready: true, at: at(0) }, KILO);
+  m.read("7");
+  m.launched("7");
+  m.next();
+  assert.equal(m.holding, true);
+  assert.equal(m.sample({ netGrams: 652, ready: true, at: at(2) }, KILO), false, "mesmo prato (oscilou 2 g)");
+  assert.equal(m.sample({ netGrams: 0, ready: true, at: at(3) }, KILO), false);
+  assert.equal(m.holding, false, "retirado");
+  assert.equal(m.sample({ netGrams: 650, ready: true, at: at(4) }, KILO), true, "prato novo, mesmo peso");
+
+  // retirado DURANTE o lançamento (balança que só manda o zero uma vez): nada fica retido
+  m.read("8");
+  m.sample({ netGrams: 0, ready: true, at: at(5) }, KILO);
+  m.launched("8");
+  m.next();
+  assert.equal(m.holding, false);
+
+  // balança que não manda zero e recebe outro prato de mesmo peso: o operador libera
+  const n = machine();
+  n.sample({ netGrams: 300, ready: true, at: at(0) }, KILO);
+  n.read("9");
+  n.launched("9");
+  n.next();
+  assert.equal(n.sample({ netGrams: 300, ready: true, at: at(1) }, KILO), false);
+  n.weighAgain();
+  assert.equal(n.sample({ netGrams: 300, ready: true, at: at(2) }, KILO), true);
+});
+
+test("tempos da loja nos limites do StarChef; sem o campo, os padrões", () => {
+  assert.deepEqual(quickScaleTimes(undefined, undefined), { commandTimeoutS: 45, stabilityS: 3 });
+  assert.deepEqual(quickScaleTimes(0, 0), { commandTimeoutS: 10, stabilityS: 1 });
+  assert.deepEqual(quickScaleTimes(9999, 99), { commandTimeoutS: 600, stabilityS: 30 });
+  assert.deepEqual(quickScaleTimes("60", "5"), { commandTimeoutS: 60, stabilityS: 5 });
+});
+
+const ID = "dddddddd-0000-4000-8000-000000000007", W = "aaaaaaaa-0000-4000-8000-000000000001";
+function rig(o: { scaleStatus?: number } = {}) {
+  const h = open(":memory:"), calls: [string, Record<string, unknown>][] = [], b = { offline: false };
+  saveReference(h, { stations: [], scales: [{ id: "bal-1", name: "Balança do salão", port: "COM3", protocol: "toledo", baudRate: 9600, productId: "kilo" }], methods: [], printers: [], quickScale: { commandTimeoutS: 30, stabilityS: 2 } });
+  const insert = h.raw.prepare("INSERT INTO products (id,code,ean,name,search,unit,unit_cents,category,requires_variation,counter,synced_at,options,sector_id,sector_name) VALUES (?,?,'',?,?,?,?,'',0,1,'t','{\"variations\":[],\"addons\":[],\"notes\":true}',NULL,'')");
+  insert.run("kilo", "1", "Refeição por Kilo", "refeicao por kilo", "KG", 7990);
+  insert.run("cola", "2", "Cola", "cola", "UN", 650);
+  const api = { request: async (m: string, path: string, body: Record<string, unknown>) => {
+    if (b.offline) throw new OfflineError("x");
+    if (m === "GET" && path.startsWith("/commands/?")) return { results: [{ id: ID, number: 7, code: "700", status: "free" }], next: null };
+    if (m === "GET") return { command: { id: ID, number: 7 }, items: [] };
+    calls.push([path.replace(ID, "ID"), body]);
+    if (path.includes("/checkout-command/") && o.scaleStatus) throw new ApiError(o.scaleStatus, "x");
+    return {};
+  } } as unknown as ApiClient;
+  const c = { h, api, operatorId: "u", restaurantId: "R" };
+  const sync = new CommercialSync({ current: () => c, onChange: () => {} });
+  const push = async () => { h.raw.prepare("UPDATE sync_outbox SET next_attempt_at=NULL").run(); await sync.run(); };
+  return { h, b, c: C.local(c), online: c, calls, push };
+}
+
+test("estação: balança deste PC, produto por quilo dela e só produtos por quilo para escolher", () => {
+  const r = rig();
+  const i = quickScaleInfo(r.h, "bal-1");
+  assert.deepEqual([i.scaleId, i.scaleName, i.productId, i.commandTimeoutS, i.stabilityS], ["bal-1", "Balança do salão", "kilo", 30, 2]);
+  assert.deepEqual(i.products.map((p) => p.id), ["kilo"]);
+  assert.equal(quickScaleInfo(r.h, null).scaleId, null, "balança configurada só aqui");
+});
+
+test("pesagem na comanda: pela fila, sem esperar a rede; a mesma pesagem não entra duas vezes; vai ao StarChef como pesagem da balança", async () => {
+  const r = rig();
+  await C.refreshCommands(r.online);
+  const w = await weighInto(r.c, { weighingId: W, code: "700", grams: 650, productId: "kilo" }, "bal-1");
+  assert.equal(w.command, "7");
+  assert.match(w.label, /COMANDA 7[^]*0,650 kg[^]*R\$\s79,90[^]*TOTAL\s+R\$\s51,94/);
+  assert.equal((await weighInto(r.c, { weighingId: W, code: "700", grams: 650, productId: "kilo" }, "bal-1")).duplicate, true);
+  assert.equal(r.h.raw.prepare("SELECT count(*) n FROM sync_outbox WHERE event_type='command.items'").get()!.n, 1);
+  const items = (await C.commandItems(r.c, ID)).items;
+  assert.deepEqual(items.map((i) => [i.id, i.qtyMilli, i.totalCents]), [[W, 650, 5194]], "na comanda daqui já aparece");
+  await r.push();
+  assert.deepEqual(r.calls, [["/scales/bal-1/checkout-command/", { command_code: "700", weight_kg: "0.650", tare_kg: "0.000", id: W, weighed_product: "kilo", print: false }]]);
+  assert.equal(r.h.raw.prepare("SELECT action FROM audit_logs WHERE action='scale.weighing'").all().length, 1);
+});
+
+test("pesagem: balança removida do StarChef (ou sem permissão) entra como item por quilo; balança só daqui, direto como item", async () => {
+  const r = rig({ scaleStatus: 404 });
+  await C.refreshCommands(r.online);
+  await weighInto(r.c, { weighingId: W, code: "7", grams: 500, productId: "kilo" }, "bal-1");
+  await r.push();
+  assert.deepEqual(r.calls.map(([p]) => p), ["/scales/bal-1/checkout-command/", "/commands/ID/items/"]);
+  assert.deepEqual(r.calls[1]![1], { id: W, product: "kilo", quantity: "0.500" });
+
+  const s = rig();
+  await C.refreshCommands(s.online);
+  await weighInto(s.c, { weighingId: W, code: "700", grams: 500, productId: "kilo" }, null);
+  await s.push();
+  assert.deepEqual(s.calls.map(([p]) => p), ["/commands/ID/items/"]);
+});
+
+test("pesagem recusada aqui: comanda que não existe, produto que não é por quilo, peso ou id inválidos", async () => {
+  const r = rig();
+  await C.refreshCommands(r.online);
+  await assert.rejects(weighInto(r.c, { weighingId: W, code: "999", grams: 500, productId: "kilo" }, "bal-1"), /não encontrada/);
+  await assert.rejects(weighInto(r.c, { weighingId: W, code: "700", grams: 500, productId: "cola" }, "bal-1"), /produto por quilo/);
+  await assert.rejects(weighInto(r.c, { weighingId: W, code: "700", grams: 0, productId: "kilo" }, "bal-1"), /Peso inválido/);
+  await assert.rejects(weighInto(r.c, { weighingId: "x", code: "700", grams: 500, productId: "kilo" }, "bal-1"), /identificação/);
+  assert.equal(r.h.raw.prepare("SELECT count(*) n FROM sync_outbox").get()!.n, 0);
+});
+
+test("etiqueta: número da comanda em destaque e cabe em 32 colunas", () => {
+  const t = weighingLabel({ command: "12", description: "Refeição por Kilo", grams: 1234, unitCents: 6990, at: new Date("2026-12-18T15:30:00Z") });
+  assert.ok(t.split("\n").every((l) => l.length <= 34), t);
+  assert.match(t, /^ +PESAGEM\n-+\nCOMANDA 12\n/);
+  assert.match(t, /1,234 kg[^]*TOTAL\s+R\$\s86,26/);
+});
+
+test("cadastro da loja: tempos da Balança Rápida e produto de cada balança", async () => {
+  const api = { request: async (_m: string, path: string) => {
+    if (path.startsWith("/restaurants/")) return { quick_scale_command_timeout_seconds: 60, quick_scale_stability_seconds: 4 };
+    if (path.startsWith("/scales/")) return { results: [{ id: "b1", restaurant: "r", name: "B", port: "COM1", protocol: "toledo", product: "kilo" }] };
+    return { results: [] };
+  } } as unknown as ApiClient;
+  const ref = await fetchReference(api, "r", "u");
+  assert.deepEqual(ref.quickScale, { commandTimeoutS: 60, stabilityS: 4 });
+  assert.equal(ref.scales[0]!.productId, "kilo");
+});

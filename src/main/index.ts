@@ -266,6 +266,7 @@ function registerIpc(s: SessionService) {
     return next;
   }));
   registerBusinessIpc(handle as unknown as Register, s, {
+    quickScale: { scaleId: () => hw.scaleId(), print: (text) => hw.print.text(text) },
     onSale: (h, sale) => { f.service.onSale(h, sale); hw.kitchen.onSale(h, sale); }, sync, printCommand: (h, o) => hw.kitchen.printCommand(h, o), printTable: (h, sale, label, only) => hw.kitchen.sendTable(h, sale, label, only), cancelNote: (h, id, reason) => f.service.cancel(h, id, reason), printText: (t) => hw.print.autoText(t),
     seal: (id, secret) => sealed.set(id, secret),
     cashPaper: { auto: (d) => hw.print.autoCash(d, s.info()?.terminal ?? ""), print: (d) => hw.print.cash(d, s.info()?.terminal ?? "", true) },

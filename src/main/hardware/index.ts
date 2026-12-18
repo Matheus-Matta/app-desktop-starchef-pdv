@@ -102,7 +102,12 @@ export function startHardware(handle: Register, store: () => Handle, who: () => 
   }));
   handle("hardware:ports", () => resultAsync(listPorts));
   handle("scale:status", () => resultAsync(async () => ({ link: manager.status(), lastFrame: manager.diagnostics() })));
-  handle("scale:start", (owner: unknown) => resultAsync(async () => { store(); return manager.start(owner === "quick-scale" ? "Balança Rápida" : owner === "test" ? "Teste de equipamento" : "PDV", (e) => send("scale:weigh", e)); }));
+  handle("scale:start", (owner: unknown) => resultAsync(async () => {
+    const h = store();
+    // Balança Rápida: o peso tem de ficar parado pelo tempo da loja (`quick_scale_stability_seconds`), igual em todas as estações.
+    const quick = owner === "quick-scale" ? (loadReference(h).quickScale?.stabilityS ?? 3) * 1000 : undefined;
+    return manager.start(owner === "quick-scale" ? "Balança Rápida" : owner === "test" ? "Teste de equipamento" : "PDV", (e) => send("scale:weigh", e), 0, quick);
+  }));
   handle("scale:request", (id: string) => resultAsync(() => manager.request(String(id))));
   handle("scale:confirm", (id: string) => resultAsync(async () => manager.confirm(String(id))));
   handle("scale:cancel", (id: string) => resultAsync(async () => { manager.cancel(String(id)); return null; }));
@@ -164,6 +169,8 @@ export function startHardware(handle: Register, store: () => Handle, who: () => 
 
   return {
     print, kitchen,
+    /** A balança deste PC no cadastro do StarChef (null = personalizada ou nenhuma): a Balança Rápida registra nela. */
+    scaleId: () => scale?.source ?? null,
     /** Entrou numa loja: carrega os equipamentos dela. */
     load(h: Handle) {
       savedScale = read(h, "hardware.scale", parseScaleSettings, null);

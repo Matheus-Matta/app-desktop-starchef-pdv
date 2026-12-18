@@ -82,6 +82,17 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 - [ ] 3.10 Origem da balança "do StarChef": porta e protocolo travados com os do cadastro; mude o cadastro no StarChef e, depois de Ctrl+R, o PDV usa o novo. Personalizada: editável.
 - [ ] 3.11 "Confirmar sozinho quando o peso ficar estável" ligado: o peso entra sozinho depois do tempo parado (também em Toledo).
 
+## 3b. Balança Rápida (F8 › Mais › Balança Rápida)
+- [ ] 3b.1 Balança do StarChef com produto por quilo no cadastro: a tela já abre com ele; o rodapé mostra o nome da balança e os tempos da loja.
+- [ ] 3b.2 Mexer no prato: "Aguardando o peso parar". Parado pelo tempo da loja: bipa, mostra peso, preço do kg e total, e pede o cartão.
+- [ ] 3b.3 Passar o cartão (leitor USB e serial) no prazo: "Lançado na comanda N", etiqueta com o número da comanda sai; o item aparece na comanda (F4) e no StarChef, no histórico da balança.
+- [ ] 3b.4 Deixar o prato na balança depois de lançado: "Retire o prato"; passar outro cartão não lança nada. Tirar o prato: volta a "Coloque o prato".
+- [ ] 3b.5 Não passar o cartão: no fim do prazo bipa grave, descarta e pesa de novo.
+- [ ] 3b.6 Cartão que não existe: "Não lançado"; passar o certo leva a MESMA pesagem (um item só).
+- [ ] 3b.7 Sem rede: com a comanda já sincronizada, lança e imprime; volta a rede e o item chega uma vez (F9).
+- [ ] 3b.8 Mudar no StarChef o prazo do cartão e o tempo de peso parado; Sincronizar; a tela usa os novos.
+- [ ] 3b.9 Sem impressora: o prato entra e aparece o aviso "a etiqueta não saiu".
+
 ## 4. Impressora e gaveta
 - [ ] 4.1 Teste de impressão em cada conexão usada: USB/Windows, rede, serial.
 - [ ] 4.2 Papel 80 e 58 mm: nada cortado na lateral; acentos legíveis (saem sem acento).
@@ -190,4 +201,4 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 ---
 
 ## Não testar ainda (não existe nesta versão)
-Balança Rápida, TEF/PIX integrado, consumo interno. Ver `08-pendencias.md`.
+TEF/PIX integrado, consumo interno. Ver `08-pendencias.md`.

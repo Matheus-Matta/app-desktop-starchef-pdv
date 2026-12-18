@@ -4,6 +4,7 @@ import type { Handle } from "../database/index.ts";
 import { nowIso } from "../services/common.ts";
 import { type ApiClient, ApiError } from "./api.ts";
 import { decimalToCents } from "./catalog.ts";
+import { quickScaleTimes } from "../../shared/quickScale.ts";
 
 export const EMPTY_REFERENCE: Reference = { stations: [], methods: [], printers: [], scales: [] };
 
@@ -61,7 +62,10 @@ export async function fetchReference(api: ApiClient, restaurantId: string, userI
     methods: toMethods(methods!, restaurantId),
     printers: printers!.filter(here).map((p) => ({ id: text(p.id), name: text(p.name), connection: text(p.connection_type), driver: text(p.driver_type), endpoint: text(p.endpoint), sectorId: text(p.sector) || null, autoPrint: p.auto_print === true, host: text(p.host), port: int(p.port, 9100),
       drawerPin: int(p.cash_drawer_pin, 2) === 5 ? 5 : 2, drawerOnMs: int(p.cash_drawer_on_ms, 50), drawerOffMs: int(p.cash_drawer_off_ms, 500), baudRate: int((p.settings as Record<string, unknown> | null)?.baudrate, 9600) })),
-    scales: scales!.filter(here).map((s) => ({ id: text(s.id), name: text(s.name), port: text(s.port), protocol: text(s.protocol), baudRate: int((s.settings as Record<string, unknown> | null)?.baudrate, 9600) })),
+    // `productId`: o produto por quilo da balança (Balança Rápida); sem ele, a estação pede para escolher.
+    scales: scales!.filter(here).map((s) => ({ id: text(s.id), name: text(s.name), port: text(s.port), protocol: text(s.protocol), baudRate: int((s.settings as Record<string, unknown> | null)?.baudrate, 9600), productId: text(s.product) || null })),
+    // Os tempos da Balança Rápida são da loja (iguais em todas as estações); sem o campo, os padrões do StarChef.
+    quickScale: quickScaleTimes(store.quick_scale_command_timeout_seconds, store.quick_scale_stability_seconds),
   };
 }
 

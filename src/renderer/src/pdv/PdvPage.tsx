@@ -30,6 +30,7 @@ import { OrdersDialog } from "./OrdersDialog.tsx";
 import { OptionsDialog } from "./OptionsDialog.tsx";
 import { CommandsDialog } from "./CommandsDialog.tsx";
 import { KitchenDialog, ReportDialog } from "./KitchenReports.tsx";
+import { QuickScalePage } from "./QuickScalePage.tsx";
 import { ServiceDialog } from "./ServiceDialog.tsx";
 import { SyncDialog } from "./SyncDialog.tsx";
 import { HardwareDialog } from "./HardwareDialog.tsx";
@@ -39,15 +40,15 @@ import { usePdv } from "./usePdv.ts";
 import { WeighDialog } from "./WeighDialog.tsx";
 import logo from "../assets/logo.png";
 
-type Dlg = null | "customers" | "help" | "search" | "document" | "qty" | "discount" | "approveDiscount" | "openCash" | "surcharge" | "pay" | "recover" | "cancelSale" | "cash" | "hardware" | "fiscal" | "sync" | "commands" | "tables" | "cancelItem" | "orders" | "service" | "kitchen" | "report" | "more" | "update" | "exit" | { weight: Product; options?: S.ItemOptions } | { manual: Product; options?: S.ItemOptions } | { options: Product; qtyMilli?: number; itemId?: string; current?: S.ItemOptions | null };
+type Dlg = null | "customers" | "help" | "search" | "document" | "qty" | "discount" | "approveDiscount" | "openCash" | "surcharge" | "pay" | "recover" | "cancelSale" | "cash" | "hardware" | "fiscal" | "sync" | "commands" | "tables" | "cancelItem" | "orders" | "service" | "kitchen" | "report" | "more" | "update" | "exit" | "quickScale" | { weight: Product; options?: S.ItemOptions } | { manual: Product; options?: S.ItemOptions } | { options: Product; qtyMilli?: number; itemId?: string; current?: S.ItemOptions | null };
 
 /** Telas que ocupam o centro; as demais são diálogos (o cliente, F5, é diálogo). */
-const PAGES = new Set<unknown>(["pay", "customers", "orders", "commands", "tables", "cash", "kitchen", "fiscal", "sync", "report", "hardware", "more", "update"]);
+const PAGES = new Set<unknown>(["pay", "customers", "orders", "commands", "tables", "cash", "kitchen", "fiscal", "sync", "report", "hardware", "more", "update", "quickScale"]);
 const HAS_LETTER = /[a-zà-ú]/i;
 /** Código interno digitado (1, 2, 99…): abre a lista também. Código de barras (8+ dígitos, vindo do leitor) não abre. */
 const SHORT_CODE = /^\d{1,6}$/;
 /** Com o caixa fechado só estas telas abrem (configurar o terminal e abrir o caixa); o resto fica bloqueado, como no pdv_desktop. */
-const WITHOUT_CASH = new Set<unknown>(["customers", "cash", "openCash", "more", "hardware", "fiscal", "kitchen", "sync", "report", "help", "exit", "update"]);
+const WITHOUT_CASH = new Set<unknown>(["customers", "cash", "openCash", "more", "hardware", "fiscal", "kitchen", "sync", "report", "help", "exit", "update", "quickScale"]);
 
 /** Caixa fechado: cobre a área de trabalho e pede para abrir o caixa. Enter ou F6 abre; F8 vai às configurações. */
 function CashLock({ onOpen, onMore }: { onOpen: () => void; onMore: () => void }) {
@@ -151,7 +152,7 @@ function OpeningLock({ opening, hasPassword, onDone, onMore, onSync }: { opening
     </div>
   );
 }
-const IN_MORE = new Set<unknown>(["hardware", "kitchen", "fiscal", "sync", "report", "more", "update"]);
+const IN_MORE = new Set<unknown>(["hardware", "kitchen", "fiscal", "sync", "report", "more", "update", "quickScale"]);
 
 const FEEDBACK_TONE = { info: "text-muted", success: "text-success-text", warning: "text-warning-text", danger: "text-danger-text" } as const;
 
@@ -163,6 +164,7 @@ function Clock() {
 
 const MORE = [
   ["hardware", "Equipamentos", "pi pi-desktop", "Balança, impressora, gaveta, leitor e visor", ""], ["fiscal", "Nota fiscal", "pi pi-receipt", "Certificado, CSC, série e notas", ""], ["kitchen", "Cozinha", "pi pi-print", "Cupons de cozinha e impressoras", ""],
+  ["quickScale", "Balança Rápida", "pi pi-gauge", "Self-service por quilo: pesa e lança na comanda", ""],
   ["sync", "Envio ao StarChef", "pi pi-cloud-upload", "O que falta enviar e recusas", keyOf("notifications")], ["report", "Relatório", "pi pi-chart-bar", "Vendas deste terminal", ""], ["update", "Atualização", "pi pi-sync", "Versão do app e buscar atualização", ""], ["help", "Ajuda", "pi pi-question-circle", "Todos os atalhos", keyOf("help")],
 ] as const;
 
@@ -500,11 +502,14 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
   useEffect(() => window.starchef.barcode.onClipboard((c) => {
     if (!document.querySelector("[data-dialog]")) onClipboard.current(c, "clipboard");
   }), []);
-  useEffect(() => window.starchef.barcode.onSerial((c) => onClipboard.current(c, "serial")), []);
+  const dlgNow = useRef(dlg);
+  dlgNow.current = dlg;
+  // Na Balança Rápida o cartão lido é da comanda: quem recebe é ela, não a venda.
+  useEffect(() => window.starchef.barcode.onSerial((c) => { if (dlgNow.current !== "quickScale") onClipboard.current(c, "serial"); }), []);
   const say = pdv.say;
   useEffect(() => window.starchef.barcode.onBlocked((c) => say("warning", `Leitura ${c} ignorada: conclua a operação aberta e leia de novo.`)), [say]);
   // Só a tela de venda, sem diálogo, recebe leitura pelo clipboard.
-  useEffect(() => { void window.starchef.barcode.setContext(pdv.ready && dlg === null); }, [pdv.ready, dlg]);
+  useEffect(() => { void window.starchef.barcode.setContext(pdv.ready && (dlg === null || dlg === "quickScale")); }, [pdv.ready, dlg]);
 
   const weighing = typeof dlg === "object" && dlg && "weight" in dlg ? dlg.weight : null;
   const choosing = typeof dlg === "object" && dlg && "options" in dlg && !("weight" in dlg) && !("manual" in dlg) ? dlg : null;
@@ -702,6 +707,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
           onEdit={(order, s) => { ret.current = null; setDlg(null); setView("sale"); setEditError(null); setEditing({ order, sale: s }); }} />
         <KitchenDialog open={dlg === "kitchen"} onClose={close} />
         <ReportDialog open={dlg === "report"} onClose={close} />
+        <QuickScalePage open={dlg === "quickScale"} onClose={close} say={pdv.say} />
         <SyncDialog open={dlg === "sync"} operatorId={session.userId} onClose={close} />
         <FiscalDialog open={dlg === "fiscal"} onClose={close} onSaved={(m) => pdv.say("success", m)} />
         <HardwareDialog open={dlg === "hardware"} link={link} canManage={session.canManageDevices === true} onClose={close}

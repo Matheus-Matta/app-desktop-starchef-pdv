@@ -135,13 +135,14 @@ export class ScaleManager {
   }
 
   /** Abre a sessão. Recusa se outro módulo estiver pesando: ninguém rouba a pesagem em silêncio. */
-  start(owner: string, emit: (e: WeighEvent) => void, tareGrams = 0): string {
+  /** `settleMs`: o tempo de peso parado desta sessão (a Balança Rápida usa o da loja); sem ele, o do equipamento. */
+  start(owner: string, emit: (e: WeighEvent) => void, tareGrams = 0, settleMs?: number): string {
     if (this.session) {
       throw new ScaleError(this.session.owner === owner ? "Já existe uma pesagem em andamento." : `A balança está em uso por: ${this.session.owner}.`);
     }
     const id = randomUUID();
     this.decoder?.reset(); // um quadro pela metade, de antes da sessão, não pode completar agora
-    const w = new WeighingSession(id, this.now(), { toleranceGrams: this.settings?.toleranceGrams ?? 2, settleMs: this.settings?.settleMs ?? 2000, tareGrams });
+    const w = new WeighingSession(id, this.now(), { toleranceGrams: this.settings?.toleranceGrams ?? 2, settleMs: settleMs ?? this.settings?.settleMs ?? 2000, tareGrams });
     const timer = setInterval(() => {
       this.poll();
       this.tick();

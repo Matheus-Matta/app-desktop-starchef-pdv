@@ -19,6 +19,7 @@ import { configure, NO_OPTIONS } from "../../shared/sale.ts";
 import { Hold, itemsBody, MissingMethod, money, Refused, type SalePayload, saleBody } from "./body.ts";
 import { approval } from "../services/cash.ts";
 import { launchBody } from "../services/commands.ts";
+import { checkoutBody, type WeighingPayload } from "../services/quickScale.ts";
 import type { Handle } from "../database/index.ts";
 import { audit, DomainError, nowIso, type Q } from "../services/common.ts";
 import { discardDeadTurn, moveIfStale, moveToOpenCash, openingRefused, page, releaseAfterOpening, toItem, turnBlocker } from "./queue.ts";
@@ -189,7 +190,18 @@ export class CommercialSync {
     if (row.event_type === "cash.opened") return this.openCash(h, api, restaurantId, row, p);
     if (row.event_type === "fiscal_document.updated") return this.invoice(h, api, row);
     if (row.event_type === "command.items") {
-      await api.request("POST", `/commands/${row.entity_id}/items/`, launchBody(p.item as Parameters<typeof launchBody>[0]), undefined);
+      const item = p.item as Parameters<typeof launchBody>[0], w = p.weighing as WeighingPayload | undefined;
+      // Pesagem da Balança Rápida: registrada como pesagem (leitura da balança, id da pesagem). Balança que não é do
+      // StarChef, removida de lá ou perfil sem permissão de operar balança: entra como item por quilo, que é o que importa.
+      if (w?.scale) {
+        try {
+          await api.request("POST", `/scales/${w.scale}/checkout-command/`, checkoutBody(item, w), undefined);
+          return;
+        } catch (e) {
+          if (!(e instanceof ApiError) || ![403, 404, 405].includes(e.status)) throw e;
+        }
+      }
+      await api.request("POST", `/commands/${row.entity_id}/items/`, launchBody(item), undefined);
       return;
     }
     if (row.event_type === "command.kitchen") return this.commandKitchen(h, api, row, p);

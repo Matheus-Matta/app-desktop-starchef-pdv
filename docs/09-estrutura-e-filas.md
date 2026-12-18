@@ -80,6 +80,7 @@ src/
   shared/                    TypeScript puro, sem Electron nem React (testável com node --test)
     ipc.ts                   Tipos de tudo que cruza a ponte
     money.ts, sale.ts        Centavos/milésimos inteiros e regras da venda
+    quickScale.ts            Máquina da Balança Rápida (peso parado, prazo do cartão, prato retido)
   renderer/src/              Telas (React 19 + Tailwind)
     pdv/                     PDV: PdvPage, Checkout, CashDialog, SyncDialog (F9), FiscalDialog (F8)…
     ui/                      Componentes (Button, Dialog, Table, Tag…)
@@ -158,7 +159,7 @@ Colunas principais de `sync_outbox`:
 | `cash.approval` | Divergência autorizada com a senha do restaurante | `POST /cash-register/{id}/approve/` (prova HMAC, nunca a senha) | caixa |
 | `sale.completed` | Concluir venda | `POST /orders/submit/` (pedido + itens + recebimentos + nota, assinado) | pedidos |
 | `fiscal_document.updated` | A nota mudou de situação | `POST /invoices/register/` (XML ou a recusa) | pedidos |
-| `command.items` | Lançar em comanda | `POST /commands/{id}/items/` | pedidos |
+| `command.items` | Lançar em comanda (também a pesagem da Balança Rápida) | `POST /commands/{id}/items/`; pesagem de balança do StarChef: `POST /scales/{id}/checkout-command/` (403/404/405 lá: volta ao item por quilo) | pedidos |
 | `command.kitchen` | Mandar comanda à cozinha | `POST /commands/{id}/send-to-kitchen/` | pedidos |
 | `command.note` | Observação no item | `PATCH /commands/{id}/items/{item}/note/` | pedidos |
 | `command.void` | Cancelar item da comanda | `DELETE /commands/{id}/items/{item}/void/` | pedidos |
@@ -353,7 +354,26 @@ cadastro) vale o comportamento anterior, nunca um palpite.
 | Emissão da NFC-e | `nfce_emission_mode` | Com a nota emitida neste PDV: `always` reserva o número na venda; `on_print` só no "sim" da pergunta "Emitir e imprimir a NFC-e?" (o "não" imprime o recibo e deixa a venda sem nota); `never` só pelo botão Nota fiscal do pedido ou pela retaguarda. Com a nota na nuvem, quem aplica é o StarChef |
 | Comprovante de cancelamento | `print_cancellation_receipt` | O StarChef monta e este PDV imprime |
 | Código do operador (garçom) | `require_operator_code` | Só no app do garçom |
-| Balança Rápida | `quick_scale_command_timeout_seconds`, `quick_scale_stability_seconds` | Ver a Balança Rápida |
+| Balança Rápida | `quick_scale_command_timeout_seconds`, `quick_scale_stability_seconds` | Prazo do cartão (10 a 600 s, padrão 45) e tempo de peso parado (1 a 30 s, padrão 3). Ver 6c |
+
+## 6c. Balança Rápida (self-service por quilo)
+
+F8 › Mais › **Balança Rápida** (`renderer/src/pdv/QuickScalePage.tsx`). O cliente põe o prato; com o peso parado pelo
+tempo da loja, a tela pede o cartão; lido no prazo, o prato entra na comanda e a etiqueta com o número da comanda sai na
+impressora deste PC. As regras são as do PDV antigo e estão em `shared/quickScale.ts` (testadas sem balança nem tela):
+
+- só peso **parado** e acima de 5 g vira pesagem; o preço do kg congela nessa hora;
+- um prazo só para o cartão; passou, a pesagem é descartada e o prato é pesado de novo;
+- cada pesagem tem um UUID, que é o id do item: a mesma pesagem lançada duas vezes não cria dois itens;
+- o prato lançado que continua na balança (até 10 g de diferença) **não** é cobrado do próximo cartão; sai quando o peso
+  volta a zero, muda, ou o operador toca em "É outro prato: pesar".
+
+O lançamento (`main/services/quickScale.ts: weighInto`) acha a comanda como o F4 (com a cópia guardada, vale sem rede) e
+grava `command.items` com o item e a pesagem (`weighing: {scale, code, grams, tareGrams}`) na mesma transação da
+auditoria `scale.weighing`. Cancelar, mandar à cozinha, a F9 e a cópia da comanda funcionam como para qualquer item.
+No envio, balança escolhida do StarChef (`source` da balança deste PC) vai como pesagem da balança
+(`checkout-command`, com `print: false`: a etiqueta já saiu aqui); balança só deste PC vai como item por quilo.
+O produto por quilo vem do cadastro da balança no StarChef (`product`); sem ele, a tela pede para escolher.
 
 ## 7. Para quem for mexer
 

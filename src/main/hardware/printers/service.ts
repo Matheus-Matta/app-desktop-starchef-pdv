@@ -249,6 +249,9 @@ export class PrintService {
   autoCash(paper: CashPaper, terminal: string) { if (this.settings) this.auto(this.cash(paper, terminal, false)); }
 
   /** Texto pronto do StarChef (comprovante de cancelamento): na impressora do cupom; falha vira aviso na tela. */
+  /** Texto pronto (etiqueta da pesagem) na impressora do cupom, esperando sair: a falha volta para quem pediu. */
+  text(text: string) { const p = this.need(); return this.job(ticket(fit(text, p.columns), p), p); }
+
   autoText(text: string) { const p = this.settings; if (p && text.trim()) this.auto(this.job(ticket(fit(text, p.columns), p), p)); }
 
   /** Outro serviço imprimindo na MESMA impressora do cupom: entra na fila dela. */

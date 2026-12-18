@@ -14,7 +14,7 @@ O que falta para dar o planejamento por encerrado e **depende do dono do projeto
 | 8 | ~~Atualização automática~~ | — | Ligada em 27/11/2026 (pelo GitHub) |
 | 9 | Assinatura digital do instalador | Aviso do Windows | Média |
 | 10 | TEF e PIX integrado | Cartão sem digitar | Baixa |
-| 11 | Balança Rápida | Em andamento (doc 10, 18/12/2026) | Média |
+| 11 | ~~Balança Rápida~~ | — | Feita em 18/12/2026 (F8 › Mais) |
 | 12 | Consumo interno | Item do plano | Baixa |
 | 13 | Emitente com CNPJ alfanumérico | Só empresas abertas com o CNPJ novo | Baixa |
 | 16 | Publicar o comunicador avulso (app-fiscal-acbr) | Build do desktop a partir da próxima tag | Alta |
@@ -83,8 +83,9 @@ A estrutura está pronta, sem fornecedor. Qual será (SiTef, PayGo, Mercado Pago
 
 **Resposta:** não usamos ainda (informado em 25/11/2026).
 
-## 11. Balança Rápida
-Fora desta versão por decisão sua; o plano a pede (seção 10, cenário 4). Entra em qual versão?
+## 11. ~~Balança Rápida~~
+Feita em 18/12/2026 (doc 10, seção 3.3): F8 › Mais › Balança Rápida, com os tempos da loja e o produto por quilo da
+balança vindos do StarChef. Sem mudança no StarChef: usa a rota de pesagem que já existe. Testes de loja: 07, seção 3b.
 
 **Resposta:**
 

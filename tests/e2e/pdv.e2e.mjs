@@ -207,7 +207,7 @@ try {
   });
   await step("renderer isolado: sem require/process e só a ponte tipada", async () => {
     assert.equal(await app.js("typeof require + typeof process"), "undefinedundefined");
-    assert.deepEqual(await app.js("Object.keys(window.starchef).sort()"), ["app", "approval", "barcode", "cash", "catalog", "commands", "config", "coupons", "customers", "display", "fiscal", "hardware", "kitchen", "orders", "printer", "reports", "sales", "scale", "session", "sync", "tables", "tef", "update"]);
+    assert.deepEqual(await app.js("Object.keys(window.starchef).sort()"), ["app", "approval", "barcode", "cash", "catalog", "commands", "config", "coupons", "customers", "display", "fiscal", "hardware", "kitchen", "orders", "printer", "quickScale", "reports", "sales", "scale", "session", "sync", "tables", "tef", "update"]);
   });
   await step("caixa aberto: a leitura entra na venda", async () => {
     await app.scan("7891000100103");
@@ -257,7 +257,7 @@ try {
     await app.js("document.querySelector('[aria-label=Valor]').select()");
     await app.type("99,00");
     await app.key("Enter");
-    assert.ok(await app.js("document.querySelector('[data-dialog]').textContent.includes('não pode exceder')"));
+    assert.ok(await app.js("document.querySelector('[data-dialog]').textContent.includes('troco só em dinheiro')"));
   });
   await step("dinheiro com troco finaliza só pelo teclado e devolve o foco à leitura", async () => {
     await app.key("1", 1);
@@ -501,6 +501,40 @@ try {
     await app.until("/cancelado/.test(document.querySelector('aside[aria-label=\"Itens da comanda\"]').textContent)", "comanda: item cancelado");
     await app.key("Escape");
     await app.key("Escape");
+    assert.equal(await app.dialog(), null);
+  });
+  await step("Balança Rápida: prato parado pede o cartão, entra na comanda pela fila e o mesmo prato não é cobrado de novo", async () => {
+    const step = (s) => app.until(`document.querySelector('[data-quick-step]')?.dataset.quickStep === '${s}'`, `balança rápida em ${s}`);
+    const before = backend.notes.length;
+    await app.key("F8");
+    assert.equal(await app.dialog(), "Mais");
+    await app.js("[...document.querySelectorAll('[data-dialog] button')].find((b) => b.textContent.includes('Balança Rápida')).click()");
+    await step("weight");
+    assert.match(await app.js("document.querySelector('[data-quick-step]').textContent"), /Escolha o produto/, "balança só deste PC: sem produto dela");
+    const kilo = await app.js("[...document.querySelectorAll('[aria-label=\"Produto por quilo\"] option')].map((o) => o.value).join(',')");
+    assert.equal(kilo.split(",").length, 2, `só o produto por quilo: ${kilo}`);
+    await app.js(`(() => { const e = document.querySelector('[aria-label="Produto por quilo"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(e, '${kilo.split(",")[1]}'); e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    scale.frame = "U000300\r";
+    await sleep(800);
+    assert.equal(await app.js("document.querySelector('[data-quick-step]').dataset.quickStep"), "weight", "oscilando não pesa");
+    scale.frame = "S000450\r";
+    await step("command");
+    assert.match(await app.js("document.querySelector('[data-quick-total]').textContent"), /31,4[56]/);
+    assert.equal(await app.focus(), "Comanda");
+    await app.type("7");
+    await app.key("Enter");
+    await step("done");
+    for (let i = 0; i < 60 && backend.notes.length === before; i++) await sleep(100);
+    assert.deepEqual([backend.notes.length, backend.notes.at(-1).quantity, backend.notes.at(-1).product], [before + 1, "0.450", kilo.split(",")[1]], "foi ao StarChef como item por quilo");
+    await step("weight");
+    assert.match(await app.js("document.querySelector('[data-quick-step]').textContent"), /Retire o prato/, "o prato lançado continua na balança");
+    await sleep(800);
+    assert.equal(backend.notes.length, before + 1, "não pesa o mesmo prato de novo");
+    scale.frame = "S000000\r";
+    await app.until("/Coloque o prato/.test(document.querySelector('[data-quick-step]').textContent)", "prato retirado");
+    scale.frame = null;
+    await app.key("Escape");
+    await app.until("!document.querySelector('[data-quick-step]')", "fechar a balança rápida");
     assert.equal(await app.dialog(), null);
   });
   await step("produtos: lista só para consulta; itens com ações no centro; teclas trocam de página", async () => {
