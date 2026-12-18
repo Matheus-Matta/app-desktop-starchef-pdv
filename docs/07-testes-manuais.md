@@ -37,7 +37,7 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 - [ ] 1.5 Venda com CPF (Ctrl+U).
 - [ ] 1.6 Venda em PIX, crédito, débito e voucher, uma de cada. Esperado: nenhuma rejeição **391**.
 - [ ] 1.7 Dois pagamentos na mesma venda.
-- [ ] 1.7a **Troco em cartão** (StarChef › Restaurante › "Permitir troco em cartão, PIX e voucher" ligado, Sincronizar): venda de R$ 50,00 paga com PIX de R$ 100,00 mostra "Troco R$ 50,00"; a nota sai com vTroco e o caixa espera R$ 50,00 a menos na gaveta. Desligado e Sincronizar: o mesmo PIX é recusado com "Este restaurante dá troco só em dinheiro: receba no máximo R$ 50,00". Cobrança integrada (TEF) nunca passa do restante.
+- [ ] 1.7a **Troco em cartão** (StarChef › Restaurante › "Permitir troco em cartão, PIX e voucher" ligado, Sincronizar): venda de R$ 50,00 paga com PIX de R$ 100,00 mostra "Troco R$ 50,00"; a nota sai com vTroco e o caixa espera R$ 50,00 a menos na gaveta. Desligado e Sincronizar: o mesmo PIX é recusado com "Este restaurante dá troco só em dinheiro: receba no máximo R$ 50,00". Cobrança integrada (TEF) nunca passa do restante. O recibo da venda paga só no PIX mostra "Troco R$ 50,00" logo abaixo do PIX; o Relatório (F8) e o papel do fechamento mostram Dinheiro −R$ 50,00 (o que saiu da gaveta), e a soma das formas fecha com o total vendido.
 - [ ] 1.7b **Emissão ao confirmar a impressão** (StarChef › Restaurante › Emissão da NFC-e = "Emitir ao confirmar a impressão", Sincronizar; nota por este PDV): ao concluir, aparece "Emitir e imprimir a NFC-e?". Enter emite e o DANFE sai quando ficar pronto; Esc imprime o recibo e a venda vai ao StarChef sem nota (F8 › Nota fiscal não mostra número gasto). O próximo "sim" usa o número seguinte, sem buraco. "Nunca emitir": nenhuma pergunta nem nota; o botão Nota fiscal do pedido emite (normal, não em contingência) e o DANFE sai quando ficar pronto.
 - [ ] 1.7c Venda que ficou sem nota (Esc no 1.7b, ou "Nunca emitir"): no StarChef o pedido aparece como nota do terminal; "Emitir nota" lá não emite na nuvem: o PDV, ligado, emite na próxima sincronização (até 1 min) e o pedido recebe a nota. Uma nota só.
 - [ ] 1.8 Produto por peso, com desconto e com acréscimo.
@@ -95,6 +95,7 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 - [ ] 3b.9 Sem impressora: o prato entra e aparece o aviso "a etiqueta não saiu".
 - [ ] 3b.10 Balança que só transmite quando o peso muda, com o tempo de peso parado da loja em 5 s ou mais: o prato parado é pesado (a tela pede a leitura sozinha se a balança emudecer).
 - [ ] 3b.11 Leitor de cartão USB (teclado), serial e o que cola na área de transferência: os três lançam.
+- [ ] 3b.12 **Prato que sai antes do cartão:** pesar, e com "Passe o cartão da comanda" na tela tirar o prato: a pesagem é descartada (bipe grave, "O prato saiu da balança antes do cartão") e o cartão do próximo cliente não leva o prato do anterior. Trocar o prato por outro sem passar pelo zero: o prato novo é pesado de novo. O mesmo depois de uma recusa ("Não lançado: passe o cartão de novo"): tirar o prato descarta; sem tirar, o cartão pode ser lido de novo até o fim do prazo (pelo menos 15 s depois da recusa), e depois disso a pesagem é descartada.
 
 ## 4. Impressora e gaveta
 - [ ] 4.1 Teste de impressão em cada conexão usada: USB/Windows, rede, serial.

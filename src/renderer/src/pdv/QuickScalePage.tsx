@@ -74,8 +74,9 @@ export function QuickScalePage({ open, onClose, say }: { open: boolean; onClose:
       setEvent(e);
       lastEvent.current = e;
       if (e.state !== "no_response") asks.current = 0;
-      const m = machine.current;
+      const m = machine.current, before = m?.weighing ?? null;
       if (m && m.sample({ netGrams: e.netGrams, ready: e.canConfirm, at: Date.now() }, productRef.current)) { beep(true); setCode(""); }
+      else if (before && !m?.weighing) { beep(false); setCode(""); } // o prato saiu antes do cartão: pesagem descartada
       refresh();
     });
     const opened = (chain = chain.then(async () => {
@@ -119,7 +120,7 @@ export function QuickScalePage({ open, onClose, say }: { open: boolean; onClose:
     setCode("");
     refresh();
     const r = await window.starchef.quickScale.weigh({ weighingId: w.id, code: m.command!, grams: w.grams, tareGrams: 0, productId: w.product.id }).catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
-    if (!r.ok) { m.failed(r.error); beep(false); refresh(); return; }
+    if (!r.ok) { m.failed(r.error, Date.now()); beep(false); refresh(); return; }
     m.launched(r.data.command);
     beep(true);
     setHistory((h) => [{ id: w.id, command: r.data.command, grams: w.grams, totalCents: w.totalCents, at: new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }), printError: r.data.printError }, ...h.filter((x) => x.id !== w.id)].slice(0, 8));

@@ -84,11 +84,12 @@ export function saleReceipt(sale: Sale, o: { store: StoreInfo; number: number | 
   L.push(rule, value("Subtotal", t.subtotal), value("Serviço", t.surcharges), value("Desconto", t.discounts), ...(t.coupon > 0 ? [value(`Cupom ${sale.coupon?.code ?? ""}`.trim(), t.coupon)] : []), value("Entrega", 0), value("TOTAL", t.total));
   if (sale.payments.length) {
     L.push(rule, "FORMA(S) DE PAGAMENTO");
-    let change = t.change;
-    for (const p of sale.payments) {
+    // Troco depois do dinheiro; sem dinheiro (loja que dá troco de quem pagou a mais no cartão), depois da última forma.
+    const at = sale.payments.findIndex((p) => p.method === "cash"), after = at >= 0 ? at : sale.payments.length - 1;
+    sale.payments.forEach((p, n) => {
       L.push(value(o.method?.(p.method) || PAY[p.method], p.amountCents));
-      if (p.method === "cash" && change > 0) { L.push(value("Troco", change)); change = 0; }
-    }
+      if (n === after && t.change > 0) L.push(value("Troco", t.change));
+    });
   }
   L.push(rule, ...center("Obrigado pela preferência!", w), "");
   return L.join("\n");

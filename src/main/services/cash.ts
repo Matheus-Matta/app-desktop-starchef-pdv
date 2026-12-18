@@ -6,7 +6,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { loadReference } from "../backend/reference.ts";
 import type { Handle } from "../database/index.ts";
 import * as t from "../database/schema.ts";
-import { audit, DomainError, enqueue, nowIso, type Q, terminalId } from "./common.ts";
+import { audit, cashNetOfChange, DomainError, enqueue, nowIso, type Q, terminalId } from "./common.ts";
 
 export type CashSummary = {
   id: string; openedAt: string; openingCents: number; cashSalesCents: number; suppliesCents: number; withdrawalsCents: number; expectedCents: number;
@@ -158,7 +158,7 @@ export function cashDocument(h: Handle, doc: "opening" | "withdrawal" | "supply"
   const count = h.raw.prepare("SELECT sum(status='completed') ok, sum(status='cancelled') no FROM sales WHERE cash_session_id=?").get(s.id) as { ok: number | null; no: number | null };
   return { doc, openedAt: String(s.opened_at), at: String(s.closed_at), ...base, summary: summarize(h.db, row), countedCents: Number(s.counted_cents), differenceCents: Number(s.difference_cents),
     approval: (s.close_approval as string | null) ?? null, sales: count.ok ?? 0, cancelled: count.no ?? 0,
-    methods: methods.map((m) => ({ method: m.method, cents: m.method === "cash" ? m.c - change : m.c })) };
+    methods: cashNetOfChange(methods.map((m) => ({ method: m.method, total: m.c })), change).map((m) => ({ method: m.method, cents: m.total })) };
 }
 
 /** Para a página do caixa: movimentos e vendas do turno aberto, e os últimos turnos deste terminal. */

@@ -8,7 +8,9 @@ import { methodFor, saveReference } from "../src/main/backend/reference.ts";
 import { open } from "../src/main/database/index.ts";
 import { MIGRATIONS } from "../src/main/database/migrations.ts";
 import { buildIni, type Snapshot } from "../src/main/fiscal/ini.ts";
-import { currentCash, openCash } from "../src/main/services/cash.ts";
+import { cashDocument, closeCash, currentCash, openCash } from "../src/main/services/cash.ts";
+import { report } from "../src/main/services/reports.ts";
+import { saleReceipt } from "../src/main/hardware/printers/receipts.ts";
 import { completeSale, loadSale } from "../src/main/services/sales.ts";
 import { saleBody } from "../src/main/sync/commercial.ts";
 import { addItem, addPayment, newSale, parseSale, totals } from "../src/shared/sale.ts";
@@ -51,6 +53,16 @@ test("troco em cartão: só se a loja deixar (conferido também ao gravar); o tr
   const done = completeSale(h, over, "u");
   assert.equal(done.changeCents, 500);
   assert.equal(currentCash(h.db)!.expectedCents, 4500, "os R$ 5 de troco saíram da gaveta");
+  // o recibo mostra o troco (sem pagamento em dinheiro, depois da última forma); relatório e fechamento fecham com o vendido
+  const paper = saleReceipt(loadSale(h, "s")!, { store: { name: "Loja", operator: "" }, number: 1, at: "2026-12-18T12:00:00Z", columns: 40 });
+  assert.match(paper, /VALE ALIMENTACAO +R\$ 15.00\nTroco +R\$ 5.00\n/);
+  const day = new Date().toLocaleDateString("sv-SE");
+  const r = report(h, { from: day, to: day });
+  assert.deepEqual(r.methods.map((m) => [m.method, m.totalCents]), [["voucher", 1500], ["cash", -500]]);
+  assert.equal(r.methods.reduce((a, m) => a + m.totalCents, 0), r.totalCents);
+  closeCash(h, { countedCents: 4500, operatorId: "u" });
+  const closing = cashDocument(h, "closing") as { methods: { method: string; cents: number }[] };
+  assert.deepEqual(closing.methods, [{ method: "voucher", cents: 1500 }, { method: "cash", cents: -500 }]);
 });
 
 test("nota: voucher é tPag 10 sem grupo do cartão; crédito, débito e PIX levam tpIntegra", () => {

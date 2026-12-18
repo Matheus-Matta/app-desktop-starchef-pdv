@@ -10,7 +10,10 @@
  * - cada pesagem tem um id próprio: lançar de novo a MESMA pesagem (resposta perdida, cartão lido duas vezes) não cria
  *   outro item; dois pratos de mesmo peso são duas pesagens;
  * - o prato que acabou de ser lançado e continua na balança NÃO é pesado de novo para o próximo cartão: fica retido até
- *   sair (zero ou outro peso) ou até o operador dizer que é outro prato ("Pesar de novo").
+ *   sair (zero ou outro peso) ou até o operador dizer que é outro prato ("Pesar de novo");
+ * - a pesagem é do prato que está na balança: saiu (zero ou outro peso) antes do cartão, ou depois de um lançamento
+ *   recusado, ela é descartada — o cartão do próximo cliente nunca leva o prato de quem foi embora. Recusado, o cartão
+ *   pode ser lido de novo até o fim do prazo (com pelo menos `RETRY_MS` depois da recusa).
  */
 import { lineTotal } from "./money.ts";
 
@@ -24,6 +27,8 @@ export type Weighing = { id: string; grams: number; product: QuickScaleProduct; 
 export const EMPTY_GRAMS = 5;
 /** Diferença que ainda é o mesmo prato (balança oscila uns gramas). */
 export const SAME_PLATE_GRAMS = 10;
+/** Depois de um lançamento recusado, o cliente tem pelo menos isto para passar o cartão de novo. */
+export const RETRY_MS = 15_000;
 
 /** Os tempos da loja, nos limites do StarChef: prazo de 10 a 600 s (padrão 45), estabilidade de 1 a 30 s (padrão 3). */
 export function quickScaleTimes(commandTimeoutS: unknown, stabilityS: unknown): { commandTimeoutS: number; stabilityS: number } {
@@ -62,6 +67,11 @@ export class QuickScaleMachine {
     const grams = s.netGrams ?? 0, empty = grams <= EMPTY_GRAMS;
     this.current = { grams: s.netGrams, ready: s.ready };
     if (this.weighing) this.removed = empty || Math.abs(grams - this.weighing.grams) > SAME_PLATE_GRAMS;
+    // O prato desta pesagem saiu antes de entrar numa comanda (leitura sem peso, balança caindo, não conta).
+    if ((this.state === "command" || this.state === "failed") && s.netGrams !== null && this.removed) {
+      this.reset();
+      this.message = "O prato saiu da balança antes do cartão: a pesagem foi descartada.";
+    }
     if (this.state !== "weight") return false;
     if (this.retained !== null) {
       if (!empty && Math.abs(grams - this.retained) <= SAME_PLATE_GRAMS) return false; // o mesmo prato, ainda lá
@@ -78,7 +88,7 @@ export class QuickScaleMachine {
 
   /** O relógio. Devolve true quando o prazo da comanda acabou agora (a pesagem foi descartada). */
   tick(now: number): boolean {
-    if (this.state !== "command" || this.deadline === null || now < this.deadline) return false;
+    if ((this.state !== "command" && this.state !== "failed") || this.deadline === null || now < this.deadline) return false;
     this.reset();
     this.message = "Tempo esgotado: o prato é pesado de novo. Passe o cartão logo depois do peso.";
     return true;
@@ -86,7 +96,7 @@ export class QuickScaleMachine {
 
   /** Segundos que faltam para ler a comanda. */
   remaining(now: number): number | null {
-    return this.state === "command" && this.deadline !== null ? Math.max(0, Math.ceil((this.deadline - now) / 1000)) : null;
+    return (this.state === "command" || this.state === "failed") && this.deadline !== null ? Math.max(0, Math.ceil((this.deadline - now) / 1000)) : null;
   }
 
   /** Cartão lido. true = lançar agora (a mesma pesagem, se for uma nova tentativa depois de falhar). */
@@ -95,7 +105,6 @@ export class QuickScaleMachine {
     if (!c || !this.weighing || (this.state !== "command" && this.state !== "failed")) return false;
     this.command = c;
     this.state = "launching";
-    this.deadline = null;
     this.message = "";
     return true;
   }
@@ -107,10 +116,11 @@ export class QuickScaleMachine {
     this.state = "done";
   }
 
-  /** Não entrou: a pesagem fica e o cartão pode ser lido de novo (recusa da comanda, por exemplo). */
-  failed(message: string) {
+  /** Não entrou: a pesagem fica e o cartão pode ser lido de novo (recusa da comanda, por exemplo) até o fim do prazo. */
+  failed(message: string, now: number) {
     if (this.state !== "launching") return;
     this.state = "failed";
+    this.deadline = Math.max(this.deadline ?? 0, now + RETRY_MS);
     this.message = message;
     this.command = null;
   }

@@ -49,7 +49,7 @@ test("Balança Rápida: a mesma pesagem não vira dois itens; falhou, o cartão 
   assert.equal(m.read("  "), false);
   assert.equal(m.read("700"), true);
   assert.equal(m.read("700"), false, "duplo Enter durante o lançamento");
-  m.failed("Comanda 700 não encontrada.");
+  m.failed("Comanda 700 não encontrada.", at(1));
   assert.equal(m.state, "failed");
   assert.equal(m.read("701"), true);
   assert.equal(m.weighing!.id, "w1");
@@ -85,6 +85,42 @@ test("Balança Rápida: o prato lançado que ficou na balança não é cobrado d
   assert.equal(n.sample({ netGrams: 300, ready: true, at: at(1) }, KILO), false);
   n.weighAgain();
   assert.equal(n.sample({ netGrams: 300, ready: true, at: at(2) }, KILO), true);
+});
+
+test("Balança Rápida: o prato que saiu antes do cartão (ou depois de recusado) não vai para a comanda do próximo cliente", () => {
+  const m = machine(30);
+  m.sample({ netGrams: 650, ready: true, at: at(0) }, KILO);
+  m.sample({ netGrams: null, ready: false, at: at(1) }, KILO);
+  assert.equal(m.state, "command", "leitura sem peso (balança caindo) não descarta");
+  m.sample({ netGrams: 0, ready: true, at: at(2) }, KILO);
+  assert.deepEqual([m.state, m.weighing], ["weight", null], "o cliente levou o prato sem passar o cartão");
+  assert.match(m.message, /saiu da balança/);
+  assert.equal(m.read("701"), false, "o cartão do próximo não leva a pesagem de quem foi embora");
+  assert.equal(m.sample({ netGrams: 380, ready: true, at: at(3) }, KILO), true, "o prato do próximo é pesado");
+  assert.equal(m.weighing!.grams, 380);
+
+  // trocou o prato sem passar pelo zero: o peso de agora é outro prato
+  const n = machine(30);
+  n.sample({ netGrams: 650, ready: true, at: at(0) }, KILO);
+  n.sample({ netGrams: 655, ready: true, at: at(1) }, KILO);
+  assert.equal(n.state, "command", "oscilou 5 g: o mesmo prato");
+  n.sample({ netGrams: 410, ready: false, at: at(2) }, KILO);
+  assert.equal(n.weighing, null);
+
+  // recusado: o cartão de novo vale até o prazo (pelo menos 15 s); o prato saiu, nada fica esperando
+  const r = machine(30);
+  r.sample({ netGrams: 500, ready: true, at: at(0) }, KILO);
+  r.read("700");
+  r.failed("Comanda 700 fechada.", at(29));
+  assert.equal(r.remaining(at(29)), 15, "recusa no fim do prazo: ainda 15 s para outro cartão");
+  assert.equal(r.tick(at(43.9)), false);
+  assert.equal(r.tick(at(44)), true, "recusado e ninguém passou outro cartão: descartada");
+  assert.equal(r.state, "weight");
+  r.sample({ netGrams: 500, ready: true, at: at(45) }, KILO);
+  r.read("700");
+  r.failed("Comanda 700 fechada.", at(46));
+  r.sample({ netGrams: 0, ready: true, at: at(47) }, KILO);
+  assert.deepEqual([r.state, r.read("702")], ["weight", false], "recusado e o cliente foi embora com o prato");
 });
 
 test("tempos da loja nos limites do StarChef; sem o campo, os padrões", () => {

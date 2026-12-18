@@ -38,3 +38,14 @@ export function enqueue(q: Q, e: OutboxInput) {
     status: "pending", attempts: 0, lastAttemptAt: null, nextAttemptAt: null, failureReason: null, createdAt: nowIso(),
   }).run();
 }
+
+/**
+ * Totais por forma com o troco tirado do dinheiro: ele sai da gaveta, também quando a loja deixa dar troco de quem pagou
+ * a mais no cartão, no PIX ou no voucher. Sem nenhum pagamento em dinheiro, o dinheiro aparece negativo (o que saiu da
+ * gaveta), e a soma das formas continua fechando com o total vendido.
+ */
+export function cashNetOfChange<T extends { method: string; total: number }>(rows: T[], change: number): (T | { method: string; n: number; total: number })[] {
+  if (!change) return rows;
+  if (!rows.some((r) => r.method === "cash")) return [...rows, { method: "cash", n: 0, total: -change }];
+  return rows.map((r) => (r.method === "cash" ? { ...r, total: r.total - change } : r));
+}
