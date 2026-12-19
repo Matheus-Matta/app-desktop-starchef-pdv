@@ -136,7 +136,9 @@ export function ackPending(h: Handle, now = Date.now()) {
 /** Os lançamentos aceitos da comanda que ainda não foram cobrados: o que este caixa conta a quem vai fechar. */
 export function openEvents(h: Handle, command: string): LanEvent[] {
   const paid = paidItems(h, command);
-  return (h.raw.prepare("SELECT origin, seq, rev, type, command, item, payload, state, at, sig FROM lan_events WHERE command=? AND acked=1 AND state<>'removed'").all(command) as (Omit<LanEvent, "payload"> & { payload: string })[])
+  // o "fechado no StarChef" (store.ts › publishCloudClosed) conta mesmo durante a cerca: é fato da nuvem, só tira da conta
+  return (h.raw.prepare(`SELECT origin, seq, rev, type, command, item, payload, state, at, sig FROM lan_events WHERE command=? AND state<>'removed'
+    AND (acked=1 OR (type='void' AND json_extract(payload,'$.reason')='fechado no StarChef'))`).all(command) as (Omit<LanEvent, "payload"> & { payload: string })[])
     .map((r) => ({ ...r, payload: JSON.parse(r.payload) as Record<string, unknown> })).filter((e) => !paid.has(e.item));
 }
 
