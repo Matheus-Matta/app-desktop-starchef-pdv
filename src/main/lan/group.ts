@@ -1,0 +1,77 @@
+/**
+ * Liga o nó da rede (`node.ts`) ao fechamento da comanda (`closing.ts`) para a loja aberta: responde aos pedidos dos
+ * colegas, aceita para o grupo os lançamentos fora de um fechamento, conta quem confirmou as operações deste caixa,
+ * troca o que foi decidido com quem esteve fora e leva ao grupo o "paga" das vendas que este caixa gravou.
+ */
+import { randomUUID } from "node:crypto";
+
+import type { Handle } from "../database/index.ts";
+import * as C from "./closing.ts";
+import type { LanNode } from "./node.ts";
+
+export class StoreGroup {
+  readonly net: C.Net;
+  private readonly node: LanNode;
+  private readonly h: Handle;
+  private timer: NodeJS.Timeout | null = null;
+  constructor(node: LanNode, h: Handle) {
+    this.node = node;
+    this.h = h;
+    this.net = {
+      self: node.self,
+      members: () => node.members(),
+      ask: (m, body, ms) => (m === node.self ? Promise.resolve(C.answer(h, body)) : node.request(m, body, ms)),
+      tell: (body) => node.tell(body),
+    };
+    node.onRequest((_from, body) => C.answer(h, body, (events) => node.acceptSigned(events)));
+    node.onAttach((peer) => void node.request(peer, { t: "decisions", list: C.decisions(h) }, 5_000));
+    node.onEvents((events) => {
+      if (!h.raw.open) return;
+      const acked = [...C.ackOpen(h, events), ...C.ackPending(h)];
+      if (acked.length) node.tell({ t: "acked", by: node.self, list: acked });
+    });
+    this.timer = setInterval(() => void this.retryPaid(), 5_000);
+    this.timer.unref();
+  }
+
+  stop() { if (this.timer) clearInterval(this.timer); this.timer = null; }
+
+  /** Quantos membros a loja tem (este caixa e os colegas da lista). 1 = sozinho: não há o que combinar. */
+  get size() { return this.node.members().length; }
+  /** Quantos estão ao alcance agora (este e os conectados). */
+  get reachable() { return 1 + this.node.members().filter((m) => m !== this.node.self && this.node.connected(m)).length; }
+
+  /** Reserva a comanda para este caixa cobrar. A tentativa fica guardada: abrir de novo a mesma comanda reaproveita. */
+  async reserve(command: string): Promise<C.ReserveResult> {
+    const key = `lan.attempt:${command}`;
+    const saved = (this.h.raw.prepare("SELECT value v FROM settings WHERE key=?").get(key) as { v: string } | undefined)?.v;
+    const attempt = saved ?? randomUUID();
+    if (!saved) this.h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES (?,?,datetime('now'))").run(key, attempt);
+    return C.reserve(this.h, this.net, command, attempt, (events) => this.node.acceptSigned(events));
+  }
+
+  /**
+   * Libera a reserva desta comanda. `forced`: o gerente libera a de OUTRO caixa que não responde (só quando se sabe
+   * que ele não cobrou: a decisão é do grupo, e o "paga" dele não entra depois).
+   */
+  async release(command: string, by: string, forced: boolean): Promise<C.Outcome | null> {
+    const held = C.holderOf(this.h, command);
+    if (!held) return { released: by };
+    if (!forced && held.holder !== this.node.self) return null;
+    const out = await C.finish(this.h, this.net, command, held.slot, { released: by, ...(forced ? { forced: true } : {}) });
+    if (out?.released) this.h.raw.prepare("DELETE FROM settings WHERE key=?").run(`lan.attempt:${command}`);
+    return out;
+  }
+
+  /** As vendas gravadas aqui cuja vez ainda não foi fechada no grupo ("paga"): tenta de novo até a maioria aprender. */
+  private async retryPaid() {
+    if (!this.h.raw.open) return;
+    for (const x of C.unfinishedPaid(this.h, this.node.self)) {
+      const out = await C.finish(this.h, this.net, x.command, x.slot, { paid: x.sale }).catch(() => null);
+      if (!out) continue;
+      C.rememberPaying(this.h, null, x);
+      this.h.raw.prepare("DELETE FROM settings WHERE key=?").run(`lan.attempt:${x.command}`);
+      if (!out.paid) console.error(`[rede] a vez ${x.slot} da comanda ${x.command} foi liberada pelo gerente depois da venda ${x.sale}: conferir`);
+    }
+  }
+}

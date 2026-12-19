@@ -1,0 +1,307 @@
+/**
+ * Fechamento da comanda entre os PDVs da loja, sem internet (doc 10, seção 8; Entrega 7).
+ *
+ * O que precisa ser garantido: a comanda é cobrada UMA vez, por um caixa só, com TODOS os itens que a loja confirmou —
+ * mesmo com um caixa desligado ou a rede partida. Para isso, cada "vez" (k) de cada comanda tem duas decisões do grupo:
+ *
+ *   res:<comanda>:<k>   quem cobra a vez k (o caixa, a tentativa e o conjunto de itens que entram na cobrança)
+ *   out:<comanda>:<k>   como a vez k terminou: paga (a venda) ou liberada (o caixa desistiu, ou o gerente liberou)
+ *
+ * Cada decisão é um Paxos de uma decisão só (prepara/promete, aceita, aprende), com maioria dos membros da loja — este
+ * caixa e os colegas da lista (`peers.ts`) — e sem líder fixo: quem quer cobrar propõe. Duas maiorias sempre têm um
+ * caixa em comum; por isso nunca há duas decisões diferentes para a mesma chave. O estado de quem promete e aceita fica
+ * no SQLite (`lan_paxos`): reiniciar não faz esquecer uma promessa.
+ *
+ * Itens: um lançamento só conta para a cobrança quando a maioria o ACEITOU (`acked`). Quem promete participar de um
+ * fechamento da comanda deixa de aceitar lançamento novo nela até o fechamento terminar (a "cerca"). Como quem cobra
+ * junta os itens aceitos que a maioria da promessa conhece, e essa maioria cruza com a de qualquer lançamento aceito,
+ * nenhum item confirmado na loja fica de fora. O que chegou durante a cobrança fica para a próxima vez da comanda (e a
+ * tela marca para conferir). Promessa abandonada (quem ia cobrar caiu antes de propor) expira em 60 s.
+ *
+ * Pagamento: a reserva é decidida antes do pagamento. Resultado desconhecido (TEF) NÃO libera a comanda por tempo: só o
+ * próprio caixa ("Liberar comanda") ou o gerente, quando o caixa que reservou não responde.
+ */
+import type { Handle } from "../database/index.ts";
+import { nowIso } from "../services/common.ts";
+import type { LanEvent } from "./store.ts";
+
+/** O grupo: quem são os membros e como perguntar a cada um (o próprio caixa responde direto, sem rede). */
+export type Net = {
+  self: string;
+  members(): string[];
+  ask(member: string, body: Record<string, unknown>, ms?: number): Promise<unknown>;
+  tell(body: Record<string, unknown>): void;
+};
+
+/** Promessa de quem ia cobrar e não chegou a propor: vale até isto. */
+const PROMISE_MS = 60_000;
+const ROUND_DIGITS = 12;
+
+export const ballot = (round: number, node: string) => `${String(round).padStart(ROUND_DIGITS, "0")}:${node}`;
+const roundOf = (b: string | null | undefined) => (b ? Number(b.slice(0, ROUND_DIGITS)) || 0 : 0);
+/** Marca de promessa expirada: na mesma rodada, vale mais que qualquer caixa (o aceite atrasado de quem caiu é recusado). */
+const EXPIRED = "~expirada";
+
+type Row = { key: string; command: string; promised: string | null; promised_at: string | null; accepted: string | null; value: string | null; decided: string | null };
+export type Reservation = { holder: string; attempt: string; at: string; items: { origin: string; seq: number; item: string }[] };
+export type Outcome = { paid?: string; released?: string; forced?: boolean };
+
+const commandOf = (key: string) => key.split(":").slice(1, -1).join(":");
+const slotOf = (key: string) => Number(key.split(":").at(-1));
+const parse = <T>(s: string | null): T | null => { try { return s ? (JSON.parse(s) as T) : null; } catch { return null; } };
+
+function row(h: Handle, key: string): Row | undefined {
+  return h.raw.prepare("SELECT * FROM lan_paxos WHERE key=?").get(key) as Row | undefined;
+}
+function save(h: Handle, key: string, patch: Partial<Row>) {
+  const r = row(h, key) ?? { key, command: commandOf(key), promised: null, promised_at: null, accepted: null, value: null, decided: null };
+  const n = { ...r, ...patch };
+  h.raw.prepare(`INSERT INTO lan_paxos (key,command,promised,promised_at,accepted,value,decided,updated_at) VALUES (?,?,?,?,?,?,?,?)
+    ON CONFLICT(key) DO UPDATE SET promised=excluded.promised, promised_at=excluded.promised_at, accepted=excluded.accepted, value=excluded.value, decided=excluded.decided, updated_at=excluded.updated_at`)
+    .run(n.key, n.command, n.promised, n.promised_at, n.accepted, n.value, n.decided, nowIso());
+}
+
+// ---------------------------------------------------------------- o que este caixa sabe da comanda
+
+/** As vezes da comanda que este caixa conhece, em ordem: a reserva decidida (ou em andamento) e o desfecho. */
+function slots(h: Handle, command: string) {
+  const rows = h.raw.prepare("SELECT * FROM lan_paxos WHERE command=?").all(command) as Row[];
+  const by = new Map<number, { res?: Row; out?: Row }>();
+  for (const r of rows) {
+    const k = slotOf(r.key), s = by.get(k) ?? {};
+    if (r.key.startsWith("res:")) s.res = r; else if (r.key.startsWith("out:")) s.out = r;
+    by.set(k, s);
+  }
+  return [...by.entries()].sort((a, b) => a[0] - b[0]).map(([k, s]) => ({ k, res: s.res, out: s.out, reservation: parse<Reservation>(s.res?.decided ?? null), outcome: parse<Outcome>(s.out?.decided ?? null) }));
+}
+
+/** Itens que já foram cobrados numa vez paga da comanda (não voltam a ser cobrados). */
+export function paidItems(h: Handle, command: string): Set<string> {
+  const out = new Set<string>();
+  for (const s of slots(h, command)) if (s.reservation && s.outcome?.paid) for (const i of s.reservation.items) out.add(i.item);
+  return out;
+}
+
+/** Quando a última vez paga da comanda foi decidida (o que foi lançado antes disso e ficou de fora, a tela manda conferir). */
+export function lastPaidAt(h: Handle, command: string): string | null {
+  return slots(h, command).filter((s) => s.reservation && s.outcome?.paid).at(-1)?.reservation?.at ?? null;
+}
+
+/** A reserva em vigor (decidida e sem desfecho), se houver. */
+export function holderOf(h: Handle, command: string): (Reservation & { slot: number }) | null {
+  const s = slots(h, command).filter((x) => x.reservation && !x.outcome).at(-1);
+  return s ? { ...s.reservation!, slot: s.k } : null;
+}
+
+/**
+ * A cerca: este caixa prometeu (ou aceitou) uma reserva da comanda que ainda não terminou. Enquanto isso, não aceita
+ * lançamento novo nela. Promessa sem aceite há mais de 60 s expira (quem ia cobrar caiu antes de propor).
+ */
+export function fenced(h: Handle, command: string, now = Date.now()): boolean {
+  for (const s of slots(h, command)) {
+    if (!s.res || s.outcome) continue;
+    if (!s.res.decided && !s.res.accepted && s.res.promised && !s.res.promised.endsWith(EXPIRED) && s.res.promised_at && now - Date.parse(s.res.promised_at) > PROMISE_MS) {
+      save(h, s.res.key, { promised: ballot(roundOf(s.res.promised), EXPIRED) });
+      continue;
+    }
+    if (s.res.promised?.endsWith(EXPIRED) && !s.res.accepted && !s.res.decided) continue;
+    if (s.res.promised || s.res.accepted || s.res.decided) return true;
+  }
+  return false;
+}
+
+/** Aceita para o grupo os lançamentos que chegaram (ou nasceram aqui), se a comanda não estiver em fechamento. */
+export function ackOpen(h: Handle, events: Pick<LanEvent, "origin" | "seq" | "command">[], now = Date.now()): Pick<LanEvent, "origin" | "seq">[] {
+  const out: Pick<LanEvent, "origin" | "seq">[] = [];
+  const mark = h.raw.prepare("UPDATE lan_events SET acked=1 WHERE origin=? AND seq=? AND acked=0");
+  for (const e of events) if (!fenced(h, e.command, now) && mark.run(e.origin, e.seq).changes) out.push({ origin: e.origin, seq: e.seq });
+  return out;
+}
+
+/** Os que ficaram esperando a cerca: aceitos agora, se ela caiu. */
+export function ackPending(h: Handle, now = Date.now()) {
+  const rows = h.raw.prepare("SELECT origin, seq, command FROM lan_events WHERE acked=0 AND state<>'removed'").all() as Pick<LanEvent, "origin" | "seq" | "command">[];
+  return ackOpen(h, rows, now);
+}
+
+/** Os lançamentos aceitos da comanda que ainda não foram cobrados: o que este caixa conta a quem vai fechar. */
+export function openEvents(h: Handle, command: string): LanEvent[] {
+  const paid = paidItems(h, command);
+  return (h.raw.prepare("SELECT origin, seq, rev, type, command, item, payload, state, at, sig FROM lan_events WHERE command=? AND acked=1 AND state<>'removed'").all(command) as (Omit<LanEvent, "payload"> & { payload: string })[])
+    .map((r) => ({ ...r, payload: JSON.parse(r.payload) as Record<string, unknown> })).filter((e) => !paid.has(e.item));
+}
+
+// ---------------------------------------------------------------- quem promete e aceita (cada caixa)
+
+export function onPrepare(h: Handle, key: string, b: string, now = Date.now()) {
+  const r = row(h, key);
+  if (r?.decided) return { ok: false, decided: parse(r.decided) };
+  if (r?.promised && b <= r.promised) return { ok: false, promised: r.promised };
+  save(h, key, { promised: b, promised_at: new Date(now).toISOString() });
+  return { ok: true, accepted: r?.accepted ?? null, value: parse(r?.value ?? null), ...(key.startsWith("res:") ? { events: openEvents(h, commandOf(key)) } : {}) };
+}
+
+export function onAccept(h: Handle, key: string, b: string, value: unknown) {
+  const r = row(h, key);
+  if (r?.decided) return { ok: false, decided: parse(r.decided) };
+  if (r?.promised && b < r.promised) return { ok: false, promised: r.promised };
+  save(h, key, { promised: b, accepted: b, value: JSON.stringify(value) });
+  return { ok: true };
+}
+
+/** Aprendeu uma decisão do grupo. A mesma chave nunca muda de valor; outro valor seria um defeito (fica registrado). */
+export function onLearn(h: Handle, key: string, value: unknown) {
+  const r = row(h, key), v = JSON.stringify(value);
+  if (r?.decided && r.decided !== v) { console.error(`[rede] decisão divergente em ${key}`); return; }
+  if (!r?.decided) save(h, key, { decided: v });
+}
+
+/** O que este caixa sabe que foi decidido (para o colega que esteve fora). */
+export function decisions(h: Handle, since = Date.now() - 7 * 86_400_000) {
+  return (h.raw.prepare("SELECT key, decided FROM lan_paxos WHERE decided IS NOT NULL AND updated_at >= ?").all(new Date(since).toISOString()) as { key: string; decided: string }[])
+    .map((r) => ({ key: r.key, value: JSON.parse(r.decided) as unknown }));
+}
+
+/** O pedido de um colega (ou deste próprio caixa). */
+export function answer(h: Handle, body: Record<string, unknown>, accept?: (events: unknown) => void) {
+  const key = typeof body.key === "string" && /^(res|out):.+:\d+$/.test(body.key) ? body.key : null;
+  if (body.t === "prepare" && key && typeof body.b === "string") return onPrepare(h, key, body.b);
+  if (body.t === "accept" && key && typeof body.b === "string") return onAccept(h, key, body.b, body.value);
+  if (body.t === "learn" && key) { onLearn(h, key, body.value); return { ok: true }; }
+  if (body.t === "decisions" && Array.isArray(body.list)) {
+    for (const d of body.list as { key?: unknown; value?: unknown }[]) if (typeof d.key === "string" && /^(res|out):.+:\d+$/.test(d.key)) onLearn(h, d.key, d.value);
+    return { ok: true };
+  }
+  // "aceitei estas operações": o caixa de origem conta quantos confirmaram ("confirmado na loja" = maioria)
+  if (body.t === "acked" && typeof body.by === "string" && Array.isArray(body.list)) {
+    const self = (h.raw.prepare("SELECT value v FROM settings WHERE key='lan.self'").get() as { v: string } | undefined)?.v;
+    const add = h.raw.prepare("INSERT OR IGNORE INTO lan_acks (origin, seq, member) VALUES (?,?,?)");
+    for (const x of body.list as { origin?: unknown; seq?: unknown }[]) if (x.origin === self && Number.isSafeInteger(x.seq)) add.run(self, x.seq, body.by);
+    return { ok: true };
+  }
+  return null;
+}
+
+/** Operação deste caixa confirmada na loja: a maioria (contando este) aceitou. */
+export function confirmedHere(h: Handle, origin: string, seq: number, members: number): boolean {
+  const n = (h.raw.prepare("SELECT count(*) n FROM lan_acks WHERE origin=? AND seq=?").get(origin, seq) as { n: number }).n;
+  const mine = (h.raw.prepare("SELECT acked a FROM lan_events WHERE origin=? AND seq=?").get(origin, seq) as { a: number } | undefined)?.a ? 1 : 0;
+  return n + mine >= majority(members);
+}
+
+// ---------------------------------------------------------------- quem propõe
+
+const majority = (n: number) => Math.floor(n / 2) + 1;
+
+type Promise1 = { ok: boolean; accepted?: string | null; value?: unknown; decided?: unknown; promised?: string; events?: LanEvent[] };
+
+/**
+ * Decide `key` no grupo. `propose` monta o valor deste caixa a partir das promessas (só usado se nenhuma delas trouxer
+ * valor já aceito). Devolve o valor decidido — que pode ser o de outro caixa — ou null sem maioria.
+ */
+export async function decide(h: Handle, net: Net, key: string, propose: (promises: Promise1[]) => unknown): Promise<unknown | null> {
+  const members = net.members(), need = majority(members.length);
+  let round = roundOf(row(h, key)?.promised) + 1;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const b = ballot(round, net.self);
+    const p1 = (await Promise.all(members.map((m) => net.ask(m, { t: "prepare", key, b })))).filter(Boolean) as Promise1[];
+    const done = p1.find((r) => r.decided !== undefined && r.decided !== null);
+    if (done) { onLearn(h, key, done.decided); return done.decided; }
+    const ok = p1.filter((r) => r.ok);
+    if (ok.length < need) {
+      const seen = Math.max(...p1.map((r) => roundOf(r.promised)), round);
+      if (p1.length < need) return null; // sem a maioria dos caixas: não há o que tentar
+      round = seen + 1;
+      continue;
+    }
+    const prior = ok.filter((r) => r.accepted).sort((a, c) => (a.accepted! < c.accepted! ? 1 : -1))[0];
+    const value = prior ? prior.value : propose(ok);
+    const p2 = (await Promise.all(members.map((m) => net.ask(m, { t: "accept", key, b, value })))).filter(Boolean) as Promise1[];
+    const decidedByOther = p2.find((r) => r.decided !== undefined && r.decided !== null);
+    if (decidedByOther) { onLearn(h, key, decidedByOther.decided); return decidedByOther.decided; }
+    if (p2.filter((r) => r.ok).length >= need) {
+      onLearn(h, key, value);
+      net.tell({ t: "learn", key, value });
+      return value;
+    }
+    round = Math.max(...p2.map((r) => roundOf(r.promised)), round) + 1;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- reservar e terminar
+
+export type ReserveResult = { ok: true; slot: number; items: LanEvent[] } | { ok: false; reason: string; holder?: string };
+
+/**
+ * Reserva a comanda para este caixa cobrar (a tentativa `attempt`). Devolve os itens que entram na cobrança — os
+ * aceitos pela loja e ainda não cobrados. `accept`: guarda localmente os eventos que vieram nas promessas (assinados).
+ */
+export async function reserve(h: Handle, net: Net, command: string, attempt: string, accept: (events: LanEvent[]) => void): Promise<ReserveResult> {
+  const members = net.members();
+  for (let tries = 0; tries < 4; tries++) {
+    const all = slots(h, command), last = all.at(-1);
+    let k: number;
+    if (!last) k = 1;
+    else if (last.reservation && last.outcome) k = last.k + 1;
+    else if (last.reservation) {
+      if (last.reservation.holder === net.self && last.reservation.attempt === attempt) return { ok: true, slot: last.k, items: itemsOf(h, last.reservation) };
+      return { ok: false, reason: "em cobrança", holder: last.reservation.holder };
+    } else k = last.k; // reserva em andamento (ou abandonada): termina de decidir esta vez
+    const key = `res:${command}:${k}`;
+    const decided = await decide(h, net, key, (promises) => {
+      const events = promises.flatMap((p) => p.events ?? []);
+      accept(events);
+      const paid = paidItems(h, command);
+      const voids = new Set(events.filter((e) => e.type === "void").map((e) => e.item));
+      const seen = new Map<string, { origin: string; seq: number; item: string }>();
+      for (const e of events) if (e.type === "items" && !voids.has(e.item) && !paid.has(e.item)) seen.set(e.item, { origin: e.origin, seq: e.seq, item: e.item });
+      return { holder: net.self, attempt, at: nowIso(), items: [...seen.values()] } satisfies Reservation;
+    }) as Reservation | null;
+    if (!decided) return { ok: false, reason: `sem a maioria dos caixas da loja (${Math.floor(members.length / 2) + 1} de ${members.length})` };
+    if (decided.holder === net.self && decided.attempt === attempt) return { ok: true, slot: k, items: itemsOf(h, decided) };
+    // outra decisão nesta vez: se ela já terminou (este caixa estava atrasado), tenta a próxima vez
+    if (!parse<Outcome>(row(h, `out:${command}:${k}`)?.decided ?? null)) return { ok: false, reason: "em cobrança", holder: decided.holder };
+  }
+  return { ok: false, reason: "a comanda mudou várias vezes seguidas; tente de novo" };
+}
+
+function itemsOf(h: Handle, r: Reservation): LanEvent[] {
+  const q = h.raw.prepare("SELECT origin, seq, rev, type, command, item, payload, state, at, sig FROM lan_events WHERE origin=? AND seq=?");
+  return r.items.map((i) => q.get(i.origin, i.seq) as (Omit<LanEvent, "payload"> & { payload: string }) | undefined).filter((x) => !!x)
+    .map((x) => ({ ...x!, payload: JSON.parse(x!.payload) as Record<string, unknown> }));
+}
+
+/** Termina a vez `slot`: paga (a venda) ou liberada. Devolve o desfecho decidido (pode ser outro, se alguém chegou antes). */
+export async function finish(h: Handle, net: Net, command: string, slot: number, outcome: Outcome): Promise<Outcome | null> {
+  return (await decide(h, net, `out:${command}:${slot}`, () => outcome)) as Outcome | null;
+}
+
+/** Desfechos que este caixa decidiu localmente (venda gravada) e ainda não levou ao grupo: tenta de novo. */
+export function unfinishedPaid(h: Handle, self: string): { command: string; slot: number; sale: string }[] {
+  const raw = h.raw.prepare("SELECT value v FROM settings WHERE key='lan.paying'").get() as { v: string } | undefined;
+  const list = parse<{ command: string; slot: number; sale: string }[]>(raw?.v ?? null) ?? [];
+  return list.filter((x) => !row(h, `out:${x.command}:${x.slot}`)?.decided && holderOf(h, x.command)?.holder === self);
+}
+export function rememberPaying(h: Handle, entry: { command: string; slot: number; sale: string } | null, done?: { command: string; slot: number }) {
+  const raw = h.raw.prepare("SELECT value v FROM settings WHERE key='lan.paying'").get() as { v: string } | undefined;
+  let list = parse<{ command: string; slot: number; sale: string }[]>(raw?.v ?? null) ?? [];
+  if (entry) list = [...list.filter((x) => !(x.command === entry.command && x.slot === entry.slot)), entry];
+  if (done) list = list.filter((x) => !(x.command === done.command && x.slot === done.slot));
+  h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('lan.paying',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").run(JSON.stringify(list), nowIso());
+}
+
+/**
+ * Os lançamentos de OUTROS caixas que esta venda cobra e que o StarChef ainda não tem: quem cobra os repassa (com o
+ * id, o autor e a assinatura da origem) antes da venda, para o StarChef conhecer o item que ela cita — mesmo que o caixa
+ * de origem nunca mais volte. Quando ele voltar e mandar o dele, o StarChef reconhece o mesmo id e não duplica.
+ */
+export function delegations(h: Handle, held: Reservation, ids: string[], self: string): { item: Record<string, unknown>; delegated: { origin: string; event: LanEvent } }[] {
+  const want = new Set(ids), out: { item: Record<string, unknown>; delegated: { origin: string; event: LanEvent } }[] = [];
+  for (const e of itemsOf(h, held)) {
+    if (e.origin === self || !want.has(e.item) || e.state === "cloud") continue;
+    const p = e.payload;
+    out.push({ item: { id: e.item, productId: p.productId, description: p.description, unit: p.unit, qtyMilli: p.qtyMilli, unitCents: p.unitCents, note: p.note ?? "", options: p.options ?? null }, delegated: { origin: e.origin, event: e } });
+  }
+  return out;
+}

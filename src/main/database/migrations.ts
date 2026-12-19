@@ -447,4 +447,28 @@ CREATE INDEX ix_lan_command ON lan_events(command);
 CREATE INDEX ix_lan_ref ON lan_events(ref);
 `,
   },
+  {
+    version: 23,
+    name: "fechamento-na-loja",
+    sql: `
+-- Fechamento da comanda entre os PDVs sem internet (lan/closing.ts, Entrega 7). Cada decisão do grupo (quem cobra a
+-- vez k da comanda; como ela terminou) é um Paxos de uma decisão só: aqui fica o que ESTE caixa prometeu, aceitou e
+-- soube que foi decidido. Durável: reiniciar não esquece promessa (é o que impede duas decisões).
+CREATE TABLE lan_paxos (
+  key TEXT PRIMARY KEY,
+  command TEXT NOT NULL,
+  promised TEXT,
+  promised_at TEXT,
+  accepted TEXT,
+  value TEXT,
+  decided TEXT,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX ix_lan_paxos_command ON lan_paxos(command);
+-- Os lançamentos que este caixa ACEITOU para o grupo (fora de um fechamento em andamento): é o que ele conta a quem fecha.
+ALTER TABLE lan_events ADD COLUMN acked INTEGER NOT NULL DEFAULT 0;
+-- Quantos caixas confirmaram cada operação DESTE caixa ("confirmado na loja" = maioria).
+CREATE TABLE lan_acks (origin TEXT NOT NULL, seq INTEGER NOT NULL, member TEXT NOT NULL, PRIMARY KEY (origin, seq, member));
+`,
+  },
 ];

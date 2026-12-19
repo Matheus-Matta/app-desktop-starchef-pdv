@@ -40,13 +40,15 @@ const signed = (e: Omit<LanEvent, "sig">) => ({ origin: e.origin, seq: e.seq, re
 const toEvent = (r: Row): LanEvent => ({ ...r, payload: JSON.parse(r.payload) as Record<string, unknown> });
 
 /** O que vai aos colegas de cada operação da fila (sem nada além do que a comanda mostra). */
-function payloadOf(type: string, raw: string): { type: "items" | "void"; item: string; payload: Record<string, unknown> } | null {
+function payloadOf(type: string, raw: string, operator: string | null): { type: "items" | "void"; item: string; payload: Record<string, unknown> } | null {
   let p: Record<string, unknown>;
   try { p = JSON.parse(raw) as Record<string, unknown>; } catch { return null; }
   if (type === "command.items") {
     const i = p.item as Record<string, unknown> | undefined, w = p.weighing as Record<string, unknown> | undefined;
     if (!i || typeof i.id !== "string") return null;
-    return { type: "items", item: i.id, payload: { id: i.id, productId: i.productId, description: i.description, unit: i.unit, qtyMilli: i.qtyMilli, unitCents: i.unitCents, note: i.note ?? "", ...(w ? { weighing: { grams: w.grams } } : {}) } };
+    // operador e opções: quem cobrar num caixa sem internet repassa ao StarChef igual ao original (`closing.ts`)
+    return { type: "items", item: i.id, payload: { id: i.id, productId: i.productId, description: i.description, unit: i.unit, qtyMilli: i.qtyMilli, unitCents: i.unitCents, note: i.note ?? "",
+      options: i.options ?? null, operator: operator ?? null, ...(w ? { weighing: { grams: w.grams } } : {}) } };
   }
   if (type === "command.void" && typeof p.itemId === "string") return { type: "void", item: p.itemId, payload: { itemId: p.itemId } };
   return null;
@@ -62,12 +64,13 @@ export function captureOwn(h: Handle, me: { id: string; key: KeyObject }, now = 
   const out: LanEvent[] = [];
   h.raw.transaction(() => {
     const since = new Date(now - WINDOW_MS).toISOString();
-    const fresh = h.raw.prepare(`SELECT o.id, o.event_type t, o.entity_id c, o.payload p, o.status s, coalesce(o.failure_reason,'') f, o.created_at at FROM sync_outbox o
+    const fresh = h.raw.prepare(`SELECT o.id, o.event_type t, o.entity_id c, o.payload p, o.status s, coalesce(o.failure_reason,'') f, o.created_at at, o.operator_id op FROM sync_outbox o
       WHERE o.event_type IN ('command.items','command.void') AND o.created_at >= ? AND NOT EXISTS (SELECT 1 FROM lan_events e WHERE e.ref = o.id)
-      ORDER BY o.seq LIMIT 500`).all(since) as { id: string; t: string; c: string; p: string; s: string; f: string; at: string }[];
+      AND json_extract(o.payload,'$.delegated') IS NULL
+      ORDER BY o.seq LIMIT 500`).all(since) as { id: string; t: string; c: string; p: string; s: string; f: string; at: string; op: string | null }[];
     const insert = h.raw.prepare("INSERT INTO lan_events (origin,seq,rev,type,command,item,payload,state,at,sig,received_at,ref) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
     for (const r of fresh) {
-      const p = payloadOf(r.t, r.p);
+      const p = payloadOf(r.t, r.p, r.op);
       if (!p) continue;
       const n = next(h), state: LanState = r.s === "sent" ? (r.f.startsWith("Descartado:") ? "removed" : "cloud") : "local";
       const e = { origin: me.id, seq: n, rev: n, type: p.type, command: r.c, item: p.item, payload: p.payload, state, at: r.at };
@@ -134,18 +137,18 @@ export function acceptRemote(h: Handle, events: unknown, keyOf: (origin: string)
   return out;
 }
 
-export type PeerItem = { id: string; productId: string; description: string; unit: "UN" | "KG"; qtyMilli: number; unitCents: number; note: string; origin: string; state: "local" | "cloud" };
+export type PeerItem = { id: string; productId: string; description: string; unit: "UN" | "KG"; qtyMilli: number; unitCents: number; note: string; origin: string; state: "local" | "cloud"; at: string };
 
 /** Os itens que OUTROS caixas lançaram nesta comanda (e não foram cancelados em caixa nenhum). */
 export function peerItems(h: Handle, command: string): PeerItem[] {
   const self = selfOf(h);
   if (!self || !h.raw.open) return [];
-  const rows = h.raw.prepare("SELECT origin, type, item, payload, state FROM lan_events WHERE command=? AND state<>'removed'").all(command) as { origin: string; type: string; item: string; payload: string; state: "local" | "cloud" }[];
+  const rows = h.raw.prepare("SELECT origin, type, item, payload, state, at FROM lan_events WHERE command=? AND state<>'removed'").all(command) as { origin: string; type: string; item: string; payload: string; state: "local" | "cloud"; at: string }[];
   const voided = new Set(rows.filter((r) => r.type === "void").map((r) => r.item));
   return rows.filter((r) => r.type === "items" && r.origin !== self && !voided.has(r.item)).map((r) => {
     const p = JSON.parse(r.payload) as Record<string, unknown>;
     return { id: r.item, productId: String(p.productId ?? ""), description: String(p.description ?? ""), unit: p.unit === "KG" ? "KG" : "UN", qtyMilli: Number(p.qtyMilli) || 0,
-      unitCents: Number(p.unitCents) || 0, note: String(p.note ?? ""), origin: r.origin, state: r.state };
+      unitCents: Number(p.unitCents) || 0, note: String(p.note ?? ""), origin: r.origin, state: r.state, at: r.at };
   });
 }
 

@@ -398,6 +398,25 @@ venda que tentasse é recusada ao gravar (`sales.ts`). A fila do StarChef não m
 Firewall: o instalador para todos os usuários cria a regra "StarChef Desktop - rede da loja" (redes privadas e de
 domínio, só o executável). Instalado só para o usuário, o Windows pergunta na primeira vez.
 
+### 6e. Fechamento da comanda na loja, sem internet (`lan/closing.ts`, `lan/group.ts`; Entrega 7)
+
+Cada vez *k* de cada comanda tem duas decisões do grupo, cada uma um Paxos de uma decisão só com maioria dos membros
+(este caixa e os colegas da lista), sem líder: `res:<comanda>:<k>` (quem cobra, a tentativa e os itens) e
+`out:<comanda>:<k>` (paga: a venda; ou liberada). O estado de quem promete/aceita fica em `lan_paxos` (durável).
+
+- Item só conta quando a maioria o aceitou (`lan_events.acked`). Quem prometeu um fechamento da comanda não aceita
+  lançamento novo nela até ele terminar (a cerca); promessa abandonada expira em 60 s. Quem cobra junta os aceitos que a
+  maioria da promessa conhece: nenhum item confirmado fica de fora. O que chegou durante a cobrança vai para a próxima vez
+  (a tela marca "Conferir").
+- Sem internet e com colegas na loja, a comanda só é cobrada com a reserva ("Reservar para cobrar"). Reservada aqui:
+  cobra o que entrou na reserva. Em outro caixa: nada ("Liberar (o outro caixa não responde)", só gerente). Com 2 de 3
+  caixas, cobra; sozinho, não. Com internet, quem coordena é o StarChef, como antes.
+- A venda: os lançamentos de colegas que ela cobra e que o StarChef ainda não tem entram na fila ANTES dela,
+  repassados (`command.items` com `delegated`: origem, evento assinado pela chave da rede da origem). O StarChef confere a
+  assinatura e grava com o autor original; quando a origem mandar o dela, é o mesmo id e não duplica. O "paga" vai ao
+  grupo logo depois (`lan.paying`, repetido até a maioria aprender).
+- Pagamento de resultado desconhecido não libera a comanda por tempo: só "Liberar comanda" (o próprio caixa) ou o gerente.
+
 ## 7. Para quem for mexer
 
 **Novo tipo de evento na fila comercial:**

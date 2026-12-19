@@ -15,7 +15,8 @@ import type { Handle } from "../database/index.ts";
 import { saleBody } from "../sync/body.ts";
 import { audit, DomainError, enqueue, nowIso, type Q } from "./common.ts";
 import { loadPeers } from "../lan/peers.ts";
-import { type PeerItem, peerItems, voidedByPeers } from "../lan/store.ts";
+import { type PeerItem, peerItems, selfOf, voidedByPeers } from "../lan/store.ts";
+import { holderOf, lastPaidAt, paidItems } from "../lan/closing.ts";
 
 export type Ctx = { h: Handle; api: ApiClient; operatorId: string; restaurantId: string };
 type Obj = Record<string, unknown>;
@@ -194,22 +195,52 @@ function holdText(h: Handle, unseen: PeerItem[]): string {
   return `${one ? "Há 1 item lançado" : `Há ${unseen.length} itens lançados`} em ${names} que este caixa ainda não tem: cobre esta comanda quando ${one ? "ele chegar" : "eles chegarem"} ao StarChef (com internet) ou no caixa que lançou.`;
 }
 
+/** A loja tem colegas na rede e este caixa está sem internet: a comanda só é cobrada com a reserva do grupo. */
+const groupOffline = (h: Handle) => loadPeers(h).length > 0 && (h.raw.prepare("SELECT value v FROM settings WHERE key='lan.offline'").get() as { v: string } | undefined)?.v === "1";
+const since = (iso: string) => new Date(iso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+
 /**
- * A comanda pode ser cobrada aqui? null = sim. Não, se outro caixa lançou nela algo que a cópia daqui não tem (o prato
- * da Balança Rápida sem internet, por exemplo): cobrar sem ele deixaria o item para trás. `extra`: ids que a venda já
- * traz (`sales.ts` confere de novo ao gravar).
+ * A comanda pode ser cobrada aqui com estes itens? null = sim. Não, se: outro caixa a reservou para cobrar (sem
+ * internet); este caixa está sem internet com colegas na loja e não a reservou; a venda traz item fora da reserva; ou
+ * outro caixa lançou nela algo que a cópia daqui não tem. `extra`: os itens que a venda traz (`sales.ts` confere ao gravar).
  */
 export function lanHold(h: Handle, command: string, extra: string[] = []): string | null {
-  const known = new Set([...(cached(h).find((y) => y.id === command)?.items ?? []).map((i) => i.id), ...extra]);
-  const unseen = peerItems(h, command).filter((p) => !known.has(p.id));
+  const held = holderOf(h, command), self = selfOf(h);
+  if (held && held.holder !== self) return `Comanda em cobrança em ${peerName(h, held.holder)} desde ${since(held.at)}.`;
+  const cachedIds = (cached(h).find((y) => y.id === command)?.items ?? []).map((i) => i.id);
+  if (held) {
+    const allowed = new Set([...cachedIds, ...held.items.map((i) => i.item)]);
+    return extra.some((id) => !allowed.has(id)) ? "Há item na venda que não entrou na reserva desta comanda (chegou depois dela): tire-o e cobre na próxima." : null;
+  }
+  if (groupOffline(h)) return "Sem internet, os caixas da loja combinam quem cobra cada comanda: reserve a comanda antes de cobrar.";
+  const known = new Set([...cachedIds, ...extra]), paid = paidItems(h, command);
+  const unseen = peerItems(h, command).filter((p) => !known.has(p.id) && !paid.has(p.id));
   return unseen.length ? holdText(h, unseen) : null;
 }
 
-/** Junta à comanda o que outros caixas lançaram e tira o que cancelaram; com item que este não tem, nada é cobrável. */
+/**
+ * Junta à comanda o que outros caixas lançaram, tira o que cancelaram e o que já foi cobrado num fechamento da loja, e
+ * aplica o fechamento: reservada aqui, cobra o que entrou na reserva; em outro caixa, nada; sem internet e sem reserva,
+ * pede para reservar; com internet e item de outro caixa que este não tem, espera ele chegar ao StarChef.
+ */
 function withPeers(h: Handle, key: string, command: Command, items: CommandItem[]): { command: Command; items: CommandItem[] } {
-  const gone = voidedByPeers(h, key), known = new Set(items.map((i) => i.id));
-  const unseen = peerItems(h, key).filter((p) => !known.has(p.id));
-  const list = [...items.filter((i) => !gone.has(i.id)), ...unseen.map((p) => fromPeer(h, p))];
+  const gone = voidedByPeers(h, key), paid = paidItems(h, key), known = new Set(items.map((i) => i.id)), lateAt = lastPaidAt(h, key);
+  const unseen = peerItems(h, key).filter((p) => !known.has(p.id) && !paid.has(p.id));
+  const late = new Set(unseen.filter((p) => lateAt && p.at < lateAt).map((p) => p.id));
+  let list = [...items.filter((i) => !gone.has(i.id) && !paid.has(i.id)), ...unseen.map((p) => ({ ...fromPeer(h, p), ...(late.has(p.id) ? { late: true } : {}) }))];
+  const held = holderOf(h, key), self = selfOf(h);
+  if (held && held.holder !== self) {
+    return { command: { ...command, hold: `Comanda em cobrança em ${peerName(h, held.holder)} desde ${since(held.at)}.`, lan: { holder: peerName(h, held.holder), since: held.at } }, items: list.map((i) => ({ ...i, chargeable: false })) };
+  }
+  if (held) {
+    const reserved = new Set(held.items.map((i) => i.item));
+    // de outro caixa ou lançado aqui e ainda não no StarChef: só o que entrou na reserva (o resto fica para a próxima vez)
+    list = list.map((i) => (i.from || i.waiting ? { ...i, chargeable: reserved.has(i.id) && i.qtyMilli > 0, ...(reserved.has(i.id) ? {} : { late: true }) } : i));
+    return { command: { ...command, lan: { mine: true, since: held.at } }, items: list };
+  }
+  if (groupOffline(h)) {
+    return { command: { ...command, hold: "Sem internet, os caixas da loja combinam quem cobra cada comanda: toque em Reservar para cobrar.", lan: { needsReserve: true } }, items: list.map((i) => ({ ...i, chargeable: false })) };
+  }
   if (!unseen.length) return { command, items: list };
   return { command: { ...command, hold: holdText(h, unseen) }, items: list.map((i) => ({ ...i, chargeable: false })) };
 }

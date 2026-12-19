@@ -60,7 +60,11 @@ const bridge: StarchefBridge = {
     approve: (kind, sessionId, grant, justification) => ipcRenderer.invoke("cash:approve", kind, sessionId, grant, justification),
     print: (doc, id) => ipcRenderer.invoke("cash:print", doc, id),
   },
-  lan: { status: () => ipcRenderer.invoke("lan:status") },
+  lan: {
+    status: () => ipcRenderer.invoke("lan:status"),
+    reserve: (command) => ipcRenderer.invoke("lan:reserve", command),
+    release: (command, forced) => ipcRenderer.invoke("lan:release", command, forced === true),
+  },
   quickScale: {
     info: () => ipcRenderer.invoke("quick-scale:info"),
     weigh: (input) => ipcRenderer.invoke("quick-scale:weigh", input),

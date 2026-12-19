@@ -60,12 +60,26 @@ export class LanNode {
   private readonly dialing = new Set<string>();
   private boundPort: number | null = null;
   private stopped = false;
+  /** Pedidos com resposta entre caixas (consenso do fechamento, `closing.ts`). */
+  private handler: ((from: string, body: Record<string, unknown>) => unknown) | null = null;
+  private attachHook: ((peer: string) => void) | null = null;
+  /** Operações novas deste caixa ou aceitas de um colega (o fechamento decide se aceita para o grupo). */
+  private eventsHook: ((events: LanEvent[]) => void) | null = null;
+  private readonly waiting = new Map<string, (v: unknown) => void>();
+  private nextId = 0;
   private readonly o: NodeOptions;
   constructor(o: NodeOptions) { this.o = o; }
 
   get port() { return this.boundPort; }
   /** O endereço deste caixa na loja, para o relatório ao StarChef (os colegas acham por ele). */
   get address(): string | null { return this.o.loopbackOnly ? "127.0.0.1" : localNetworks()[0]?.address ?? null; }
+
+  /** Guarda eventos assinados vindos de outro caminho (as promessas do fechamento). */
+  acceptSigned(events: unknown): LanEvent[] {
+    const accepted = acceptRemote(this.o.h, events, this.keyOf);
+    if (accepted.length) { this.broadcast(accepted); this.eventsHook?.(accepted); this.o.onChange?.(); }
+    return accepted;
+  }
 
   private keyOf = (id: string) => {
     const p = this.o.peers().find((x) => x.id === id);
@@ -102,6 +116,31 @@ export class LanNode {
     this.udp = null;
   }
 
+  /** Quem responde aos pedidos dos colegas (`closing.ts`). */
+  onRequest(fn: (from: string, body: Record<string, unknown>) => unknown) { this.handler = fn; }
+  /** Chamado quando um colega conecta (troca do que ficou decidido enquanto ele estava fora). */
+  onAttach(fn: (peer: string) => void) { this.attachHook = fn; }
+  get self() { return this.o.me.id; }
+  onEvents(fn: (events: LanEvent[]) => void) { this.eventsHook = fn; }
+  /** Os membros da loja: este caixa e os colegas da lista (conectados ou não). */
+  members(): string[] { return [this.o.me.id, ...this.o.peers().map((p) => p.id)]; }
+  connected(id: string) { return this.links.has(id); }
+
+  /** Um pedido a um colega; null = sem conexão ou sem resposta no prazo. */
+  request(peer: string, body: Record<string, unknown>, ms = 3_000): Promise<unknown> {
+    const l = this.links.get(peer);
+    if (!l) return Promise.resolve(null);
+    const id = `${this.o.me.id}:${++this.nextId}`;
+    return new Promise((resolve) => {
+      const t = setTimeout(() => { this.waiting.delete(id); resolve(null); }, ms);
+      this.waiting.set(id, (v) => { clearTimeout(t); resolve(v); });
+      if (!l.ch.send({ t: "req", id, body })) { /* buffer cheio: a resposta ainda pode vir */ }
+    });
+  }
+
+  /** Manda a todos os conectados (sem resposta). */
+  tell(body: Record<string, unknown>) { for (const l of this.links.values()) l.ch.send({ t: "tell", body }); }
+
   status(): PeerStatus[] {
     return this.o.peers().map((p) => {
       const at = this.lastSeen.get(p.id), a = this.addresses.get(p.id);
@@ -113,7 +152,8 @@ export class LanNode {
   capture() {
     if (this.stopped) return;
     const fresh = captureOwn(this.o.h, this.o.me);
-    if (fresh.length) this.broadcast(fresh);
+    if (fresh.length) { this.broadcast(fresh); this.eventsHook?.(fresh); }
+    else this.eventsHook?.([]);
   }
 
   private broadcast(events: LanEvent[], except?: string) {
@@ -173,6 +213,7 @@ export class LanNode {
     this.o.log?.(`[rede] conectado a ${ch.peer.slice(0, 8)}`);
     this.o.onChange?.();
     ch.send({ t: "want", cursors: cursors(this.o.h) });
+    this.attachHook?.(ch.peer);
     void this.loop(link);
   }
 
@@ -188,9 +229,15 @@ export class LanNode {
         ch.send({ t: "events", events, more: events.length === 200 });
       } else if (m.t === "events") {
         const accepted = acceptRemote(this.o.h, m.events, this.keyOf);
-        if (accepted.length) { this.broadcast(accepted, ch.peer); this.o.onChange?.(); }
+        if (accepted.length) { this.broadcast(accepted, ch.peer); this.eventsHook?.(accepted); this.o.onChange?.(); }
         if (m.more === true) ch.send({ t: "want", cursors: cursors(this.o.h) });
       } else if (m.t === "ping") ch.send({ t: "pong" });
+      else if (m.t === "req" && typeof m.id === "string" && m.body && typeof m.body === "object") {
+        const id = m.id;
+        void Promise.resolve().then(() => this.handler?.(ch.peer, m.body as Record<string, unknown>) ?? null)
+          .catch(() => null).then((r) => ch.send({ t: "res", id, body: r }));
+      } else if (m.t === "res" && typeof m.id === "string") { this.waiting.get(m.id)?.(m.body); this.waiting.delete(m.id); }
+      else if (m.t === "tell" && m.body && typeof m.body === "object") { try { await this.handler?.(ch.peer, m.body as Record<string, unknown>); } catch { /* ignora */ } }
     }
     if (this.links.get(ch.peer) === link) {
       this.links.delete(ch.peer);

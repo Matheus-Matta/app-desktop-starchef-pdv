@@ -14,12 +14,15 @@ import { type Register, resultAsync } from "../ipc.ts";
 import { sealed } from "../security/vault.ts";
 import { type Identity, identityFrom, newIdentityPem } from "./channel.ts";
 import { LanNode } from "./node.ts";
+import { StoreGroup } from "./group.ts";
+import { DomainError } from "../services/common.ts";
 import { fetchPeers, loadPeers, savePeers } from "./peers.ts";
 
 const KEY = "lan.identity";
 
 export function startLan(handle: Register, session: SessionService, installationId: string, onChange: () => void) {
   const allowed = app.isPackaged ? process.env.STARCHEF_REDE !== "0" : process.env.STARCHEF_REDE === "1";
+  let group: StoreGroup | null = null;
   let me: Identity | null = null, node: LanNode | null = null, nodeH: Handle | null = null, why = allowed ? "" : "Rede da loja desligada neste modo (desenvolvimento).";
   let fetchedAt = 0, busy: Promise<void> | null = null;
 
@@ -34,13 +37,21 @@ export function startLan(handle: Register, session: SessionService, installation
     await identity;
     const info = session.info(), h = info ? session.handle() : null;
     if (h !== nodeH) {
+      group?.stop();
       node?.stop();
+      group = null;
       node = null;
       nodeH = null;
       if (h && me) {
         const n = new LanNode({ me, h, peers: () => (h.raw.open ? loadPeers(h) : []), onChange, log: (m) => console.log(m) });
-        try { await n.start(); node = n; nodeH = h; why = ""; } catch (e) { why = e instanceof Error ? e.message : "A rede da loja não abriu."; n.stop(); }
+        try { await n.start(); node = n; nodeH = h; group = new StoreGroup(n, h); why = ""; } catch (e) { why = e instanceof Error ? e.message : "A rede da loja não abriu."; n.stop(); }
       }
+    }
+    // Sem internet, a comanda só é cobrada com a reserva do grupo (services/commands.ts e sales.ts leem isto).
+    if (h?.raw.open) {
+      const offline = info?.mode !== "online" ? "1" : "0";
+      const was = (h.raw.prepare("SELECT value v FROM settings WHERE key='lan.offline'").get() as { v: string } | undefined)?.v;
+      if (was !== offline) { h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('lan.offline',?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(offline); onChange(); }
     }
     const c = session.context();
     if (c && me && info?.mode === "online" && Date.now() - fetchedAt > 15 * 60_000) {
@@ -54,6 +65,27 @@ export function startLan(handle: Register, session: SessionService, installation
   timer.unref();
   void follow();
 
+  /** Reserva a comanda para este caixa cobrar sem internet (o grupo decide; `closing.ts`). */
+  handle("lan:reserve", (command: unknown) => resultAsync(async () => {
+    const h = session.handle();
+    if (!group || !node || nodeH !== h) throw new DomainError(why || "A rede da loja não está ligada neste caixa.");
+    const r = await group.reserve(String(command ?? ""));
+    if (r.ok) { onChange(); return { slot: r.slot, items: r.items.length }; }
+    const name = r.holder ? (r.holder === node.self ? "este caixa (outra tentativa)" : loadPeers(h).find((p) => p.id === r.holder)?.name ?? "outro caixa") : "";
+    throw new DomainError(r.reason === "em cobrança" ? `Comanda em cobrança em ${name}.` : `Não deu para reservar: ${r.reason}.`);
+  }));
+  /** Libera a reserva: a deste caixa, ou (gerente) a de outro que não responde. */
+  handle("lan:release", (command: unknown, forced: unknown) => resultAsync(async () => {
+    const h = session.handle();
+    if (!group || nodeH !== h) throw new DomainError(why || "A rede da loja não está ligada neste caixa.");
+    if (forced === true && !session.canDiscount) throw new DomainError("Liberar a comanda de outro caixa precisa de um gerente.");
+    const out = await group.release(String(command ?? ""), session.info()?.name ?? "operador", forced === true);
+    if (!out) throw new DomainError("Sem a maioria dos caixas da loja para liberar agora.");
+    if (out.paid) throw new DomainError("Essa comanda já foi paga no outro caixa.");
+    onChange();
+    return null;
+  }));
+
   handle("lan:status", () => resultAsync(async (): Promise<LanStatus> => { session.handle(); return { on: !!node, port: node?.port ?? null, address: node?.address ?? null, peers: node?.status() ?? [], reason: why }; }));
 
   return {
@@ -63,6 +95,6 @@ export function startLan(handle: Register, session: SessionService, installation
     report: () => (me && node ? { publicKey: me.publicKey, address: node.address, port: node.port } : me ? { publicKey: me.publicKey, address: null, port: null } : null),
     /** Logo depois de uma operação de comanda: vai já aos colegas (sem esperar o ciclo de 2 s). */
     capture: () => node?.capture(),
-    stop: () => { clearInterval(timer); node?.stop(); node = null; },
+    stop: () => { clearInterval(timer); group?.stop(); node?.stop(); node = null; group = null; },
   };
 }

@@ -215,6 +215,11 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 
 - [ ] 10.f2 **XML guardado no comunicador** (comunicador 1.3.3): vender e, no instante em que a nota sai (antes do DANFE), encerrar o PDV à força pelo Gerenciador de Tarefas e tirar a internet. Abrir de novo: a nota aparece autorizada, com o XML (exportar o mês traz o arquivo), sem precisar da SEFAZ. Em `%APPDATA%\StarChef Desktop\comunicador\recibos` o arquivo some depois que a nota fica gravada.
 
+- [ ] 10.g1 **Exemplo de aceite do doc 10 (três PCs, sem internet):** a Balança Rápida do PDV 01 registra 650 g a R$ 79,90/kg na comanda 150; o PDV 02 lança uma bebida de R$ 8,00. Desligar o PDV 01. No PDV 03, abrir a 150: aparece "Reservar para cobrar"; reservar, os dois itens ficam marcáveis; cobrar R$ 59,94. No PDV 02, a 150 mostra "Comanda em cobrança no PDV 03" e não cobra. Voltar a internet e ligar o PDV 01: o StarChef recebe o prato (com o operador do PDV 01 como autor), a bebida e UMA venda; o PDV 01 não repete nada.
+- [ ] 10.g2 Abrir a mesma comanda nos PDVs 02 e 03 e tocar em Reservar ao mesmo tempo: só um consegue; o outro diz em qual caixa está. Com dois PCs desligados, Reservar diz "sem a maioria dos caixas da loja (2 de 3)".
+- [ ] 10.g3 Durante a cobrança no 03, lançar uma sobremesa na 150 no 02: ela não entra nesta cobrança; depois do pagamento, aparece na 150 com "Conferir: chegou durante a cobrança".
+- [ ] 10.g4 Reservar no 03 e desligar o 03 no meio do TEF: no 02, a 150 continua "em cobrança no PDV 03" (não libera sozinha). Gerente: "Liberar (o outro caixa não responde)" — só depois de conferir que o 03 não cobrou. "Liberar comanda" no próprio 03 devolve a comanda aos outros.
+
 ## 11. Tela e uso
 - [ ] 11.1 Arrastar pela barra, minimizar, maximizar, encaixar nos lados, F11.
 - [ ] 11.2 1024×600, 1366×768 e 1920×1080; escala do Windows em 125% e 150%; com "SEFAZ" e "Contingência" aparecendo juntos.

@@ -192,6 +192,13 @@ export class CommercialSync {
     if (row.event_type === "fiscal_document.updated") return this.invoice(h, api, row);
     if (row.event_type === "command.items") {
       const item = p.item as Parameters<typeof launchBody>[0], w = p.weighing as WeighingPayload | undefined;
+      // Repasse do fechamento na loja (lan/closing.ts): o lançamento de um colega, com o autor e a assinatura dele. O
+      // StarChef (3.2.21+) confere a assinatura e grava com o autor original; o anterior grava como deste operador.
+      const d = p.delegated as { origin?: string; event?: Record<string, unknown> } | undefined;
+      if (d?.origin && d.event) {
+        await api.request("POST", `/commands/${row.entity_id}/items/`, { ...launchBody(item), origem: { terminal: d.origin, evento: d.event } }, undefined);
+        return;
+      }
       // Pesagem da Balança Rápida: registrada como pesagem (leitura da balança, id da pesagem). Balança que não é do
       // StarChef, removida de lá ou perfil sem permissão de operar balança: entra como item por quilo, que é o que importa.
       if (w?.scale) {

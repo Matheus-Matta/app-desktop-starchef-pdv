@@ -113,3 +113,30 @@ test("evento adulterado no caminho (ou de origem desconhecida) não entra", () =
   assert.equal(acceptRemote(b.h, [e], keyOf).length, 1);
   assert.equal(acceptRemote(b.h, [e], keyOf).length, 0, "o mesmo de novo não conta");
 });
+
+test("fechamento pela rede de verdade (TCP): o 03 reserva com os outros; o 02 vê em cobrança; o 01 desligado não impede (2 de 3)", async () => {
+  const { StoreGroup } = await import("../src/main/lan/group.ts");
+  const { holderOf } = await import("../src/main/lan/closing.ts");
+  const a = box("a-pdv01", "PDV 01"), b = box("b-pdv02", "PDV 02"), c = box("c-pdv03", "PDV 03"), all = [a, b, c];
+  const groups = new Map<string, InstanceType<typeof StoreGroup>>();
+  const up = async (x: Box) => { await start(all, x); groups.set(x.id, new StoreGroup(x.node!, x.h)); };
+  try {
+    await up(c); await up(b); await up(a);
+    await until(() => a.node!.status().every((p) => p.connected) && b.node!.status().every((p) => p.connected), "os três se conectarem");
+    launch(a, "item-prato", 650);
+    a.node!.capture();
+    await until(() => peerItems(b.h, COMANDA).length === 1 && peerItems(c.h, COMANDA).length === 1, "o prato chegar");
+    await until(() => (c.h.raw.prepare("SELECT acked FROM lan_events WHERE item='item-prato'").get() as { acked: number }).acked === 1, "o 03 aceitar o prato");
+    a.node!.stop(); groups.get(a.id)!.stop();
+    await until(() => !b.node!.status().find((p) => p.id === a.id)!.connected, "o 02 perceber o 01 fora");
+    const r = await groups.get(c.id)!.reserve(COMANDA);
+    assert.ok(r.ok, JSON.stringify(r));
+    assert.deepEqual((r as { items: { item: string }[] }).items.map((e) => e.item), ["item-prato"]);
+    await until(() => holderOf(b.h, COMANDA)?.holder === c.id, "o 02 aprender que está em cobrança no 03");
+    const other = await groups.get(b.id)!.reserve(COMANDA);
+    assert.equal(other.ok, false);
+  } finally {
+    for (const g of groups.values()) g.stop();
+    for (const x of all) x.node?.stop();
+  }
+});

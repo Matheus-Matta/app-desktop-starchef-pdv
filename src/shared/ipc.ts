@@ -166,9 +166,12 @@ export type CertificateSource = { status: "ok" | "needs_manager" | "not_configur
 export type XmlFolder = { path: string | null; pending: number; error: string | null };
 
 export type Command = { id: string; number: string; code: string; occupied: boolean; customer: string; table: string | null; tableId: string | null; items: number; totalCents: number; /** Sem servidor: só o que foi lançado aqui. */ offline?: boolean;
-  /** Item lançado em OUTRO caixa da loja que este ainda não tem (rede da loja): a comanda não é cobrada aqui, e o porquê. */ hold?: string };
+  /** Item lançado em OUTRO caixa da loja que este ainda não tem (rede da loja): a comanda não é cobrada aqui, e o porquê. */ hold?: string;
+  /** Fechamento na loja sem internet: reservada neste caixa (`mine`), em outro (`holder`), ou precisa reservar para cobrar. */
+  lan?: { mine?: boolean; holder?: string; since?: string; needsReserve?: boolean } };
 export type CommandItem = { id: string; productId: string; description: string; unit: Unit; qtyMilli: number; unitCents: number; totalCents: number; note: string; sent: boolean; chargeable: boolean; /** Lançado aqui e ainda não enviado ao StarChef. */ waiting?: boolean;
-  /** Lançado em outro caixa da loja (rede da loja), e o nome dele. */ from?: string };
+  /** Lançado em outro caixa da loja (rede da loja), e o nome dele. */ from?: string;
+  /** Chegou durante a cobrança anterior da comanda (ficou fora dela): conferir. */ late?: boolean };
 export type Table = { id: string; number: string; sector: string; status: string; commands: Command[]; /** Cadeiras da mesa. */ capacity: number;
   /** Pedido da mesa (sem comanda). `here`: aberto neste terminal (inclui o ainda não enviado); `charging`: está no pagamento do PDV. */
   order: { id: string; guests: number; totalCents: number; items: number; here: boolean; charging?: boolean; offline?: boolean } | null };
@@ -282,7 +285,13 @@ export interface StarchefBridge {
   };
   /** Comandas e mesas: compartilhadas, só online. */
   /** Rede da loja: os outros caixas, conectados ou não. */
-  lan: { status(): Promise<Result<LanStatus>> };
+  lan: {
+    status(): Promise<Result<LanStatus>>;
+    /** Sem internet: reserva a comanda para este caixa cobrar (os caixas da loja decidem juntos). */
+    reserve(command: string): Promise<Result<{ slot: number; items: number }>>;
+    /** Libera a reserva: a deste caixa, ou (`forced`, gerente) a de outro caixa que não responde. */
+    release(command: string, forced?: boolean): Promise<Result<null>>;
+  };
   /** Balança Rápida: a estação desta balança e o lançamento da pesagem na comanda. */
   quickScale: {
     info(): Promise<Result<QuickScaleInfo>>;

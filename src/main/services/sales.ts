@@ -12,6 +12,8 @@ import { claimTef } from "../tef/service.ts";
 import { currentCash, openingWaits } from "./cash.ts";
 import { settleTableSale } from "./tableOrders.ts";
 import { lanHold } from "./commands.ts";
+import { delegations, holderOf, rememberPaying } from "../lan/closing.ts";
+import { selfOf } from "../lan/store.ts";
 
 export type CompletedSale = { id: string; number: number; totalCents: number; changeCents: number; duplicate: boolean };
 
@@ -59,6 +61,18 @@ export function completeSale(h: Handle, raw: unknown, operatorId: string | null 
     // a venda deixa de ser rascunho NA MESMA transação em que é gravada
     tx.delete(t.saleDrafts).where(eq(t.saleDrafts.id, "current")).run();
     settleTableSale(h, tx, sale, operatorId); // mesa: cancelamentos antes da venda na fila, e a mesa sai deste terminal
+    // Fechamento na loja (sem internet): os lançamentos de colegas que esta venda cobra vão antes dela, repassados.
+    const self = selfOf(h), paying: { command: string; slot: number }[] = [];
+    for (const [command, ids] of byCommand) {
+      const held = self ? holderOf(h, command) : null;
+      if (!held || held.holder !== self) continue;
+      for (const d of delegations(h, held, ids, self!)) {
+        const already = h.raw.prepare("SELECT 1 FROM sync_outbox WHERE event_type='command.items' AND json_extract(payload,'$.item.id')=?").get(d.item.id as string);
+        if (!already) enqueue(tx, { eventType: "command.items", entityType: "command", entityId: command, operatorId, payload: d });
+      }
+      paying.push({ command, slot: held.slot });
+    }
+    for (const x of paying) rememberPaying(h, { ...x, sale: sale.id });
     enqueue(tx, { eventType: "sale.completed", entityType: "sale", entityId: sale.id, operatorId,
       payload: { id: sale.id, number, cashSessionId: cash.id, document: sale.document, totals: tt, items: sale.items, payments: sale.payments, completedAt: at, service: sale.service ?? null, ...(sale.table ? { table: sale.table } : {}), ...(sale.coupon ? { coupon: sale.coupon.code } : {}), ...(approved && tt.discounts > 0 ? { approved: true } : {}) } });
     for (const i of sale.items) if (i.cancelled) audit(tx, "sale.item.cancel", "sale_item", i.id, `#${number} item ${i.seq} ${i.description}: ${i.cancelReason ?? "sem motivo"}`.slice(0, 250), operatorId);
