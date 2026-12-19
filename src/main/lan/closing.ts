@@ -67,20 +67,21 @@ function save(h: Handle, key: string, patch: Partial<Row>) {
 /** As vezes da comanda que este caixa conhece, em ordem: a reserva decidida (ou em andamento) e o desfecho. */
 function slots(h: Handle, command: string) {
   const rows = h.raw.prepare("SELECT * FROM lan_paxos WHERE command=?").all(command) as Row[];
-  const by = new Map<number, { res?: Row; out?: Row }>();
+  const by = new Map<number, { res?: Row; out?: Row; rea?: Row }>();
   for (const r of rows) {
     const k = slotOf(r.key), s = by.get(k) ?? {};
-    if (r.key.startsWith("res:")) s.res = r; else if (r.key.startsWith("out:")) s.out = r;
+    if (r.key.startsWith("res:")) s.res = r; else if (r.key.startsWith("out:")) s.out = r; else if (r.key.startsWith("rea:")) s.rea = r;
     by.set(k, s);
   }
-  return [...by.entries()].sort((a, b) => a[0] - b[0]).map(([k, s]) => ({ k, res: s.res, out: s.out, reservation: parse<Reservation>(s.res?.decided ?? null), outcome: parse<Outcome>(s.out?.decided ?? null) }));
+  return [...by.entries()].sort((a, b) => a[0] - b[0]).map(([k, s]) => ({ k, res: s.res, out: s.out, reservation: parse<Reservation>(s.res?.decided ?? null), outcome: parse<Outcome>(s.out?.decided ?? null),
+    /** a venda desta vez foi cancelada no StarChef: os itens voltaram a ficar em aberto */ reopened: !!s.rea?.decided }));
 }
 
 /** Itens que já foram cobrados numa vez paga da comanda (não voltam a ser cobrados). */
 export function paidItems(h: Handle, command: string): Set<string> {
   const out = new Set<string>();
   for (const s of slots(h, command)) {
-    if (!s.reservation || !s.outcome?.paid) continue;
+    if (!s.reservation || !s.outcome?.paid || s.reopened) continue;
     for (const i of Array.isArray(s.outcome.items) ? s.outcome.items : s.reservation.items.map((x) => x.item)) out.add(i);
   }
   return out;
@@ -92,7 +93,7 @@ export function paidItems(h: Handle, command: string): Set<string> {
  * cliente do cartão.
  */
 export function lastPaidAt(h: Handle, command: string): string | null {
-  const s = slots(h, command).filter((x) => x.reservation && x.outcome?.paid).at(-1);
+  const s = slots(h, command).filter((x) => x.reservation && x.outcome?.paid && !x.reopened).at(-1);
   return s ? s.outcome!.at ?? s.reservation!.at : null;
 }
 
@@ -175,12 +176,12 @@ export function decisions(h: Handle, since = Date.now() - 7 * 86_400_000) {
 
 /** O pedido de um colega (ou deste próprio caixa). */
 export function answer(h: Handle, body: Record<string, unknown>, accept?: (events: unknown) => void) {
-  const key = typeof body.key === "string" && /^(res|out):.+:\d+$/.test(body.key) ? body.key : null;
+  const key = typeof body.key === "string" && /^(res|out|rea):.+:\d+$/.test(body.key) ? body.key : null;
   if (body.t === "prepare" && key && typeof body.b === "string") return onPrepare(h, key, body.b);
   if (body.t === "accept" && key && typeof body.b === "string") return onAccept(h, key, body.b, body.value);
   if (body.t === "learn" && key) { onLearn(h, key, body.value); return { ok: true }; }
   if (body.t === "decisions" && Array.isArray(body.list)) {
-    for (const d of body.list as { key?: unknown; value?: unknown }[]) if (typeof d.key === "string" && /^(res|out):.+:\d+$/.test(d.key)) onLearn(h, d.key, d.value);
+    for (const d of body.list as { key?: unknown; value?: unknown }[]) if (typeof d.key === "string" && /^(res|out|rea):.+:\d+$/.test(d.key)) onLearn(h, d.key, d.value);
     return { ok: true };
   }
   // "aceitei estas operações": o caixa de origem conta quantos confirmaram ("confirmado na loja" = maioria)
@@ -327,4 +328,16 @@ export function delegations(h: Handle, held: Reservation, ids: string[], self: s
     out.push({ item: { id: e.item, productId: p.productId, description: p.description, unit: p.unit, qtyMilli: p.qtyMilli, unitCents: p.unitCents, note: p.note ?? "", options: p.options ?? null }, delegated: { origin: e.origin, event: e } });
   }
   return out;
+}
+
+/** As vezes desta comanda pagas pela venda `sale` (para reabrir quando ela for cancelada no StarChef). */
+export function slotsPaidBy(h: Handle, sale: string): { command: string; slot: number }[] {
+  const rows = h.raw.prepare("SELECT key, decided FROM lan_paxos WHERE key LIKE 'out:%' AND decided IS NOT NULL").all() as { key: string; decided: string }[];
+  return rows.filter((r) => parse<Outcome>(r.decided)?.paid === sale).map((r) => ({ command: commandOf(r.key), slot: slotOf(r.key) }));
+}
+
+/** A venda que pagou esta vez foi cancelada: os itens dela voltam a ficar em aberto em todos os caixas. */
+export async function reopen(h: Handle, net: Net, command: string, slot: number, sale: string): Promise<boolean> {
+  const r = await decide(h, net, `rea:${command}:${slot}`, () => ({ reopened: sale, at: nowIso() }));
+  return "decided" in r;
 }

@@ -46,7 +46,7 @@ export async function resultAsync<T>(fn: () => Promise<T>): Promise<Result<T>> {
   }
 }
 
-export function registerBusinessIpc(handle: Register, session: SessionService, hooks: { lan?: { beforeSale(h: Handle, sale: unknown, online: boolean): Promise<string[]>; undo(h: Handle, commands: string[]): void }; quickScale?: { scaleId: () => string | null; print: (text: string) => Promise<void> }; cashPaper?: { auto(d: cash.CashDocData): void; print(d: cash.CashDocData): Promise<void> }; seal?: (saleId: string, secret: string) => Promise<void>; onSale: (h: Handle, sale: Sale) => void; afterSale: (saleId: string) => void; cancelNote: NoteCanceller; printText?: (text: string) => void; printCommand: commands.OfflineTicket; printTable: tables.TablePrint; sync: CommercialSync }) {
+export function registerBusinessIpc(handle: Register, session: SessionService, hooks: { lan?: { beforeSale(h: Handle, sale: unknown, online: boolean): Promise<string[]>; undo(h: Handle, commands: string[]): void; cancelled?(h: Handle, sale: string): void }; quickScale?: { scaleId: () => string | null; print: (text: string) => Promise<void> }; cashPaper?: { auto(d: cash.CashDocData): void; print(d: cash.CashDocData): Promise<void> }; seal?: (saleId: string, secret: string) => Promise<void>; onSale: (h: Handle, sale: Sale) => void; afterSale: (saleId: string) => void; cancelNote: NoteCanceller; printText?: (text: string) => void; printCommand: commands.OfflineTicket; printTable: tables.TablePrint; sync: CommercialSync }) {
   const db = () => session.handle();
   const who = () => session.operatorId;
   const push = () => void hooks.sync.run().catch((e: unknown) => console.error("[sync]", e));
@@ -141,6 +141,7 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
       session.grants.take(await session.approve(cashPassword, "cancel-order", text(input?.saleId, 64)), "cancel-order");
     }
     const paper = await cancelSale({ ...c, simulated: hooks.sync.simulated }, { saleId: text(input?.saleId, 64), reason: text(input?.reason, 300), cashPassword }, hooks.cancelNote);
+    hooks.lan?.cancelled?.(c.h, text(input?.saleId, 64)); // cobrada num fechamento da loja: os itens voltam a ficar em aberto no grupo
     if (paper) hooks.printText?.(paper);
     return null;
   }));

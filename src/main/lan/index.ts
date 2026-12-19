@@ -123,8 +123,12 @@ export function startLan(handle: Register, session: SessionService, installation
     for (const c of commands) void group.release(c, "venda não gravada", false).catch(() => null);
   };
 
+  /** Venda cancelada no StarChef: reabre no grupo o que ela pagou de comanda. */
+  const cancelled = (h: Handle, sale: string) => { if (group && nodeH === h) void group.reopenSale(sale).catch(() => undefined); };
+
   return {
     beforeSale,
+    cancelled,
     undo,
     /** Entrou, saiu ou trocou de loja: segue na hora. */
     follow: () => void follow(),

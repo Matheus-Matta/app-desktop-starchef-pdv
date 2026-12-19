@@ -226,6 +226,8 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 - [ ] 10.g8 **PDV reinstalado:** reinstalar o PDV 03 (ou apagar a pasta de dados). Entrar como operador de caixa: a F9 diz que um gerente precisa entrar nele. Entrar como gerente com internet: em até 1 min a rede volta a reconhecer o 03. Em StarChef › Terminais, a troca da chave fica na auditoria.
 - [ ] 10.g9 **Queda de energia:** com os três conectados, tirar da tomada o PDV 01: em até 1 min, a F9 dos outros mostra "PDV 01: sem contato desde …" e a reserva de comanda continua (2 de 3).
 
+- [ ] 10.g10 **Cancelar e cobrar de novo:** cobrar a 150 sem internet no 03 (fechamento da loja), voltar a internet, cancelar a venda no 03 (F3 › Cancelar). A 150 volta a mostrar os itens em todos os caixas e dá para cobrar de novo.
+
 ## 11. Tela e uso
 - [ ] 11.1 Arrastar pela barra, minimizar, maximizar, encaixar nos lados, F11.
 - [ ] 11.2 1024×600, 1366×768 e 1920×1080; escala do Windows em 125% e 150%; com "SEFAZ" e "Contingência" aparecendo juntos.

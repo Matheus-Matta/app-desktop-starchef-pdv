@@ -72,9 +72,27 @@ export class StoreGroup {
     return out;
   }
 
+  /**
+   * A venda foi cancelada no StarChef: as vezes de comanda que ela pagou são reabertas no grupo (os itens voltam a ser
+   * cobráveis em qualquer caixa). Sem a maioria agora, fica anotado e é refeito a cada 5 s.
+   */
+  async reopenSale(sale: string) {
+    const pending = new Set<string>(JSON.parse((this.h.raw.prepare("SELECT value v FROM settings WHERE key='lan.reopen'").get() as { v: string } | undefined)?.v ?? "[]") as string[]);
+    pending.add(sale);
+    for (const s of [...pending]) {
+      const slots = C.slotsPaidBy(this.h, s);
+      let ok = true;
+      for (const x of slots) ok = (await C.reopen(this.h, this.net, x.command, x.slot, s).catch(() => false)) && ok;
+      if (ok) pending.delete(s);
+    }
+    this.h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('lan.reopen',?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(JSON.stringify([...pending]));
+  }
+
   /** As vendas gravadas aqui cuja vez ainda não foi fechada no grupo ("paga"): tenta de novo até a maioria aprender. */
   private async retryPaid() {
     if (!this.h.raw.open) return;
+    const reopen = (this.h.raw.prepare("SELECT value v FROM settings WHERE key='lan.reopen'").get() as { v: string } | undefined)?.v;
+    if (reopen && reopen !== "[]") for (const s of JSON.parse(reopen) as string[]) await this.reopenSale(s).catch(() => undefined);
     for (const x of C.unfinishedPaid(this.h)) {
       const out = x.known ?? await C.finish(this.h, this.net, x.command, x.slot, { paid: x.sale, ...(x.items ? { items: x.items } : {}), ...(x.at ? { at: x.at } : {}) }).catch(() => null);
       if (!out) continue;

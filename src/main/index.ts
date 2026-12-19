@@ -58,6 +58,7 @@ let lanReport: (() => { publicKey: string; address: string | null; port: number 
 let lanFollow: (() => void) | null = null, lanStop: (() => void) | null = null;
 let lanBeforeSale: ((h: Handle, sale: unknown, online: boolean) => Promise<string[]>) | null = null;
 let lanUndo: ((h: Handle, commands: string[]) => void) | null = null;
+let lanCancelled: ((h: Handle, sale: string) => void) | null = null;
 function pushNow() { void sync?.run().catch((e: unknown) => console.error("[sync]", e)); }
 
 /** Cópia do dia e limpeza técnica. A limpeza só roda depois da cópia. */
@@ -281,6 +282,7 @@ function registerIpc(s: SessionService) {
   lanReport = lan.report;
   lanBeforeSale = lan.beforeSale;
   lanUndo = lan.undo;
+  lanCancelled = lan.cancelled;
   lanFollow = lan.follow;
   lanStop = lan.stop;
 
@@ -345,7 +347,7 @@ function registerIpc(s: SessionService) {
     return next;
   }));
   registerBusinessIpc(handle as unknown as Register, s, {
-    lan: { beforeSale: (h, sale, online) => lanBeforeSale?.(h, sale, online) ?? Promise.resolve([]), undo: (h, commands) => lanUndo?.(h, commands) },
+    lan: { beforeSale: (h, sale, online) => lanBeforeSale?.(h, sale, online) ?? Promise.resolve([]), undo: (h, commands) => lanUndo?.(h, commands), cancelled: (h, sale) => lanCancelled?.(h, sale) },
     quickScale: { scaleId: () => hw.scaleId(), print: (text) => hw.print.text(text) },
     onSale: (h, sale) => { f.service.onSale(h, sale); hw.kitchen.onSale(h, sale); }, sync, printCommand: (h, o) => hw.kitchen.printCommand(h, o), printTable: (h, sale, label, only) => hw.kitchen.sendTable(h, sale, label, only), cancelNote: (h, id, reason) => f.service.cancel(h, id, reason), printText: (t) => hw.print.autoText(t),
     seal: (id, secret) => sealed.set(id, secret),

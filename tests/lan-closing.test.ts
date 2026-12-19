@@ -182,3 +182,16 @@ test("cobrança parcial com a comanda reservada: o que não foi cobrado volta a 
   const next = await s.reserve("pdv02");
   assert.deepEqual((next as { items: LanEvent[] }).items.map((e) => e.item), ["bebida"], "a bebida não foi cobrada: continua na comanda");
 });
+
+test("venda cobrada no fechamento da loja e cancelada depois no StarChef: os itens voltam a ser cobráveis em todos os caixas", async () => {
+  const s = store();
+  s.launch("pdv01", "prato", 5194, ["pdv02", "pdv03"]);
+  const r = await s.reserve("pdv03");
+  await C.finish(s.boxes.pdv03.h, s.net("pdv03"), CMD, (r as { slot: number }).slot, { paid: "v-03", items: ["prato"] });
+  assert.deepEqual([...C.paidItems(s.boxes.pdv02.h, CMD)], ["prato"]);
+  assert.deepEqual(C.slotsPaidBy(s.boxes.pdv03.h, "v-03"), [{ command: CMD, slot: (r as { slot: number }).slot }]);
+  assert.equal(await C.reopen(s.boxes.pdv03.h, s.net("pdv03"), CMD, (r as { slot: number }).slot, "v-03"), true);
+  assert.deepEqual([...C.paidItems(s.boxes.pdv02.h, CMD)], [], "o 02 soube da reabertura");
+  const again = await s.reserve("pdv02");
+  assert.deepEqual((again as { items: LanEvent[] }).items.map((e) => e.item), ["prato"], "cobra de novo");
+});
