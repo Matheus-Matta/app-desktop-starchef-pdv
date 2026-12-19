@@ -13,7 +13,7 @@ import { randomUUID } from "node:crypto";
 import type { SyncItem, SyncPage, SyncQuery } from "../../shared/ipc.ts";
 import { type ApiClient, ApiError, OfflineError, SessionExpired } from "../backend/api.ts";
 import { getProduct } from "../backend/catalog.ts";
-import { loadReference, refreshMethods } from "../backend/reference.ts";
+import { loadReference, nfceMode, refreshMethods } from "../backend/reference.ts";
 import { lineTotal } from "../../shared/money.ts";
 import { configure, NO_OPTIONS } from "../../shared/sale.ts";
 import { Hold, itemsBody, MissingMethod, money, Refused, type SalePayload, saleBody } from "./body.ts";
@@ -468,8 +468,10 @@ export class CommercialSync {
     if (p.approved && p.totals.discounts > 0 && !password) throw new Refused("O desconto foi liberado com a senha do restaurante, mas ela não está mais neste terminal. Cancele a venda no StarChef ou peça a um gerente para reenviar.");
     // A nota é deste terminal (o documento nasceu com a venda, ou a loja emite aqui só ao confirmar a impressão ou nunca
     // sozinha e ele ainda não existe): a nuvem não emite outra, e o "Emitir nota" da retaguarda pede a ele (redo.ts).
+    // Loja que emite sempre e venda sem documento: feita com a emissão daqui desligada (ligaram antes de ela subir) — a
+    // nota é da nuvem, que emite ao receber; marcar deixaria a venda sem nota nenhuma.
     const made = !!h.raw.prepare("SELECT 1 FROM fiscal_documents WHERE sale_id=?").get(p.id);
-    const local = made || terminalEmits(h);
+    const local = made || (terminalEmits(h) && nfceMode(h) !== "always");
     // A nota já pronta vai junto: um envio, uma resposta. Ainda na SEFAZ, vai depois pelo /invoices/register/.
     const note = made ? this.noteFor(h, p.id) : null;
     let body: Record<string, unknown>;

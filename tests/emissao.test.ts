@@ -10,7 +10,7 @@ import { setNextNumber } from "../src/main/fiscal/documents.ts";
 import { type FiscalKit, fetchCsc, saveKit } from "../src/main/fiscal/kit.ts";
 import { FiscalService } from "../src/main/fiscal/service.ts";
 import { openCash } from "../src/main/services/cash.ts";
-import { completeSale } from "../src/main/services/sales.ts";
+import { completeSale, loadSale } from "../src/main/services/sales.ts";
 import { CommercialSync } from "../src/main/sync/commercial.ts";
 import { addItem, addPayment, newSale } from "../src/shared/sale.ts";
 
@@ -86,6 +86,18 @@ test("loja que emite ao confirmar a impressão, com este terminal emissor: a ven
   const submit = r.posts.find((p) => p.path === "/orders/submit/")!;
   assert.equal(submit.body.nota_no_terminal, true);
   assert.equal("nota" in submit.body, false);
+});
+
+test("loja que emite sempre: venda feita com a emissão daqui desligada e ligada antes de subir vai SEM a marca (a nuvem emite a dela)", async () => {
+  const r = rig({ ...KIT, local: { enabled: false, contingencyOnly: false, url: "" } }, false);
+  r.sell();
+  r.h.raw.prepare("UPDATE settings SET value=? WHERE key='fiscal.terminal'").run(JSON.stringify({ enabled: true, series: 50, cscId: "1" }));
+  await r.sync.run();
+  const submit = r.posts.find((p) => p.path === "/orders/submit/")!;
+  assert.equal("nota_no_terminal" in submit.body, false, "sem documento daqui: a nuvem emite");
+  const sale = loadSale(r.h, "v1")!;
+  assert.throws(() => r.svc.issueNow(r.h, sale, "u", "button"), /a NFC-e dela é da nuvem/, "o botão do pedido não emite a segunda nota");
+  assert.equal(r.h.raw.prepare("SELECT count(*) n FROM fiscal_documents").get()!.n, 0);
 });
 
 test("nota pronta vai junto da venda e o StarChef confirma: UMA chamada, sem o /invoices/register/", async () => {

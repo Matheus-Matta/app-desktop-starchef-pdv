@@ -180,6 +180,10 @@ export class FiscalService {
     const id = h.raw.transaction(() => {
       const had = h.raw.prepare("SELECT id FROM fiscal_documents WHERE sale_id=? ORDER BY created_at DESC LIMIT 1").get(sale.id) as { id: string } | undefined;
       if (had) return had.id;
+      // Loja que emite sempre: a venda sem documento foi feita com a emissão daqui desligada; já no StarChef (sem a marca
+      // do terminal, ver sync/commercial.ts), a nota é da nuvem — outra daqui seria a segunda nota da mesma venda.
+      const sent = h.raw.prepare("SELECT 1 FROM sync_outbox WHERE event_type='sale.completed' AND entity_id=? AND status='sent'").get(sale.id);
+      if (sent && nfceMode(h) === "always") throw new DomainError("Esta venda foi feita com a emissão deste terminal desligada e já está no StarChef: a NFC-e dela é da nuvem. Emita pelo pedido no StarChef.");
       const made = this.create(h, sale, t.series, kit!);
       audit(h.db as unknown as Q, `fiscal.issued_${origin}`, "fiscal_document", made, "", operatorId);
       return made;
