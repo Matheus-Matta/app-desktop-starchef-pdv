@@ -92,3 +92,18 @@ test("exemplo de aceite do doc 10: sem internet, o PDV 03 reserva, cobra R$ 59,9
   const ev = (sent[0]!.body.origem as { evento: LanEvent }).evento;
   assert.equal(ev.payload.operator, "op-pdv01", "o autor original vai junto, assinado");
 });
+
+test("comanda reservada para cobrar: lançar nela (PDV ou Balança Rápida) é recusado até a cobrança terminar", async () => {
+  const s = loja();
+  await C.refreshCommands(s.c);
+  s.b.offline = true;
+  s.h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('lan.offline','1','t')").run();
+  s.launch("pdv01", "prato", "kilo", "KG", 650, 7990);
+  const r = await L.reserve(s.box.pdv02.h, s.net("pdv02"), ID, "t2", (ev) => s.deliver("pdv02", ev));
+  assert.ok(r.ok);
+  await assert.rejects(C.launch(s.c, ID, { productId: "bebida", qtyMilli: 1000, options: null }), /Comanda em cobrança em PDV 02/);
+  const { weighInto } = await import("../src/main/services/quickScale.ts");
+  await assert.rejects(weighInto(s.c, { weighingId: "aaaaaaaa-0000-4000-8000-000000000009", code: "150", grams: 400, productId: "kilo" }, null), /em cobrança em PDV 02/);
+  await L.finish(s.box.pdv02.h, s.net("pdv02"), ID, (r as { slot: number }).slot, { released: "op" });
+  assert.deepEqual(await C.launch(s.c, ID, { productId: "bebida", qtyMilli: 1000, options: null }), { offline: true }, "liberada: lança normal");
+});

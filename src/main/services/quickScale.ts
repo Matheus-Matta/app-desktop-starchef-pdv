@@ -12,7 +12,7 @@ import { brl, formatQty, lineTotal } from "../../shared/money.ts";
 import { getProduct } from "../backend/catalog.ts";
 import { loadReference } from "../backend/reference.ts";
 import type { Handle } from "../database/index.ts";
-import { type Ctx, findCommand } from "./commands.ts";
+import { assertOpenForLaunch, type Ctx, findCommand } from "./commands.ts";
 import { audit, DomainError, enqueue, nowIso, type Q } from "./common.ts";
 
 /** O que vai junto do item na fila: para onde a pesagem é registrada no StarChef. `id`: o da pesagem (o da leitura lá). */
@@ -58,6 +58,7 @@ export async function weighInto(c: Ctx, input: WeighInput, scaleId: string | nul
   const p = getProduct(c.h, typeof input.productId === "string" ? input.productId : "");
   if (!p || p.unit !== "KG") throw new DomainError("Escolha o produto por quilo desta pesagem.");
   const cmd = await findCommand(c, input.code);
+  assertOpenForLaunch(c.h, cmd.id); // o cliente desta comanda está pagando: o prato não entra na conta dele agora
   const label = cmd.number || cmd.code;
   const itemId = weighingItemId(weighingId);
   const had = c.h.raw.prepare("SELECT 1 FROM sync_outbox WHERE event_type='command.items' AND json_extract(payload,'$.item.id')=?").get(itemId);

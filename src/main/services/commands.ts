@@ -269,7 +269,14 @@ export async function commandItems(c: Ctx, command: unknown): Promise<{ command:
   }
 }
 
+/** Comanda reservada para cobrar (fechamento na loja): nada novo entra nela até a cobrança terminar (doc 10, seção 8). */
+export function assertOpenForLaunch(h: Handle, command: string) {
+  const held = holderOf(h, command);
+  if (held) throw new DomainError(`Comanda em cobrança em ${peerName(h, held.holder)}: lance depois que a cobrança terminar (ou libere a comanda lá).`);
+}
+
 export async function launch(c: Ctx, command: unknown, input: { productId: unknown; qtyMilli: unknown; options: ItemOptions | null }): Promise<{ offline: boolean }> {
+  assertOpenForLaunch(c.h, id(command));
   const p = getProduct(c.h, str(input.productId));
   if (!p) throw new DomainError("Produto não está no catálogo.");
   if (!Number.isSafeInteger(input.qtyMilli) || (input.qtyMilli as number) <= 0 || (p.unit === "UN" && (input.qtyMilli as number) % 1000 !== 0)) throw new DomainError("Quantidade inválida.");
