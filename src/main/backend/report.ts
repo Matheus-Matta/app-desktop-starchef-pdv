@@ -45,11 +45,13 @@ export function reportBody(i: ReportInput): Record<string, unknown> {
  * Envia. false = StarChef sem a rota (anterior), sem rede ou recusado: fica para a próxima. "needs_manager" = o
  * StarChef não aceitou a chave da rede NOVA deste caixa (reinstalado): só com um gerente logado nele.
  */
-export async function sendReport(api: ApiClient, body: Record<string, unknown>): Promise<boolean | "needs_manager"> {
+export async function sendReport(api: ApiClient, body: Record<string, unknown>): Promise<boolean | "needs_manager" | "revoked"> {
   try {
     const r = (await api.request("POST", "/pdv-terminals/report/", body, undefined)) as { lan_key?: unknown } | null;
     return r?.lan_key === "precisa_gerente" ? "needs_manager" : true;
   } catch (e) {
+    // revogado no StarChef: o caixa se desativa (fiscal/service.ts › deactivate)
+    if (e instanceof ApiError && e.status === 403 && /revogad/i.test(e.message)) return "revoked";
     if (e instanceof ApiError || e instanceof OfflineError) return false;
     throw e;
   }

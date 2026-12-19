@@ -213,6 +213,7 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
         <Tag tone={info?.csc ? "success" : "warning"}>{info?.csc ? "CSC do StarChef" : "Sem CSC no StarChef"}</Tag>
         {info?.emission && <Tag tone={info.emission === "cloud" ? "brand" : "neutral"}>{info.emission === "cloud" ? "Nota: pela nuvem (StarChef)" : info.emission === "terminal" ? "Nota: por este terminal" : "Nota: desligada"}</Tag>}
       </div>
+      {info?.revoked && <p role="alert" data-revoked className="mt-2 rounded-lg bg-danger-subtle px-3 py-2 text-[13px] font-semibold text-danger-text">Este terminal foi revogado no StarChef: a emissão de NFC-e aqui foi desligada e o certificado saiu do comunicador. Para voltar a emitir, reative o terminal em StarChef › Terminais do PDV e ligue a emissão de novo.</p>}
       {info && (
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-hover px-3 py-2 text-[12.5px] text-body" data-fiscal-diagnosis>
           {info.emission === "terminal" && <span>Série <strong className="num text-strong">{info.series || "—"}</strong> · próximo nº <strong className="num text-strong">{info.nextNumber}</strong></span>}

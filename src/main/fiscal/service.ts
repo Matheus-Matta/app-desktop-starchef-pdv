@@ -66,6 +66,23 @@ export class FiscalService {
     return row ? (JSON.parse(row.value) as TerminalFiscal) : { enabled: false, series: 0, cscId: "" };
   }
 
+  /**
+   * Terminal revogado no StarChef (doc 10, seção 5.3, `deactivate`): este caixa para de emitir — a emissão daqui é
+   * desligada e o A1 sai do comunicador (PC roubado ou descartado sem formatar não emite mais, nem sem internet). As
+   * notas já emitidas e a fila de envio ficam como estão. Devolve se mudou algo (para auditar uma vez só).
+   */
+  async deactivate(h: Handle, operatorId: string | null): Promise<boolean> {
+    const t = this.terminal(h), kit = loadKit(h);
+    const already = (h.raw.prepare("SELECT value v FROM settings WHERE key='terminal.revoked'").get() as { v: string } | undefined)?.v === "1";
+    if (already && !t.enabled) return false;
+    h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('fiscal.terminal',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").run(JSON.stringify({ ...t, enabled: false }), nowIso());
+    h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('terminal.revoked','1',?) ON CONFLICT(key) DO UPDATE SET value='1', updated_at=excluded.updated_at").run(nowIso());
+    if (kit?.issuer.cnpj) await this.d.transport.call("/v1/config/emitente/remover", { cnpj: kit.issuer.cnpj }).catch(() => null);
+    audit(h.db as unknown as Q, "fiscal.deactivated_revoked", "settings", null, "Terminal revogado no StarChef: emissão desligada e certificado retirado do comunicador", operatorId);
+    this.d.onChange?.();
+    return true;
+  }
+
   // ---------------------------------------------------------------- configuração
 
   /** Grava certificado, senha e CSC no comunicador (que confere senha, validade e CNPJ) e a série deste terminal. */
@@ -99,6 +116,9 @@ export class FiscalService {
       const value = JSON.stringify({ enabled: input.enabled, series, cscId } satisfies TerminalFiscal);
       h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('fiscal.terminal',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").run(value, nowIso());
       audit(h.db as unknown as Q, "fiscal.configure", "settings", null, `série ${series}, próximo ${nextNumber}, ${input.enabled ? "ligado" : "desligado"}`, operatorId);
+      // ligou de novo (terminal reativado no StarChef): sai a marca de revogado; se ainda estiver revogado, o próximo
+      // relatório ao StarChef desativa de novo
+      if (input.enabled) h.raw.prepare("DELETE FROM settings WHERE key='terminal.revoked'").run();
     })();
   }
 

@@ -314,6 +314,7 @@ function registerIpc(s: SessionService) {
       // a chave da rede nova (PDV reinstalado) espera um gerente: a F9 diz; com ele logado, o próximo relatório troca
       if (h.raw.open) h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('lan.key_pending',?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(r === "needs_manager" ? "1" : "0");
       if (r === "needs_manager") reported.at = Date.now() - 14 * 60_000; // tenta de novo em 1 min (o gerente pode entrar)
+      if (r === "revoked" && h.raw.open) void f.service.deactivate(h, s.operatorId).catch((e: unknown) => console.error("[fiscal] desativar", e instanceof Error ? e.message : "erro"));
     }).catch((e: unknown) => console.error("[relatório do terminal]", e instanceof Error ? e.message : "erro"));
   };
   setInterval(() => { try { report(); } catch (e) { console.error("[relatório do terminal]", e instanceof Error ? e.message : "erro"); } }, 10_000).unref();

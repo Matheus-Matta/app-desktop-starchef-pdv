@@ -147,6 +147,8 @@ export type FiscalStatusInfo = {
   oldest?: { saleNumber: number; number: number | null; status: string; at: string; message: string } | null;
   /** Quando o comunicador respondeu bem pela última vez (diagnóstico da F8). */
   communicatorOkAt?: string | null;
+  /** Este terminal foi revogado no StarChef: a emissão daqui foi desligada e o A1 saiu do comunicador. */
+  revoked?: boolean;
   /** Prazo da contingência mais antiga ainda não transmitida. */
   contingencyDue: string | null;
   kitVersion: { version: number; at: string } | null;

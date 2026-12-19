@@ -228,6 +228,8 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 
 - [ ] 10.g10 **Cancelar e cobrar de novo:** cobrar a 150 sem internet no 03 (fechamento da loja), voltar a internet, cancelar a venda no 03 (F3 › Cancelar). A 150 volta a mostrar os itens em todos os caixas e dá para cobrar de novo.
 
+- [ ] 10.h1 **Terminal revogado:** em StarChef › Terminais do PDV, desativar o PDV 03. Com internet, em até 15 min o 03 mostra na F8 "Este terminal foi revogado": a emissão fica desligada, o certificado sai do comunicador (F8 não mostra mais o A1) e nenhuma venda nova ganha nota; as notas antigas e a fila continuam. Reativar o terminal e ligar a emissão: volta a emitir (o A1 vem de novo quando um gerente entrar).
+
 ## 11. Tela e uso
 - [ ] 11.1 Arrastar pela barra, minimizar, maximizar, encaixar nos lados, F11.
 - [ ] 11.2 1024×600, 1366×768 e 1920×1080; escala do Windows em 125% e 150%; com "SEFAZ" e "Contingência" aparecendo juntos.

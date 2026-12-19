@@ -573,3 +573,18 @@ test("duas trocas com a fila parada ao mesmo tempo (comunicador e A1): a fila s�
   await r.run();
   assert.deepEqual(r.calls.map((c) => c.path), [E]);
 });
+
+test("terminal revogado no StarChef: a emissão daqui desliga, o A1 sai do comunicador, uma vez só, e as notas já feitas ficam", async () => {
+  const r = rig({ [E]: [OK], "/v1/config/emitente/remover": [ans(200, {})] });
+  r.sell("v1");
+  await r.run();
+  assert.equal(r.doc().status, "authorized");
+  assert.equal(await r.svc.deactivate(r.h, "u"), true);
+  assert.equal(r.svc.terminal(r.h).enabled, false);
+  assert.ok(r.calls.some((c) => c.path === "/v1/config/emitente/remover" && c.body.cnpj === KIT.issuer.cnpj), "o A1 sai do comunicador");
+  assert.equal(await r.svc.deactivate(r.h, "u"), false, "o próximo relatório revogado não repete");
+  assert.equal((r.h.raw.prepare("SELECT count(*) n FROM audit_logs WHERE action='fiscal.deactivated_revoked'").get() as { n: number }).n, 1);
+  assert.equal(r.doc().status, "authorized", "a nota emitida antes continua");
+  r.sell("v2");
+  assert.equal(r.h.raw.prepare("SELECT count(*) n FROM fiscal_documents").get()!.n, 1, "venda nova não ganha nota deste terminal");
+});

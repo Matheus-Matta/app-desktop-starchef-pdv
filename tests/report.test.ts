@@ -21,4 +21,5 @@ test("StarChef sem a rota ou sem rede: não quebra nada", async () => {
   assert.equal(await sendReport(api(new OfflineError("sem rede")), {}), false);
   assert.equal(await sendReport({ request: async () => ({}) } as unknown as ApiClient, {}), true);
   assert.equal(await sendReport({ request: async () => ({ lan_key: "precisa_gerente" }) } as unknown as ApiClient, {}), "needs_manager", "chave da rede nova espera um gerente");
+  assert.equal(await sendReport(api(new ApiError(403, "Este terminal foi revogado no StarChef.")), {}), "revoked", "revogado: o caixa se desativa");
 });

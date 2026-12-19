@@ -188,7 +188,8 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     }
     return { ...base, communicator: { url: connection?.url ?? DEFAULT_URL, token: Boolean(connection?.token) }, xmlFolder: folderState(h),
       managed: { available: managed.installed, active: mode === "managed", ...managed.state, log: deep === true ? managed.log.slice(-20) : [], update: updater.state },
-      certificateSource: certificateState(h), communicatorOkAt: okAt };
+      certificateSource: certificateState(h), communicatorOkAt: okAt,
+      revoked: (h.raw.prepare("SELECT value v FROM settings WHERE key='terminal.revoked'").get() as { v: string } | undefined)?.v === "1" };
   }));
   /** Qual comunicador este PC usa: o que vem no StarChef ("managed") ou outro, pelo endereço e token ("external"). */
   handle("fiscal:communicator-mode", (next: unknown) => resultAsync(async () => {
