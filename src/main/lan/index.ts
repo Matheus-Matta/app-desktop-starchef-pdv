@@ -83,7 +83,7 @@ export function startLan(handle: Register, session: SessionService, installation
     if (forced === true && !session.canDiscount) throw new DomainError("Liberar a comanda de outro caixa precisa de um gerente.");
     const out = await group.release(String(command ?? ""), session.info()?.name ?? "operador", forced === true);
     if (!out) throw new DomainError("Sem a maioria dos caixas da loja para liberar agora.");
-    if (out.paid) throw new DomainError("Essa comanda já foi paga no outro caixa.");
+    if (out.paid) throw new DomainError("Essa comanda já foi cobrada (a venda vale; não há o que liberar).");
     onChange();
     return null;
   }));

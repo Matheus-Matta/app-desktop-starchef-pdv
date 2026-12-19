@@ -59,6 +59,14 @@ export class StoreGroup {
     const held = C.holderOf(this.h, command);
     if (!held) return { released: by };
     if (!forced && held.holder !== this.node.self) return null;
+    // A venda desta vez já foi gravada aqui e o "paga" ainda está a caminho do grupo: liberar agora deixaria os itens
+    // como não cobrados (e outro caixa os cobraria de novo). Leva o "paga" já.
+    const paying = C.unfinishedPaid(this.h).find((x) => x.command === command && x.slot === held.slot);
+    if (paying && held.holder === this.node.self) {
+      const out = paying.known ?? await C.finish(this.h, this.net, command, held.slot, { paid: paying.sale, ...(paying.items ? { items: paying.items } : {}), ...(paying.at ? { at: paying.at } : {}) });
+      if (out) { C.rememberPaying(this.h, null, paying); this.h.raw.prepare("DELETE FROM settings WHERE key=?").run(`lan.attempt:${command}`); }
+      return out;
+    }
     const out = await C.finish(this.h, this.net, command, held.slot, { released: by, ...(forced ? { forced: true } : {}) });
     if (out?.released) this.h.raw.prepare("DELETE FROM settings WHERE key=?").run(`lan.attempt:${command}`);
     return out;

@@ -141,3 +141,24 @@ test("venda COM internet (reservada no grupo antes de gravar): o 'paga' chega ao
   const next = await L.reserve(s.box.pdv02.h, s.net("pdv02"), ID, "t2", (ev) => s.deliver("pdv02", ev));
   assert.deepEqual((next as { items: LanEvent[] }).items, [], "nada da conta anterior");
 });
+
+test("'Liberar comanda' logo depois de cobrar (o 'paga' ainda a caminho do grupo) leva o 'paga', não libera", async () => {
+  const { StoreGroup } = await import("../src/main/lan/group.ts");
+  const s = loja();
+  await C.refreshCommands(s.c);
+  s.b.offline = true;
+  s.h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('lan.offline','1','t')").run();
+  s.launch("pdv01", "prato", "kilo", "KG", 650, 7990);
+  const net = s.net("pdv03");
+  const fake = { self: "pdv03", members: () => net.members(), connected: () => true, request: (m: string, body: Record<string, unknown>) => net.ask(m, body), tell: (b: Record<string, unknown>) => net.tell(b),
+    onRequest: () => undefined, onAttach: () => undefined, onEvents: () => undefined, acceptSigned: (ev: unknown) => { s.deliver("pdv03", ev as LanEvent[]); return []; } };
+  const g = new StoreGroup(fake as never, s.h);
+  try {
+    assert.ok((await g.reserve(ID)).ok);
+    openCash(s.h, { openingCents: 0, stationId: "x", operatorId: "u3" });
+    completeSale(s.h, addPayment(addItem(newSale("v-lib"), { productId: "kilo", code: "1", description: "prato", unit: "KG", unitCents: 7990, qtyMilli: 650, command: { id: ID, itemId: "prato", label: "150" } }, "i"), "cash", 5194, "pg"), "u3");
+    const out = await g.release(ID, "op", false);
+    assert.equal(out?.paid, "v-lib", "a cobrança vale; nada é liberado");
+    assert.deepEqual([...L.paidItems(s.box.pdv02.h, ID)], ["prato"], "o 02 sabe que o prato foi pago");
+  } finally { g.stop(); }
+});
