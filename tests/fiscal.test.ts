@@ -28,14 +28,17 @@ const DOWN = ans(503, { erro: "sem_comunicacao", motivo: "sefaz_sem_comunicacao"
 const LOST = ans(500, { erro: "incerto", motivo: "sefaz_sem_resposta" });
 const CONT = ans(200, { situacao: "contingencia", xml: "<NFe assinada/>", qrcode: "qc" });
 
-function rig(script: Record<string, Answer[]>, kit: FiscalKit = KIT) {
-  const h = open(":memory:"), calls: { path: string; body: Record<string, unknown>; doc: string }[] = [], clock = { t: Date.parse("2026-11-24T15:00:00Z") };
+function rig(script: Record<string, Answer[]>, kit: FiscalKit = KIT, receipts: Record<string, Answer> = {}) {
+  const h = open(":memory:"), calls: { path: string; body: Record<string, unknown>; doc: string }[] = [], clock = { t: Date.parse("2026-11-24T15:00:00Z") }, confirmed: string[] = [];
   openCash(h, { openingCents: 0 });
   saveKit(h, kit);
   h.raw.prepare("INSERT INTO settings VALUES ('fiscal.terminal',?, 't')").run(JSON.stringify({ enabled: true, series: 50, cscId: "1" }));
   setNextNumber(h, "2", 50, 7);
   const svc = new FiscalService({ allowProduction: false, now: () => new Date(clock.t),
     transport: { health: async () => ({ ok: true, engine: "t", message: "" }), call: async (path, body) => {
+      // recibo durável (comunicador 1.3.3+): fora do roteiro; sem `receipts`, é o comunicador anterior (404)
+      if (path === "/v1/nfe/recibo") return receipts[String(body.chave)] ?? ans(404, {});
+      if (path === "/v1/nfe/recibo/confirmar") { confirmed.push(...(body.chaves as string[])); return ans(200, {}); }
       const d = h.raw.prepare("SELECT status FROM fiscal_documents ORDER BY created_at DESC LIMIT 1").get() as { status: string } | undefined;
       calls.push({ path, body, doc: d?.status ?? "" });
       const next = script[path]?.shift();
@@ -45,7 +48,7 @@ function rig(script: Record<string, Answer[]>, kit: FiscalKit = KIT) {
   const sell = (id: string) => completeSale(h, sale(id), null, (s) => svc.onSale(h, s));
   const doc = () => getDoc(h, (h.raw.prepare("SELECT id FROM fiscal_documents ORDER BY rowid DESC LIMIT 1").get() as { id: string }).id)!;
   const run = async (ms = 0) => { clock.t += ms; await svc.process(h); };
-  return { h, svc, calls, sell, doc, run, clock };
+  return { h, svc, calls, sell, doc, run, clock, confirmed, receipts };
 }
 const NO_CONT: FiscalKit = { ...KIT, offlineContingency: false };
 const E = "/v1/nfe/emitir", C = "/v1/nfe/consultar", T = "/v1/nfe/transmitir";
@@ -541,4 +544,19 @@ test("retaguarda pediu para refazer (\"Emitir nota\" no StarChef): o PDV refaz a
   await answerRedo(r.h, api, "R", r.svc, async () => undefined);
   assert.deepEqual(posts.map((p) => p.resultado), ["reenviada"]);
   assert.ok(r.h.raw.prepare("SELECT 1 FROM sync_outbox WHERE event_type='fiscal_document.updated' AND status='pending'").get());
+});
+
+test("resposta perdida, comunicador guardou o recibo: a nota fecha com o XML sem consultar a SEFAZ, e o recibo é confirmado", async () => {
+  const r = rig({ [E]: [LOST] }, NO_CONT);
+  r.sell("v1");
+  await r.run();
+  const key = r.doc().access_key!;
+  assert.equal(r.doc().status, "uncertain");
+  // o comunicador tinha a resposta (a SEFAZ autorizou; só não chegou aqui)
+  r.receipts[key] = ans(200, { ...OK.data, chave: key, recibo: true });
+  await r.run(60_000);
+  assert.deepEqual([r.doc().status, r.doc().xml, r.doc().protocol], ["authorized", "<nfeProc/>", "135"]);
+  assert.deepEqual(r.calls.map((c) => c.path), [E], "nenhuma consulta à SEFAZ");
+  await new Promise((ok) => setImmediate(ok));
+  assert.deepEqual(r.confirmed, [key], "gravou: o comunicador pode apagar o recibo");
 });

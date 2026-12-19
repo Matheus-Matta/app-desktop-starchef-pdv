@@ -212,6 +212,8 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 
 - [ ] 10.f1 **Diagnóstico da F8:** F8 › Nota fiscal mostra série e próximo número, quantas notas estão sem resolver e a mais antiga (venda, número, situação e desde quando), e a hora do último "comunicador ok" e da última consulta à SEFAZ. "Revalidar configuração" lista o que conferiu: cadastro fiscal baixado (ou "vale o guardado" sem internet), comunicador, A1 e SEFAZ.
 
+- [ ] 10.f2 **XML guardado no comunicador** (comunicador 1.3.3): vender e, no instante em que a nota sai (antes do DANFE), encerrar o PDV à força pelo Gerenciador de Tarefas e tirar a internet. Abrir de novo: a nota aparece autorizada, com o XML (exportar o mês traz o arquivo), sem precisar da SEFAZ. Em `%APPDATA%\StarChef Desktop\comunicador\recibos` o arquivo some depois que a nota fica gravada.
+
 ## 11. Tela e uso
 - [ ] 11.1 Arrastar pela barra, minimizar, maximizar, encaixar nos lados, F11.
 - [ ] 11.2 1024×600, 1366×768 e 1920×1080; escala do Windows em 125% e 150%; com "SEFAZ" e "Contingência" aparecendo juntos.

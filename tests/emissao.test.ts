@@ -38,7 +38,11 @@ function rig(kit: FiscalKit, terminal: boolean) {
     return {};
   } } as unknown as ApiClient;
   const svc = new FiscalService({ allowProduction: false, csc: async () => ({ id: "000001", token: "SEGREDO" }),
-    transport: { health: async () => ({ ok: true, engine: "t", message: "" }), call: async (path, body) => { calls.push({ path, body }); return OK; } } });
+    transport: { health: async () => ({ ok: true, engine: "t", message: "" }), call: async (path, body) => {
+      if (path.startsWith("/v1/nfe/recibo")) return { status: 404, data: {}, trusted: true, notSent: false }; // comunicador anterior
+      calls.push({ path, body });
+      return OK;
+    } } });
   const c = { h, api, operatorId: "u", restaurantId: "R" };
   const sync = new CommercialSync({ current: () => c, onChange: () => {} });
   const sell = () => completeSale(h, addPayment(addItem(newSale("v1"), { productId: "p", code: "1", description: "Prato", unit: "UN", unitCents: 1000 }, "i"), "cash", 1000, "p"), "u", (s) => svc.onSale(h, s));

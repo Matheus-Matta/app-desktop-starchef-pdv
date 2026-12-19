@@ -332,6 +332,13 @@ export class FiscalService {
   }
 
   private async settle(h: Handle, doc: D.DocRow, a: Answer, tpEmis: "1" | "9"): Promise<void> {
+    await this.record(h, doc, a, tpEmis);
+    // Situação final gravada: o recibo desta chave no comunicador não é mais preciso (só depois de gravar sem erro).
+    const situation = str(a.data.situacao), returned = str(a.data.chave);
+    if (["autorizada", "contingencia", "rejeitada", "denegada"].includes(situation)) this.confirmReceipt(/^[0-9A-Z]{44}$/.test(returned) ? returned : doc.access_key);
+  }
+
+  private async record(h: Handle, doc: D.DocRow, a: Answer, tpEmis: "1" | "9"): Promise<void> {
     const situation = str(a.data.situacao), xml = str(a.data.xml) || null;
     const returned = str(a.data.chave);
     const common = { access_key: /^[0-9A-Z]{44}$/.test(returned) ? returned : doc.access_key, message: this.message(a), next_attempt_at: null as string | null };
@@ -361,8 +368,28 @@ export class FiscalService {
     return this.later(h, doc, this.message(a) || "A SEFAZ ainda está processando.", { status: tpEmis === "9" ? "contingency" : "uncertain" });
   }
 
+  /**
+   * O recibo que o comunicador guardou desta chave (v1.3.3+, `/v1/nfe/recibo`): a resposta que se perdeu no caminho,
+   * com o XML, sem depender da SEFAZ. null = não há (ou comunicador anterior).
+   */
+  private async receipt(chave: string | null): Promise<Answer | null> {
+    if (!chave) return null;
+    const a = await this.d.transport.call("/v1/nfe/recibo", { chave }).catch(() => null);
+    return a && a.trusted && a.status === 200 && ["autorizada", "contingencia", "rejeitada", "denegada"].includes(str(a.data.situacao)) ? a : null;
+  }
+
+  /** Gravou aqui: o comunicador pode apagar o recibo (sem esperar; o que não for confirmado sai sozinho em 7 dias). */
+  private confirmReceipt(...chaves: (string | null)[]) {
+    const list = chaves.filter((c): c is string => !!c);
+    if (list.length) void this.d.transport.call("/v1/nfe/recibo/confirmar", { chaves: list }).catch(() => undefined);
+  }
+
   private async consult(h: Handle, doc: D.DocRow) {
     const s = JSON.parse(doc.snapshot) as Snapshot;
+    // A resposta da emissão se perdeu (o PDV caiu logo depois): o comunicador guardou, com o XML. Vale ela.
+    const kept = await this.receipt(doc.access_key);
+    if (!h.raw.open) return;
+    if (kept) return this.settle(h, doc, kept, str(kept.data.situacao) === "contingencia" ? "9" : doc.tp_emis === "9" ? "9" : "1");
     const a = await this.d.transport.call("/v1/nfe/consultar", { ...(await this.context(s)), chave: doc.access_key });
     if (!h.raw.open) return;
     const situation = a.trusted ? str(a.data.situacao) : "";
@@ -378,7 +405,8 @@ export class FiscalService {
     // A normal ficou sem resposta (ou foi recusada) e a contingência saiu no lugar: a normal pode ter sido autorizada
     // depois. Confere uma vez antes de transmitir — autorizada, vale ela e a contingência impressa é descartada.
     if (doc.previous_key) {
-      const c = await this.d.transport.call("/v1/nfe/consultar", { ...(await this.context(s)), chave: doc.previous_key });
+      // A resposta da normal guardada no comunicador traz o XML dela (a consulta à SEFAZ traz só o protocolo).
+      const c = (await this.receipt(doc.previous_key)) ?? await this.d.transport.call("/v1/nfe/consultar", { ...(await this.context(s)), chave: doc.previous_key });
       if (!h.raw.open) return;
       const situation = c.trusted ? str(c.data.situacao) : "";
       if (situation === "autorizada") {
