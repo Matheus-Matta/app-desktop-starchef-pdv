@@ -278,7 +278,14 @@ function registerIpc(s: SessionService) {
   const tef = startTef(handle as unknown as Register, s, () => win);
   sync = new CommercialSync({ current: () => s.context(), secrets: sealed, sign: makeSigner(sealed), cashProof: (remote, nonce) => s.cashProof(remote, nonce), simulated: () => f.simulated(), onChange: () => { if (win && !win.isDestroyed()) win.webContents.send("sync:change"); } });
   // Rede da loja (lan/): a loja aberta conversa com os colegas; o que muda neles relê as comandas abertas na tela.
-  const lan = startLan(handle as unknown as Register, s, installationId(), () => { if (win && !win.isDestroyed()) win.webContents.send("orders:change"); });
+  // no máximo um aviso a cada 3 s: cada lançamento na loja recarregaria a lista de comandas aberta (consulta ao StarChef)
+  let lanTick: NodeJS.Timeout | null = null;
+  const lanChanged = () => {
+    if (lanTick) return;
+    lanTick = setTimeout(() => { lanTick = null; if (win && !win.isDestroyed()) win.webContents.send("orders:change"); }, 3_000);
+    lanTick.unref();
+  };
+  const lan = startLan(handle as unknown as Register, s, installationId(), lanChanged);
   lanReport = lan.report;
   lanBeforeSale = lan.beforeSale;
   lanUndo = lan.undo;
