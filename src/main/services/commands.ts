@@ -14,6 +14,8 @@ import { loadReference } from "../backend/reference.ts";
 import type { Handle } from "../database/index.ts";
 import { saleBody } from "../sync/body.ts";
 import { audit, DomainError, enqueue, nowIso, type Q } from "./common.ts";
+import { loadPeers } from "../lan/peers.ts";
+import { type PeerItem, peerItems, voidedByPeers } from "../lan/store.ts";
 
 export type Ctx = { h: Handle; api: ApiClient; operatorId: string; restaurantId: string };
 type Obj = Record<string, unknown>;
@@ -120,7 +122,12 @@ async function fetchCommands(c: Ctx): Promise<Command[]> {
   }
   return [...all.values()];
 }
-const saveItems = (h: Handle, id_: string, last: Command, items: CommandItem[]) => { if (h.raw.open) store(h, cached(h).map((x) => (x.id === id_ ? { ...x, last, items, at: nowIso() } : x))); };
+/** Os itens que acabaram de vir do StarChef. Comanda que ainda não estava na cópia (achada pela busca) entra nela. */
+const saveItems = (h: Handle, id_: string, last: Command, items: CommandItem[]) => {
+  if (!h.raw.open) return;
+  const all = cached(h), at = nowIso();
+  store(h, all.some((x) => x.id === id_) ? all.map((x) => (x.id === id_ ? { ...x, last, items, at } : x)) : [...all, { id: id_, number: last.number, code: last.code, last, items, at }]);
+};
 /** Guarda as comandas e o que há nas que estão em uso, para consultar e lançar sem rede. */
 export async function refreshCommands(c: Ctx): Promise<void> {
   await fetchCommands(c);
@@ -146,8 +153,10 @@ const pendingOf = (h: Handle, x: Cached): (Queued & { up: boolean })[] => {
 };
 const offlineCommand = (h: Handle, x: Cached): Command => {
   const q = pendingOf(h, x), l = x.last;
-  return { id: x.id, number: x.number, code: x.code, occupied: q.length > 0 || l?.occupied === true, customer: l?.customer ?? "", table: l?.table ?? null, tableId: l?.tableId ?? null,
-    items: (l?.items ?? 0) + q.length, totalCents: (l?.totalCents ?? 0) + q.reduce((a, i) => a + lineTotal(i.unitCents, i.qtyMilli), 0), offline: true };
+  // o lançado em outro caixa da loja (rede da loja) que a cópia daqui não tem também conta
+  const known = new Set((x.items ?? []).map((i) => i.id)), peers = peerItems(h, x.id).filter((p) => !known.has(p.id));
+  return { id: x.id, number: x.number, code: x.code, occupied: q.length > 0 || peers.length > 0 || l?.occupied === true, customer: l?.customer ?? "", table: l?.table ?? null, tableId: l?.tableId ?? null,
+    items: (l?.items ?? 0) + q.length + peers.length, totalCents: (l?.totalCents ?? 0) + [...q, ...peers].reduce((a, i) => a + lineTotal(i.unitCents, i.qtyMilli), 0), offline: true };
 };
 
 export async function listCommands(c: Ctx, input: { text?: unknown; occupied?: unknown }): Promise<Command[]> {
@@ -174,6 +183,37 @@ export async function findCommand(c: Ctx, raw: unknown): Promise<Command> {
   return found[0]!;
 }
 
+// ---------------------------------------------------------------- rede da loja (lan/)
+
+const peerName = (h: Handle, origin: string) => loadPeers(h).find((p) => p.id === origin)?.name ?? "outro caixa";
+const fromPeer = (h: Handle, p: PeerItem): CommandItem => ({ id: p.id, productId: p.productId, description: p.description, unit: p.unit, qtyMilli: p.qtyMilli, unitCents: p.unitCents,
+  totalCents: lineTotal(p.unitCents, p.qtyMilli), note: p.note, sent: false, chargeable: false, waiting: true, from: peerName(h, p.origin) });
+function holdText(h: Handle, unseen: PeerItem[]): string {
+  const names = [...new Set(unseen.map((p) => peerName(h, p.origin)))].join(", ");
+  const one = unseen.length === 1;
+  return `${one ? "Há 1 item lançado" : `Há ${unseen.length} itens lançados`} em ${names} que este caixa ainda não tem: cobre esta comanda quando ${one ? "ele chegar" : "eles chegarem"} ao StarChef (com internet) ou no caixa que lançou.`;
+}
+
+/**
+ * A comanda pode ser cobrada aqui? null = sim. Não, se outro caixa lançou nela algo que a cópia daqui não tem (o prato
+ * da Balança Rápida sem internet, por exemplo): cobrar sem ele deixaria o item para trás. `extra`: ids que a venda já
+ * traz (`sales.ts` confere de novo ao gravar).
+ */
+export function lanHold(h: Handle, command: string, extra: string[] = []): string | null {
+  const known = new Set([...(cached(h).find((y) => y.id === command)?.items ?? []).map((i) => i.id), ...extra]);
+  const unseen = peerItems(h, command).filter((p) => !known.has(p.id));
+  return unseen.length ? holdText(h, unseen) : null;
+}
+
+/** Junta à comanda o que outros caixas lançaram e tira o que cancelaram; com item que este não tem, nada é cobrável. */
+function withPeers(h: Handle, key: string, command: Command, items: CommandItem[]): { command: Command; items: CommandItem[] } {
+  const gone = voidedByPeers(h, key), known = new Set(items.map((i) => i.id));
+  const unseen = peerItems(h, key).filter((p) => !known.has(p.id));
+  const list = [...items.filter((i) => !gone.has(i.id)), ...unseen.map((p) => fromPeer(h, p))];
+  if (!unseen.length) return { command, items: list };
+  return { command: { ...command, hold: holdText(h, unseen) }, items: list.map((i) => ({ ...i, chargeable: false })) };
+}
+
 export async function commandItems(c: Ctx, command: unknown): Promise<{ command: Command; items: CommandItem[] }> {
   const key = id(command);
   try {
@@ -182,14 +222,14 @@ export async function commandItems(c: Ctx, command: unknown): Promise<{ command:
     const now = toCommand(d.command ?? {});
     saveItems(c.h, key, now, items);
     const paid = chargedHere(c.h);
-    return { command: now, items: withNotes(c.h, key, [...items, ...waiting(c.h, key).filter((q) => !known.has(q.id)).map(toWaiting)]).filter((i) => !paid.has(i.id)) };
+    return withPeers(c.h, key, now, withNotes(c.h, key, [...items, ...waiting(c.h, key).filter((q) => !known.has(q.id)).map(toWaiting)]).filter((i) => !paid.has(i.id)));
   } catch (e) {
     const x = cached(c.h).find((y) => y.id === key);
     if (!isOffline(e) || !x) return online(Promise.reject(e as Error));
     // Sem rede cobra pela última cópia (e pelo lançado aqui, que vai antes da venda). Se outro caixa cobrou nesse meio-tempo,
     // o StarChef recusa a venda ao chegar e ela fica na fila (F9) com o motivo.
     const paid = chargedHere(c.h), voided = voidedHere(c.h, key);
-    return { command: offlineCommand(c.h, x), items: withNotes(c.h, key, [...(x.items ?? []).filter((i) => !voided.has(i.id)), ...pendingOf(c.h, x).map((q) => ({ ...toWaiting(q), waiting: !q.up, chargeable: q.qtyMilli > 0 }))]).filter((i) => !paid.has(i.id)) };
+    return withPeers(c.h, key, offlineCommand(c.h, x), withNotes(c.h, key, [...(x.items ?? []).filter((i) => !voided.has(i.id)), ...pendingOf(c.h, x).map((q) => ({ ...toWaiting(q), waiting: !q.up, chargeable: q.qtyMilli > 0 }))]).filter((i) => !paid.has(i.id)));
   }
 }
 

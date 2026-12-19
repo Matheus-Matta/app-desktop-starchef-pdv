@@ -314,10 +314,10 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
                           <span className="mt-1 flex flex-wrap items-center gap-1">
                             <span className="num mr-1 text-[12px] text-muted">{formatQty(i.qtyMilli, i.unit)}{i.unit === "KG" ? " kg" : " un"}</span>
                             {taken.has(i.id) && <Tag tone="brand">Na venda</Tag>}
-                            <Tag tone={i.sent ? "success" : "warning"}>{i.waiting ? "Sem rede" : i.sent ? "Cozinha" : "Não enviado"}</Tag>
-                            {!i.sent && <button type="button" aria-label={`Observação de ${i.description}`} title="Observação (só antes de ir para a cozinha)" onClick={() => setNoting(noting?.item.id === i.id ? null : { item: i, text: i.note })}
+                            {i.from ? <Tag tone="brand">No {i.from}</Tag> : <Tag tone={i.sent ? "success" : "warning"}>{i.waiting ? "Sem rede" : i.sent ? "Cozinha" : "Não enviado"}</Tag>}
+                            {!i.sent && !i.from && <button type="button" aria-label={`Observação de ${i.description}`} title="Observação (só antes de ir para a cozinha)" onClick={() => setNoting(noting?.item.id === i.id ? null : { item: i, text: i.note })}
                               className="ml-auto inline-grid size-7 place-items-center rounded-md text-muted hover:bg-hover hover:text-strong"><i className="pi pi-pencil" /></button>}
-                            <button type="button" aria-label={`Cancelar ${i.description}`} title="Cancelar item" disabled={i.waiting} onClick={() => setVoiding(i)}
+                            <button type="button" aria-label={`Cancelar ${i.description}`} title={i.from ? `Cancele no ${i.from}` : "Cancelar item"} disabled={i.waiting || !!i.from} onClick={() => setVoiding(i)}
                               className={cx(i.sent && "ml-auto", "inline-grid size-7 place-items-center rounded-md text-muted hover:bg-danger-subtle hover:text-danger-text disabled:opacity-40")}><i className="pi pi-trash" /></button>
                           </span>
                         </span>
@@ -326,6 +326,7 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
                   </ul>
                 )}
                 <div className="flex shrink-0 flex-col gap-2 border-t border-line-subtle p-3">
+                  {current.command.hold && <p role="alert" data-command-hold className="rounded-lg bg-warning-subtle px-2.5 py-2 text-[12.5px] font-semibold text-warning-text">{current.command.hold}</p>}
                   {note && !error && <p className="text-[12.5px] font-semibold text-success-text">{note}</p>}
                   {error && <p role="alert" className="text-[12.5px] font-semibold text-danger-text">{error}</p>}
                   <div className="flex items-baseline justify-between rounded-lg bg-card px-3 py-2">

@@ -377,6 +377,27 @@ No envio, balança escolhida do StarChef (`source` da balança deste PC) vai com
 (`checkout-command`, com `print: false`: a etiqueta já saiu aqui); balança só deste PC vai como item por quilo.
 O produto por quilo vem do cadastro da balança no StarChef (`product`); sem ele, a tela pede para escolher.
 
+## 6d. Rede da loja entre os PDVs (`main/lan/`, doc 10 seção 8, Entrega 6)
+
+Sem internet, cada caixa via só o próprio lançamento: o prato pesado na Balança Rápida de um PC não aparecia na comanda
+aberta em outro, e o outro podia cobrá-la sem ele. A rede da loja resolve a **visibilidade**; o fechamento distribuído
+(cobrar sem internet em qualquer caixa com garantia de cobrança única) é a Entrega 7, ainda não feita.
+
+| Peça | O que faz |
+|---|---|
+| `channel.ts` | Canal entre dois caixas: aperto de mão com a chave da rede de cada um (Ed25519, `lan.identity` no cofre; não é a chave das vendas) e chaves de sessão X25519 + HKDF; quadros AES-256-GCM. |
+| `peers.ts` | Quem pode conversar: os terminais ativos desta loja em `/pdv-terminals/` com `lan_public_key` (o relatório do terminal manda a chave e o endereço). Guardado na loja (`settings` `lan.peers`) para valer sem internet. |
+| `store.ts` | Tabela `lan_events`: cada `command.items`/`command.void` da fila de cada caixa vira um evento assinado pela origem, com estado `local` → `cloud` / `removed`. Cursor por origem (`rev`). |
+| `node.ts` | TCP 47815 (ou a próxima livre), aviso assinado por UDP broadcast a cada 15 s (endereço novo), troca de eventos ("want" com os cursores, lotes de 200) e repasse aos outros conectados. |
+| `index.ts` | Liga o nó da loja aberta, baixa a lista de colegas a cada 15 min com internet, `lan:status` para a F9. Só no app instalado (em desenvolvimento, com `STARCHEF_REDE=1`). |
+
+Na comanda (`services/commands.ts`): o item de outro caixa aparece com "No PDV 01"; o cancelado em outro caixa some. Se
+algum item de outro caixa ainda não está na cópia deste (`lanHold`), a comanda não é cobrada aqui, com o motivo — e a
+venda que tentasse é recusada ao gravar (`sales.ts`). A fila do StarChef não muda: cada caixa envia o que é dele.
+
+Firewall: o instalador para todos os usuários cria a regra "StarChef Desktop - rede da loja" (redes privadas e de
+domínio, só o executável). Instalado só para o usuário, o Windows pergunta na primeira vez.
+
 ## 7. Para quem for mexer
 
 **Novo tipo de evento na fila comercial:**

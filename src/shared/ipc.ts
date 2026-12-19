@@ -56,6 +56,9 @@ export type Reference = {
  * NFC-e?" (o "não" deixa a venda sem nota). never: só quando alguém pede, no botão Nota fiscal do pedido ou na retaguarda.
  */
 export type NfceMode = "always" | "on_print" | "never";
+/** A rede da loja deste caixa (lan/): ligada, porta, e cada colega (conectado agora, endereço, último contato). */
+export type LanStatus = { on: boolean; port: number | null; address: string | null; reason: string;
+  peers: { id: string; name: string; connected: boolean; address: string | null; lastSeen: string | null }[] };
 /** A estação da Balança Rápida. `productId`: o produto por quilo da balança no StarChef (null = escolher). */
 export type QuickScaleInfo = { scaleId: string | null; scaleName: string; productId: string | null; products: { id: string; description: string; unitCents: number }[]; commandTimeoutS: number; stabilityS: number };
 /** restaurant: grade de produtos em cartões (setas e Espaço). market: frente de caixa com leitor e lista de itens. */
@@ -158,8 +161,10 @@ export type CommunicatorUpdateState = { state: "off" | "idle" | "checking" | "do
 export type CertificateSource = { status: "ok" | "needs_manager" | "not_configured" | "old_server" | "refused" | "unknown"; message: string; sha256: string | null; until: string | null; at: string | null };
 export type XmlFolder = { path: string | null; pending: number; error: string | null };
 
-export type Command = { id: string; number: string; code: string; occupied: boolean; customer: string; table: string | null; tableId: string | null; items: number; totalCents: number; /** Sem servidor: só o que foi lançado aqui. */ offline?: boolean };
-export type CommandItem = { id: string; productId: string; description: string; unit: Unit; qtyMilli: number; unitCents: number; totalCents: number; note: string; sent: boolean; chargeable: boolean; /** Lançado aqui e ainda não enviado ao StarChef. */ waiting?: boolean };
+export type Command = { id: string; number: string; code: string; occupied: boolean; customer: string; table: string | null; tableId: string | null; items: number; totalCents: number; /** Sem servidor: só o que foi lançado aqui. */ offline?: boolean;
+  /** Item lançado em OUTRO caixa da loja que este ainda não tem (rede da loja): a comanda não é cobrada aqui, e o porquê. */ hold?: string };
+export type CommandItem = { id: string; productId: string; description: string; unit: Unit; qtyMilli: number; unitCents: number; totalCents: number; note: string; sent: boolean; chargeable: boolean; /** Lançado aqui e ainda não enviado ao StarChef. */ waiting?: boolean;
+  /** Lançado em outro caixa da loja (rede da loja), e o nome dele. */ from?: string };
 export type Table = { id: string; number: string; sector: string; status: string; commands: Command[]; /** Cadeiras da mesa. */ capacity: number;
   /** Pedido da mesa (sem comanda). `here`: aberto neste terminal (inclui o ainda não enviado); `charging`: está no pagamento do PDV. */
   order: { id: string; guests: number; totalCents: number; items: number; here: boolean; charging?: boolean; offline?: boolean } | null };
@@ -272,6 +277,8 @@ export interface StarchefBridge {
     print(doc: CashDoc, id?: string): Promise<Result<null>>;
   };
   /** Comandas e mesas: compartilhadas, só online. */
+  /** Rede da loja: os outros caixas, conectados ou não. */
+  lan: { status(): Promise<Result<LanStatus>> };
   /** Balança Rápida: a estação desta balança e o lançamento da pesagem na comanda. */
   quickScale: {
     info(): Promise<Result<QuickScaleInfo>>;

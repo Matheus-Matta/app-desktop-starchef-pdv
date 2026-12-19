@@ -204,6 +204,12 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 
 - [ ] 10.d1 **Painel de revisões** (StarChef com `/pdv-terminals/report/`): entrar no caixa com internet. Em StarChef › Terminais do PDV, a linha do caixa mostra Regras "Em dia", a versão do PDV, a do comunicador e o último relatório. Mudar algo em Restaurantes (por exemplo o troco em cartão): a linha passa a "Desatualizado" com o motivo; Sincronizar no caixa (ou esperar até 15 min) volta a "Em dia". Com venda recusada na F9, o Motivo diz quantos envios esperam alguém.
 
+- [ ] 10.e1 **Rede da loja, três PCs** (PDV 01 com a Balança Rápida, 02 e 03 caixas; os três entraram uma vez com internet, depois de atualizar o StarChef): F9 de cada um mostra "Rede da loja" com os outros dois "conectado". Tirar a internet (cabo do roteador para fora, rede local ligada). No 01, pesar 650 g na comanda 150: em segundos, a comanda 150 no 02 e no 03 mostra o prato "No PDV 01", e a lista mostra o total com ele.
+- [ ] 10.e2 Com o prato só no 01 (sem internet), tentar cobrar a comanda 150 no 03: a tela diz "Há 1 item lançado em PDV 01 que este caixa ainda não tem…" e não deixa marcar nada para cobrar. Uma comanda sem item de outro caixa continua sendo cobrada sem internet, como antes.
+- [ ] 10.e3 No 02, lançar uma bebida de R$ 8,00 na 150: aparece no 01 e no 03. Desligar o 01 (prato ainda sem ir ao StarChef) e ligar o 03 só depois: o 03 recebe o prato pelo 02. Voltar a internet e ligar o 01: o StarChef recebe o prato e a bebida, uma vez cada; o aviso some e a 150 é cobrada em qualquer caixa por R$ 59,94.
+- [ ] 10.e4 Cancelar no 01 um item ainda sem internet: some no 02 e no 03. Um PC de fora da loja (ou terminal revogado no StarChef) na mesma rede não aparece na F9 e não recebe nada.
+- [ ] 10.e5 Firewall: instalado "para todos os usuários", nenhuma pergunta do Windows e a regra "StarChef Desktop - rede da loja" existe em Firewall › Regras de entrada. Instalado "só para mim", o Windows pergunta na primeira vez (permitir em redes privadas).
+
 ## 11. Tela e uso
 - [ ] 11.1 Arrastar pela barra, minimizar, maximizar, encaixar nos lados, F11.
 - [ ] 11.2 1024×600, 1366×768 e 1920×1080; escala do Windows em 125% e 150%; com "SEFAZ" e "Contingência" aparecendo juntos.

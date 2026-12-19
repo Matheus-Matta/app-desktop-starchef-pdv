@@ -420,4 +420,31 @@ CREATE INDEX ix_outbox_created ON sync_outbox(created_at, seq);
 ALTER TABLE cash_sessions ADD COLUMN open_expected_cents INTEGER;
 `,
   },
+  {
+    version: 22,
+    name: "rede-da-loja",
+    sql: `
+-- Rede local entre os PDVs (lan/): cada operação de comanda de cada caixa, assinada pela origem. (origin, seq) é a
+-- operação; rev cresce a cada mudança de estado (local → cloud | removed) e é o cursor que os colegas pedem.
+CREATE TABLE lan_events (
+  origin TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  rev INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  command TEXT NOT NULL,
+  item TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  state TEXT NOT NULL,
+  at TEXT NOT NULL,
+  sig TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  -- só nas operações DESTE caixa: o id da linha na fila do StarChef (a seq da fila pode se repetir quando uma linha sai)
+  ref TEXT,
+  PRIMARY KEY (origin, seq)
+);
+CREATE INDEX ix_lan_rev ON lan_events(origin, rev);
+CREATE INDEX ix_lan_command ON lan_events(command);
+CREATE INDEX ix_lan_ref ON lan_events(ref);
+`,
+  },
 ];

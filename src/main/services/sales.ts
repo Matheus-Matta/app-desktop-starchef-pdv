@@ -11,6 +11,7 @@ const PAY_LABEL = { cash: "Dinheiro", pix: "PIX", credit: "Crédito", debit: "D�
 import { claimTef } from "../tef/service.ts";
 import { currentCash, openingWaits } from "./cash.ts";
 import { settleTableSale } from "./tableOrders.ts";
+import { lanHold } from "./commands.ts";
 
 export type CompletedSale = { id: string; number: number; totalCents: number; changeCents: number; duplicate: boolean };
 
@@ -37,6 +38,10 @@ export function completeSale(h: Handle, raw: unknown, operatorId: string | null 
     // "Permitir troco em cartão, PIX e voucher" desligado (ou cadastro sem o campo): o troco não passa do dinheiro.
     const inCash = sale.payments.filter((p) => p.method === "cash").reduce((a, p) => a + p.amountCents, 0);
     if (tt.change > inCash && loadReference(h).nonCashChange !== true) throw new DomainError("Este restaurante dá troco só em dinheiro: o pagamento em outra forma passou do total. Remova-o e lance o valor exato.");
+    // Comanda com item lançado em outro caixa da loja que este não tem (rede da loja): cobrar sem ele o deixaria para trás.
+    const byCommand = new Map<string, string[]>();
+    for (const i of sale.items) if (i.command && !i.cancelled) byCommand.set(i.command.id, [...(byCommand.get(i.command.id) ?? []), i.command.itemId]);
+    for (const [command, ids] of byCommand) { const why = lanHold(h, command, ids); if (why) throw new DomainError(why); }
     if (sale.coupon && sale.coupon.key !== couponKey(sale)) throw new DomainError("A venda mudou depois do cupom. Aplique o cupom de novo no pagamento.");
     // O StarChef recusa desconto sem gerente: recusar aqui evita uma venda que nunca seria aceita lá.
     if (tt.discounts > 0 && !canDiscount && !approved) throw new DomainError("Desconto precisa da senha do restaurante ou de um gerente. Aplique o desconto de novo para pedir a senha.");

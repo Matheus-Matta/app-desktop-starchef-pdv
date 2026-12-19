@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { OfflineError, type ApiClient } from "../src/main/backend/api.ts";
+import { saveReference } from "../src/main/backend/reference.ts";
+import { open } from "../src/main/database/index.ts";
+import { edPublic, identityFrom, newIdentityPem } from "../src/main/lan/channel.ts";
+import { savePeers } from "../src/main/lan/peers.ts";
+import { acceptRemote, captureOwn } from "../src/main/lan/store.ts";
+import { openCash } from "../src/main/services/cash.ts";
+import * as C from "../src/main/services/commands.ts";
+import { enqueue, type Q } from "../src/main/services/common.ts";
+import { completeSale } from "../src/main/services/sales.ts";
+import { addItem, addPayment, newSale } from "../src/shared/sale.ts";
+
+const ID = "dddddddd-0000-4000-8000-000000000150";
+
+/** Este caixa (PDV 02) e o PDV 01, colega na rede da loja, que pesou um prato na comanda 150. */
+function rig() {
+  const h = open(":memory:"), b = { offline: false, server: [] as Record<string, unknown>[] };
+  saveReference(h, { stations: [], scales: [], printers: [], methods: [{ id: "m", name: "Dinheiro", type: "cash", reference: false }] });
+  h.raw.prepare("INSERT INTO products (id,code,ean,name,search,unit,unit_cents,category,requires_variation,counter,synced_at,options,sector_id,sector_name) VALUES ('p','1','','Bebida','bebida','UN',800,'',0,1,'t','{\"variations\":[],\"addons\":[],\"notes\":true}',NULL,'')").run();
+  const api = { request: async (m: string, path: string) => {
+    if (b.offline) throw new OfflineError("x");
+    if (m === "GET" && path.startsWith("/commands/?")) return { results: [{ id: ID, number: 150, code: "150", status: "occupied", pending_items: b.server.length, pending_total: b.server.length ? "8.00" : "0.00" }], next: null };
+    if (m === "GET") return { command: { id: ID, number: 150, code: "150", status: "occupied", pending_items: b.server.length, pending_total: b.server.length ? "8.00" : "0.00" }, items: b.server };
+    return {};
+  } } as unknown as ApiClient;
+  const c = { h, api, operatorId: "u", restaurantId: "R" };
+  const me = identityFrom("b-pdv02", newIdentityPem());
+  captureOwn(h, me); // este caixa sabe quem é na rede
+  const pdv01 = { h: open(":memory:"), me: identityFrom("a-pdv01", newIdentityPem()) };
+  savePeers(h, [{ id: "a-pdv01", name: "PDV 01", key: pdv01.me.publicKey, address: null, port: null }]);
+  const keyOf = (id: string) => (id === "a-pdv01" ? edPublic(pdv01.me.publicKey) : null);
+  /** O que o PDV 01 fez chega a este caixa pela rede. */
+  const fromPdv01 = (type: "command.items" | "command.void", payload: Record<string, unknown>) => {
+    enqueue(pdv01.h.db as unknown as Q, { eventType: type, entityType: "command", entityId: ID, operatorId: "u", payload });
+    return acceptRemote(h, captureOwn(pdv01.h, pdv01.me), keyOf);
+  };
+  const plate = () => fromPdv01("command.items", { item: { id: "prato", productId: "kilo", description: "Refeição por Kilo", unit: "KG", qtyMilli: 650, unitCents: 7990, note: "" }, weighing: { grams: 650 } });
+  return { h, b, c, pdv01, plate, fromPdv01 };
+}
+
+test("sem internet: o prato pesado no PDV 01 aparece na comanda deste caixa e ela não é cobrada aqui sem ele", async () => {
+  const r = rig();
+  r.b.server = [{ id: "bebida", product: "p", product_name: "Bebida", quantity: "1.000", unit_price: "8.00", total_price: "8.00", status: "pending" }];
+  await C.refreshCommands(r.c);
+  r.b.offline = true;
+  r.plate();
+  const { command, items } = await C.commandItems(r.c, ID);
+  assert.deepEqual(items.map((i) => [i.id, i.from ?? null, i.chargeable, i.totalCents]), [["bebida", null, false, 800], ["prato", "PDV 01", false, 5194]]);
+  assert.match(command.hold!, /Há 1 item lançado em PDV 01 que este caixa ainda não tem/);
+  const card = (await C.listCommands(r.c, {})).find((x) => x.id === ID)!;
+  assert.deepEqual([card.items, card.totalCents], [2, 5994], "a lista mostra o total com o prato: R$ 59,94");
+
+  // A venda que tentasse cobrar só a bebida é recusada ao gravar (mesmo que a tela fosse contornada)
+  openCash(r.h, { openingCents: 0, stationId: "x", operatorId: "u" });
+  const sale = addPayment(addItem(newSale("v1"), { productId: "p", code: "1", description: "Bebida", unit: "UN", unitCents: 800, command: { id: ID, itemId: "bebida", label: "150" } }, "i"), "cash", 800, "pg");
+  assert.throws(() => completeSale(r.h, sale, "u"), /PDV 01 que este caixa ainda não tem/);
+});
+
+test("com internet, o prato ainda só no PDV 01 também segura; chegou ao StarChef, cobra normal e sem duplicar", async () => {
+  const r = rig();
+  r.plate();
+  let d = await C.commandItems(r.c, ID);
+  assert.ok(d.command.hold, "o StarChef ainda não tem o prato: cobrar agora o deixaria para trás");
+  // o PDV 01 enviou; a cópia do StarChef já traz o prato
+  r.pdv01.h.raw.prepare("UPDATE sync_outbox SET status='sent'").run();
+  acceptRemote(r.h, captureOwn(r.pdv01.h, r.pdv01.me), (id) => (id === "a-pdv01" ? edPublic(r.pdv01.me.publicKey) : null));
+  r.b.server = [{ id: "prato", product: "kilo", product_name: "Refeição por Kilo", quantity: "0.650", unit_price: "79.90", total_price: "51.94", status: "pending" }];
+  d = await C.commandItems(r.c, ID);
+  assert.equal(d.command.hold, undefined);
+  assert.deepEqual(d.items.map((i) => [i.id, i.from ?? null, i.chargeable]), [["prato", null, true]], "uma vez só, cobrável");
+  assert.equal(C.lanHold(r.h, ID), null);
+});
+
+test("cancelado no PDV 01: some aqui também (o da cópia e o que só ele tinha)", async () => {
+  const r = rig();
+  r.b.server = [{ id: "bebida", product: "p", product_name: "Bebida", quantity: "1.000", unit_price: "8.00", total_price: "8.00", status: "pending" }];
+  await C.refreshCommands(r.c);
+  r.b.offline = true;
+  r.fromPdv01("command.void", { itemId: "bebida" });
+  r.plate();
+  r.fromPdv01("command.void", { itemId: "prato" });
+  const { command, items } = await C.commandItems(r.c, ID);
+  assert.deepEqual(items, []);
+  assert.equal(command.hold, undefined);
+});

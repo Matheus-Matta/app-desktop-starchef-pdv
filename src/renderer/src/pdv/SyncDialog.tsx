@@ -1,7 +1,7 @@
 /** F9 — o que já foi e o que falta enviar ao StarChef, com o motivo de cada pendência. Em páginas, pela data. */
 import { useCallback, useEffect, useState } from "react";
 
-import type { SyncPage, SyncQuery } from "../../../shared/ipc.ts";
+import type { LanStatus, SyncPage, SyncQuery } from "../../../shared/ipc.ts";
 import { brl } from "../../../shared/money.ts";
 import { Button, cx, Dialog, Empty, Table, Tag } from "../ui";
 import { RetryScheduleBar } from "./RetrySchedule.tsx";
@@ -22,6 +22,15 @@ export function SyncDialog({ open, operatorId, onClose }: { open: boolean; opera
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
+  // Rede da loja: os outros caixas (lan/). Só informa; a fila do StarChef é a de cada caixa.
+  const [lan, setLan] = useState<LanStatus | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const read = () => void window.starchef.lan.status().then((r) => setLan(r.ok ? r.data : null), () => setLan(null));
+    read();
+    const t = setInterval(read, 5_000);
+    return () => clearInterval(t);
+  }, [open]);
   const load = useCallback(() => {
     void window.starchef.sync.page({ filter, order, page: pageNo, pageSize: PAGE_SIZE }).then((r) => { if (r.ok) setData(r.data); else setError(r.error); });
     void window.starchef.sync.counts().then((r) => { if (r.ok) setCounts(r.data); });
@@ -76,6 +85,17 @@ export function SyncDialog({ open, operatorId, onClose }: { open: boolean; opera
           : <Button variant="secondary" icon="pi pi-replay" data-action="retry-all" title="Recusadas e esperando voltam à fila e vão em ordem, da mais antiga para a mais nova" onClick={() => setConfirming("all")}>Reenviar tudo</Button>)}
         <Button loading={busy} onClick={() => void now()}>Enviar agora</Button>
       </>}>
+      {lan && (lan.on || lan.reason) && (
+        <div className="mx-3 mb-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-[12.5px]" data-lan>
+          <strong className="mr-1 text-strong">Rede da loja</strong>
+          {!lan.on ? <span className="text-muted">{lan.reason}</span> : lan.peers.length === 0 ? <span className="text-muted">nenhum outro caixa desta loja cadastrado ainda (aparecem depois de entrar neles com internet)</span>
+            : lan.peers.map((p) => (
+              <span key={p.id} title={p.address ?? undefined} data-lan-peer={p.connected ? "on" : "off"}><Tag tone={p.connected ? "success" : "neutral"}>
+                {p.name}: {p.connected ? "conectado" : p.lastSeen ? `sem contato desde ${new Date(p.lastSeen).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}` : "sem contato"}
+              </Tag></span>
+            ))}
+        </div>
+      )}
       <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 pb-2" data-sync-toolbar>
         {FILTERS.map(([id, label]) => (
           <button key={id} type="button" aria-pressed={filter === id} data-filter={id} onClick={() => pick(id)}

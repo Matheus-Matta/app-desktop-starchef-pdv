@@ -207,7 +207,7 @@ try {
   });
   await step("renderer isolado: sem require/process e só a ponte tipada", async () => {
     assert.equal(await app.js("typeof require + typeof process"), "undefinedundefined");
-    assert.deepEqual(await app.js("Object.keys(window.starchef).sort()"), ["app", "approval", "barcode", "cash", "catalog", "commands", "config", "coupons", "customers", "display", "fiscal", "hardware", "kitchen", "orders", "printer", "quickScale", "reports", "sales", "scale", "session", "sync", "tables", "tef", "update"]);
+    assert.deepEqual(await app.js("Object.keys(window.starchef).sort()"), ["app", "approval", "barcode", "cash", "catalog", "commands", "config", "coupons", "customers", "display", "fiscal", "hardware", "kitchen", "lan", "orders", "printer", "quickScale", "reports", "sales", "scale", "session", "sync", "tables", "tef", "update"]);
   });
   await step("caixa aberto: a leitura entra na venda", async () => {
     await app.scan("7891000100103");

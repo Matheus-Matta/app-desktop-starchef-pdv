@@ -33,6 +33,7 @@ import { emissionFor, loadKit, terminalEmits } from "./fiscal/kit.ts";
 import { certificateState } from "./fiscal/provision.ts";
 import { loadReference } from "./backend/reference.ts";
 import { reportBody, sendReport } from "./backend/report.ts";
+import { startLan } from "./lan/index.ts";
 import { due, getSchedule, markRun, setSchedule } from "./sync/schedule.ts";
 
 let win: BrowserWindow | null = null;
@@ -54,6 +55,7 @@ let live: (() => void) | null = null;
 let relogged: (() => void) | null = null;
 /** A chave e o endereço da rede local deste PC (`lan/`), para o relatório do terminal. */
 let lanReport: (() => { publicKey: string; address: string | null; port: number | null } | null) | null = null;
+let lanFollow: (() => void) | null = null, lanStop: (() => void) | null = null;
 function pushNow() { void sync?.run().catch((e: unknown) => console.error("[sync]", e)); }
 
 /** Cópia do dia e limpeza técnica. A limpeza só roda depois da cópia. */
@@ -272,6 +274,12 @@ function registerIpc(s: SessionService) {
   setInterval(cook, 10_000).unref();
   const tef = startTef(handle as unknown as Register, s, () => win);
   sync = new CommercialSync({ current: () => s.context(), secrets: sealed, sign: makeSigner(sealed), cashProof: (remote, nonce) => s.cashProof(remote, nonce), simulated: () => f.simulated(), onChange: () => { if (win && !win.isDestroyed()) win.webContents.send("sync:change"); } });
+  // Rede da loja (lan/): a loja aberta conversa com os colegas; o que muda neles relê as comandas abertas na tela.
+  const lan = startLan(handle as unknown as Register, s, installationId(), () => { if (win && !win.isDestroyed()) win.webContents.send("orders:change"); });
+  lanReport = lan.report;
+  lanFollow = lan.follow;
+  lanStop = lan.stop;
+
   // Relatório ao StarChef (backend/report.ts): ao entrar, quando o que vale aqui muda e a cada 15 min, com rede. A
   // quantidade pendente vai junto, mas sozinha não dispara envio (mudaria a cada venda).
   let reported: { key: string; at: number; h: Handle | null } = { key: "", at: 0, h: null };
@@ -378,6 +386,7 @@ if (!app.requestSingleInstanceLock()) {
         } else if (store === null) fiscal?.kick(); // pendências de antes voltam à fila ao entrar
         if (info && info.mode !== "expired") pushNow();
         store = info?.restaurantId ?? null;
+        lanFollow?.(); // a rede da loja segue a loja aberta
         if (win && !win.isDestroyed()) win.webContents.send("session:change", info);
       },
     });
@@ -400,6 +409,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("will-quit", () => {
     if (loaded) guard?.settle(app.getVersion()); // abriu e foi fechado normalmente: não é falha de versão
     fiscal?.stop();
+    lanStop?.();
     void hardware?.stop();
     operator?.closeStore();
   });
