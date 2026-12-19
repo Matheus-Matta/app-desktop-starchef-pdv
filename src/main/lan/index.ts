@@ -96,6 +96,15 @@ export function startLan(handle: Register, session: SessionService, installation
     return null;
   }));
 
+  /** "Conferido": o gerente viu os conflitos do fechamento (auditoria `lan.conflict`) e tira o aviso da F9. */
+  handle("lan:conflicts-checked", () => resultAsync(async () => {
+    const h = session.handle();
+    if (!session.canDiscount) throw new DomainError("Só um gerente marca os conflitos como conferidos.");
+    h.raw.prepare("DELETE FROM settings WHERE key='lan.conflicts'").run();
+    audit(h.db as unknown as Q, "lan.conflicts_checked", "settings", null, "Conflitos do fechamento da loja conferidos", session.operatorId);
+    return null;
+  }));
+
   handle("lan:status", () => resultAsync(async (): Promise<LanStatus> => {
     const h = session.handle();
     const pending = (h.raw.prepare("SELECT value v FROM settings WHERE key='lan.key_pending'").get() as { v: string } | undefined)?.v === "1";

@@ -64,6 +64,7 @@ const bridge: StarchefBridge = {
     status: () => ipcRenderer.invoke("lan:status"),
     reserve: (command) => ipcRenderer.invoke("lan:reserve", command),
     release: (command, forced) => ipcRenderer.invoke("lan:release", command, forced === true),
+    conflictsChecked: () => ipcRenderer.invoke("lan:conflicts-checked"),
   },
   quickScale: {
     info: () => ipcRenderer.invoke("quick-scale:info"),

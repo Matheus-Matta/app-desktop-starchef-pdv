@@ -294,6 +294,8 @@ export interface StarchefBridge {
     reserve(command: string): Promise<Result<{ slot: number; items: number }>>;
     /** Libera a reserva: a deste caixa, ou (`forced`, gerente) a de outro caixa que não responde. */
     release(command: string, forced?: boolean): Promise<Result<null>>;
+    /** Gerente: os conflitos do fechamento foram conferidos (tira o aviso da F9). */
+    conflictsChecked(): Promise<Result<null>>;
   };
   /** Balança Rápida: a estação desta balança e o lançamento da pesagem na comanda. */
   quickScale: {
