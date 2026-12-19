@@ -140,3 +140,35 @@ test("40 rodadas com os três tentando cobrar ao mesmo tempo e caixas caindo ao 
     assert.ok(seen.size <= 1, `rodada ${round}: os caixas não divergem`);
   }
 });
+
+test("caixa que estava fora quando a vez anterior foi paga NÃO cobra de novo os itens dela", async () => {
+  const s = store();
+  s.launch("pdv01", "prato", 5194, ["pdv02", "pdv03"]);
+  const r = await s.reserve("pdv02");
+  assert.ok(r.ok);
+  s.down.add("pdv03");
+  await C.finish(s.boxes.pdv02.h, s.net("pdv02"), CMD, (r as { slot: number }).slot, { paid: "v-02" });
+  s.down.delete("pdv03");
+  const again = await s.reserve("pdv03");
+  assert.ok(again.ok, JSON.stringify(again));
+  assert.deepEqual((again as { items: LanEvent[] }).items, [], "o prato já foi pago no 02");
+});
+
+test("'paga' aceito pela maioria mas ninguém aprendeu (quem pagou caiu na hora): quem reserva recupera e não cobra de novo", async () => {
+  const s = store();
+  s.launch("pdv01", "prato", 5194, ["pdv02", "pdv03"]);
+  const r = await s.reserve("pdv02");
+  const key = `out:${CMD}:${(r as { slot: number }).slot}`, b = C.ballot(5, "pdv02");
+  for (const id of ["pdv01", "pdv02"] as const) { C.onPrepare(s.boxes[id].h, key, b); C.onAccept(s.boxes[id].h, key, b, { paid: "v-02" }); }
+  s.down.add("pdv02");
+  const again = await s.reserve("pdv03");
+  assert.ok(again.ok, JSON.stringify(again));
+  assert.deepEqual((again as { items: LanEvent[] }).items, [], "recuperou o 'paga' do 01 e não cobrou o prato de novo");
+  // e se ninguém aceitou desfecho nenhum: a comanda continua em cobrança no 02 (não se inventa o desfecho dele)
+  const t = store();
+  t.launch("pdv01", "prato", 5194, ["pdv02", "pdv03"]);
+  await t.reserve("pdv02");
+  t.down.add("pdv02");
+  const held = await t.reserve("pdv03");
+  assert.deepEqual([held.ok, (held as { holder?: string }).holder], [false, "pdv02"]);
+});

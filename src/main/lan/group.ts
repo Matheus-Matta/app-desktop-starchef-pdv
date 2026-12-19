@@ -23,7 +23,8 @@ export class StoreGroup {
       ask: (m, body, ms) => (m === node.self ? Promise.resolve(C.answer(h, body)) : node.request(m, body, ms)),
       tell: (body) => node.tell(body),
     };
-    node.onRequest((_from, body) => C.answer(h, body, (events) => node.acceptSigned(events)));
+    // "aceitei" vale pelo colega autenticado do canal, não pelo nome que vem na mensagem
+    node.onRequest((from, body) => C.answer(h, body.t === "acked" ? { ...body, by: from } : body, (events) => node.acceptSigned(events)));
     node.onAttach((peer) => void node.request(peer, { t: "decisions", list: C.decisions(h) }, 5_000));
     node.onEvents((events) => {
       if (!h.raw.open) return;
@@ -66,8 +67,8 @@ export class StoreGroup {
   /** As vendas gravadas aqui cuja vez ainda não foi fechada no grupo ("paga"): tenta de novo até a maioria aprender. */
   private async retryPaid() {
     if (!this.h.raw.open) return;
-    for (const x of C.unfinishedPaid(this.h, this.node.self)) {
-      const out = await C.finish(this.h, this.net, x.command, x.slot, { paid: x.sale }).catch(() => null);
+    for (const x of C.unfinishedPaid(this.h)) {
+      const out = x.known ?? await C.finish(this.h, this.net, x.command, x.slot, { paid: x.sale }).catch(() => null);
       if (!out) continue;
       C.rememberPaying(this.h, null, x);
       this.h.raw.prepare("DELETE FROM settings WHERE key=?").run(`lan.attempt:${x.command}`);

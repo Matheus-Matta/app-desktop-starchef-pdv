@@ -195,38 +195,44 @@ const majority = (n: number) => Math.floor(n / 2) + 1;
 
 type Promise1 = { ok: boolean; accepted?: string | null; value?: unknown; decided?: unknown; promised?: string; events?: LanEvent[] };
 
+export type Decision = { decided: unknown } | { fail: "quorum" | "contention" | "open" };
+
 /**
  * Decide `key` no grupo. `propose` monta o valor deste caixa a partir das promessas (só usado se nenhuma delas trouxer
- * valor já aceito). Devolve o valor decidido — que pode ser o de outro caixa — ou null sem maioria.
+ * valor já aceito); sem `propose`, só RECUPERA: termina a decisão de um valor que alguém já aceitou, ou desiste ("open")
+ * — é o que se faz com o desfecho da cobrança de outro caixa (nunca se inventa o desfecho dele). Devolve o valor
+ * decidido (que pode ser o de outro caixa), ou por que não deu: sem a maioria, ou disputa sem fim com outro caixa.
  */
-export async function decide(h: Handle, net: Net, key: string, propose: (promises: Promise1[]) => unknown): Promise<unknown | null> {
+export async function decide(h: Handle, net: Net, key: string, propose?: (promises: Promise1[]) => unknown): Promise<Decision> {
   const members = net.members(), need = majority(members.length);
   let round = roundOf(row(h, key)?.promised) + 1;
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < 6; attempt++) {
     const b = ballot(round, net.self);
     const p1 = (await Promise.all(members.map((m) => net.ask(m, { t: "prepare", key, b })))).filter(Boolean) as Promise1[];
     const done = p1.find((r) => r.decided !== undefined && r.decided !== null);
-    if (done) { onLearn(h, key, done.decided); return done.decided; }
+    if (done) { onLearn(h, key, done.decided); return { decided: done.decided }; }
     const ok = p1.filter((r) => r.ok);
     if (ok.length < need) {
-      const seen = Math.max(...p1.map((r) => roundOf(r.promised)), round);
-      if (p1.length < need) return null; // sem a maioria dos caixas: não há o que tentar
-      round = seen + 1;
+      if (p1.length < need) return { fail: "quorum" }; // sem a maioria dos caixas: não há o que tentar
+      round = Math.max(...p1.map((r) => roundOf(r.promised)), round) + 1;
+      await new Promise((r) => setTimeout(r, Math.floor(Math.random() * 40) * (attempt + 1))); // dois propondo juntos: um espera
       continue;
     }
     const prior = ok.filter((r) => r.accepted).sort((a, c) => (a.accepted! < c.accepted! ? 1 : -1))[0];
-    const value = prior ? prior.value : propose(ok);
+    if (!prior && !propose) return { fail: "open" };
+    const value = prior ? prior.value : propose!(ok);
     const p2 = (await Promise.all(members.map((m) => net.ask(m, { t: "accept", key, b, value })))).filter(Boolean) as Promise1[];
     const decidedByOther = p2.find((r) => r.decided !== undefined && r.decided !== null);
-    if (decidedByOther) { onLearn(h, key, decidedByOther.decided); return decidedByOther.decided; }
+    if (decidedByOther) { onLearn(h, key, decidedByOther.decided); return { decided: decidedByOther.decided }; }
     if (p2.filter((r) => r.ok).length >= need) {
       onLearn(h, key, value);
       net.tell({ t: "learn", key, value });
-      return value;
+      return { decided: value };
     }
+    if (p2.length < need) return { fail: "quorum" };
     round = Math.max(...p2.map((r) => roundOf(r.promised)), round) + 1;
   }
-  return null;
+  return { fail: "contention" };
 }
 
 // ---------------------------------------------------------------- reservar e terminar
@@ -238,18 +244,23 @@ export type ReserveResult = { ok: true; slot: number; items: LanEvent[] } | { ok
  * aceitos pela loja e ainda não cobrados. `accept`: guarda localmente os eventos que vieram nas promessas (assinados).
  */
 export async function reserve(h: Handle, net: Net, command: string, attempt: string, accept: (events: LanEvent[]) => void): Promise<ReserveResult> {
-  const members = net.members();
-  for (let tries = 0; tries < 4; tries++) {
-    const all = slots(h, command), last = all.at(-1);
-    let k: number;
-    if (!last) k = 1;
-    else if (last.reservation && last.outcome) k = last.k + 1;
-    else if (last.reservation) {
-      if (last.reservation.holder === net.self && last.reservation.attempt === attempt) return { ok: true, slot: last.k, items: itemsOf(h, last.reservation) };
-      return { ok: false, reason: "em cobrança", holder: last.reservation.holder };
-    } else k = last.k; // reserva em andamento (ou abandonada): termina de decidir esta vez
-    const key = `res:${command}:${k}`;
-    const decided = await decide(h, net, key, (promises) => {
+  const members = net.members(), quorum = `sem a maioria dos caixas da loja (${Math.floor(members.length / 2) + 1} de ${members.length})`;
+  for (let tries = 0; tries < 8; tries++) {
+    const all = slots(h, command);
+    // Toda vez anterior tem de ter desfecho conhecido AQUI: o "paga" que este caixa não aprendeu deixaria os itens dela
+    // parecendo em aberto (e cobrados de novo). Recupera do grupo; não decidido em lugar nenhum = ainda em cobrança.
+    const unknown = all.filter((s) => s.reservation && !s.outcome && !(s.reservation.holder === net.self && s.reservation.attempt === attempt));
+    if (unknown.length) {
+      const s = unknown[0]!, r = await decide(h, net, `out:${command}:${s.k}`);
+      if ("decided" in r) continue;
+      if (r.fail === "quorum") return { ok: false, reason: quorum };
+      return { ok: false, reason: "em cobrança", holder: s.reservation!.holder };
+    }
+    const last = all.at(-1);
+    if (last?.reservation && !last.outcome) return { ok: true, slot: last.k, items: itemsOf(h, last.reservation) }; // esta tentativa, já reservada
+    // próxima vez; se a última reserva ainda não foi decidida (em andamento ou abandonada), termina de decidir ela
+    const k = !last ? 1 : last.reservation ? last.k + 1 : last.k;
+    const r = await decide(h, net, `res:${command}:${k}`, (promises) => {
       const events = promises.flatMap((p) => p.events ?? []);
       accept(events);
       const paid = paidItems(h, command);
@@ -257,11 +268,11 @@ export async function reserve(h: Handle, net: Net, command: string, attempt: str
       const seen = new Map<string, { origin: string; seq: number; item: string }>();
       for (const e of events) if (e.type === "items" && !voids.has(e.item) && !paid.has(e.item)) seen.set(e.item, { origin: e.origin, seq: e.seq, item: e.item });
       return { holder: net.self, attempt, at: nowIso(), items: [...seen.values()] } satisfies Reservation;
-    }) as Reservation | null;
-    if (!decided) return { ok: false, reason: `sem a maioria dos caixas da loja (${Math.floor(members.length / 2) + 1} de ${members.length})` };
+    });
+    if (!("decided" in r)) return { ok: false, reason: r.fail === "quorum" ? quorum : "outro caixa está reservando esta comanda agora; tente de novo" };
+    const decided = r.decided as Reservation;
     if (decided.holder === net.self && decided.attempt === attempt) return { ok: true, slot: k, items: itemsOf(h, decided) };
-    // outra decisão nesta vez: se ela já terminou (este caixa estava atrasado), tenta a próxima vez
-    if (!parse<Outcome>(row(h, `out:${command}:${k}`)?.decided ?? null)) return { ok: false, reason: "em cobrança", holder: decided.holder };
+    // a vez k é de outro caixa: a volta seguinte recupera o desfecho dela (ou diz que está em cobrança)
   }
   return { ok: false, reason: "a comanda mudou várias vezes seguidas; tente de novo" };
 }
@@ -274,14 +285,15 @@ function itemsOf(h: Handle, r: Reservation): LanEvent[] {
 
 /** Termina a vez `slot`: paga (a venda) ou liberada. Devolve o desfecho decidido (pode ser outro, se alguém chegou antes). */
 export async function finish(h: Handle, net: Net, command: string, slot: number, outcome: Outcome): Promise<Outcome | null> {
-  return (await decide(h, net, `out:${command}:${slot}`, () => outcome)) as Outcome | null;
+  const r = await decide(h, net, `out:${command}:${slot}`, () => outcome);
+  return "decided" in r ? (r.decided as Outcome) : null;
 }
 
-/** Desfechos que este caixa decidiu localmente (venda gravada) e ainda não levou ao grupo: tenta de novo. */
-export function unfinishedPaid(h: Handle, self: string): { command: string; slot: number; sale: string }[] {
+/** As vendas gravadas aqui cuja vez ainda não foi levada ao grupo como paga (e o desfecho, se já conhecido). */
+export function unfinishedPaid(h: Handle, _self?: string): { command: string; slot: number; sale: string; known: Outcome | null }[] {
   const raw = h.raw.prepare("SELECT value v FROM settings WHERE key='lan.paying'").get() as { v: string } | undefined;
   const list = parse<{ command: string; slot: number; sale: string }[]>(raw?.v ?? null) ?? [];
-  return list.filter((x) => !row(h, `out:${x.command}:${x.slot}`)?.decided && holderOf(h, x.command)?.holder === self);
+  return list.map((x) => ({ ...x, known: parse<Outcome>(row(h, `out:${x.command}:${x.slot}`)?.decided ?? null) }));
 }
 export function rememberPaying(h: Handle, entry: { command: string; slot: number; sale: string } | null, done?: { command: string; slot: number }) {
   const raw = h.raw.prepare("SELECT value v FROM settings WHERE key='lan.paying'").get() as { v: string } | undefined;
