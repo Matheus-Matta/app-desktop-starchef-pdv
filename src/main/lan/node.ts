@@ -24,7 +24,7 @@ const BEACON_MS = 15_000, DIAL_MS = 5_000, CAPTURE_MS = 2_000, PING_MS = 15_000;
 /** Colega sem dar notícia há isto (nem a resposta do ping): caiu sem fechar a conexão (falta de energia, cabo). */
 export const SILENT_MS = 45_000;
 
-export type PeerStatus = { id: string; name: string; connected: boolean; address: string | null; lastSeen: string | null };
+export type PeerStatus = { id: string; name: string; connected: boolean; address: string | null; lastSeen: string | null; reportedAt?: string | null };
 type Link = { ch: Channel; outgoing: boolean; seen: number };
 
 /** Os IPv4 privados deste PC, com o broadcast de cada rede (para o aviso). */
@@ -147,7 +147,7 @@ export class LanNode {
   status(): PeerStatus[] {
     return this.o.peers().map((p) => {
       const at = this.lastSeen.get(p.id), a = this.addresses.get(p.id);
-      return { id: p.id, name: p.name, connected: this.links.has(p.id), address: a?.address ?? p.address, lastSeen: at ? new Date(at).toISOString() : null };
+      return { id: p.id, name: p.name, connected: this.links.has(p.id), address: a?.address ?? p.address, lastSeen: at ? new Date(at).toISOString() : null, reportedAt: p.reportedAt ?? null };
     });
   }
 

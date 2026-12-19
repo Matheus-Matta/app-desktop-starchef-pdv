@@ -8,7 +8,11 @@ import type { ApiClient } from "../backend/api.ts";
 import type { Handle } from "../database/index.ts";
 import { nowIso } from "../services/common.ts";
 
-export type Peer = { id: string; name: string; key: string; address: string | null; port: number | null };
+/** `reportedAt`: o último relatório dele ao StarChef (o PC que saiu de uso para de mandar). */
+export type Peer = { id: string; name: string; key: string; address: string | null; port: number | null; reportedAt?: string | null };
+
+/** Sem relatório há mais que isto: PC trocado ou reinstalado (virou outro terminal). Não conta mais na maioria. */
+export const STALE_MS = 30 * 86_400_000;
 
 const KEY = "lan.peers";
 const str = (v: unknown) => (typeof v === "string" ? v : "");
@@ -23,8 +27,11 @@ export async function fetchPeers(api: ApiClient, restaurantId: string, self: str
       const id = str(r.installation_id), key = str(r.lan_public_key), lan = ((r.report as Record<string, unknown> | null)?.lan ?? null) as Record<string, unknown> | null;
       // só os desta loja: terminal sem loja (administrador sem loja fixa) não entra na maioria de loja nenhuma
       if (!id || id === self || !key || Buffer.from(key, "base64").length !== 32 || r.revoked_at || r.restaurant !== restaurantId) continue;
+      // PC que saiu de uso sem ser revogado (trocado, reinstalado: virou outro terminal) não segura a maioria da loja
+      const reportedAt = str(r.reported_at) || null;
+      if (reportedAt && Date.now() - Date.parse(reportedAt) > STALE_MS) continue;
       const address = str(lan?.address), port = Number(lan?.port);
-      out.push({ id, name: str(r.name) || `Terminal ${id.slice(0, 8)}`, key, address: PRIVATE.test(address) ? address : null, port: Number.isInteger(port) && port > 1023 && port < 65536 ? port : null });
+      out.push({ id, name: str(r.name) || `Terminal ${id.slice(0, 8)}`, key, address: PRIVATE.test(address) ? address : null, port: Number.isInteger(port) && port > 1023 && port < 65536 ? port : null, reportedAt });
     }
     if (!d.next) break;
   }

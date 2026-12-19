@@ -58,7 +58,7 @@ export type Reference = {
 export type NfceMode = "always" | "on_print" | "never";
 /** A rede da loja deste caixa (lan/): ligada, porta, e cada colega (conectado agora, endereço, último contato). */
 export type LanStatus = { on: boolean; port: number | null; address: string | null; reason: string;
-  peers: { id: string; name: string; connected: boolean; address: string | null; lastSeen: string | null }[] };
+  peers: { id: string; name: string; connected: boolean; address: string | null; lastSeen: string | null; reportedAt?: string | null }[] };
 /** A estação da Balança Rápida. `productId`: o produto por quilo da balança no StarChef (null = escolher). */
 export type QuickScaleInfo = { scaleId: string | null; scaleName: string; productId: string | null; products: { id: string; description: string; unitCents: number }[]; commandTimeoutS: number; stabilityS: number };
 /** restaurant: grade de produtos em cartões (setas e Espaço). market: frente de caixa com leitor e lista de itens. */

@@ -209,3 +209,15 @@ test("backup antigo restaurado: os lançamentos novos saem com números acima do
   assert.equal(accept(b.h, captureOwn(a.h, a.me), keyOf).length, 1, "o colega aceita o lançamento novo");
   assert.deepEqual((b.h.raw.prepare("SELECT item FROM lan_events WHERE origin='a' ORDER BY seq").all() as { item: string }[]).map((r) => r.item), ["antes", "depois"]);
 });
+
+test("lista de colegas: só desta loja, e PC sem relatório há mais de 30 dias (trocado, reinstalado) não conta na maioria", async () => {
+  const { fetchPeers } = await import("../src/main/lan/peers.ts");
+  const key = Buffer.alloc(32, 1).toString("base64"), now = new Date().toISOString(), old = new Date(Date.now() - 40 * 86_400_000).toISOString();
+  const api = { request: async () => ({ results: [
+    { installation_id: "p1", name: "PDV 01", lan_public_key: key, restaurant: "R", reported_at: now, report: { lan: { address: "192.168.0.10", port: 47815 } } },
+    { installation_id: "velho", name: "PDV antigo", lan_public_key: key, restaurant: "R", reported_at: old },
+    { installation_id: "semloja", name: "Admin", lan_public_key: key, restaurant: null, reported_at: now },
+    { installation_id: "outra", name: "Outra loja", lan_public_key: key, restaurant: "X", reported_at: now },
+  ], next: null }) } as never;
+  assert.deepEqual((await fetchPeers(api, "R", "eu")).map((p) => [p.id, p.address]), [["p1", "192.168.0.10"]]);
+});

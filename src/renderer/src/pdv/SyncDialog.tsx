@@ -92,6 +92,7 @@ export function SyncDialog({ open, operatorId, onClose }: { open: boolean; opera
             : lan.peers.map((p) => (
               <span key={p.id} title={p.address ?? undefined} data-lan-peer={p.connected ? "on" : "off"}><Tag tone={p.connected ? "success" : "neutral"}>
                 {p.name}: {p.connected ? "conectado" : p.lastSeen ? `sem contato desde ${new Date(p.lastSeen).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}` : "sem contato"}
+                {!p.connected && p.reportedAt && Date.now() - Date.parse(p.reportedAt) > 7 * 86_400_000 ? ` · sem falar com o StarChef há ${Math.floor((Date.now() - Date.parse(p.reportedAt)) / 86_400_000)} dias (saiu de uso? revogue em Terminais do PDV)` : ""}
               </Tag></span>
             ))}
         </div>
