@@ -145,7 +145,9 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     if (!force && !service.terminal(c.h).enabled) return Promise.resolve();
     if (!force && lastCheck.user === info.userId && Date.now() - lastCheck.at < 15 * 60_000) return Promise.resolve();
     lastCheck = { at: Date.now(), user: info.userId };
-    provisioning = provisionCertificate({ h: c.h, api: c.api, transport, manager: session.canDiscount, operatorId: session.operatorId, force })
+    provisioning = provisionCertificate({ h: c.h, api: c.api, transport, manager: session.canDiscount, operatorId: session.operatorId, force,
+      // o A1 novo só entra com a fila fiscal parada (nenhuma nota no meio da troca)
+      pause: () => service.drain(30_000), resume: () => { service.resume(); kick(); } })
       .then(() => notify())
       .catch((e: unknown) => console.error("[fiscal] certificado do StarChef", e instanceof Error ? e.message : "erro"))
       .finally(() => { provisioning = null; });

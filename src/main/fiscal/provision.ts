@@ -16,7 +16,7 @@ import type { ApiClient } from "../backend/api.ts";
 import { ApiError, OfflineError } from "../backend/api.ts";
 import type { Handle } from "../database/index.ts";
 import { audit, nowIso, type Q } from "../services/common.ts";
-import type { FiscalTransport } from "./communicator.ts";
+import type { Answer, FiscalTransport } from "./communicator.ts";
 import { cleanCnpj, loadKit } from "./kit.ts";
 
 const KEY = "fiscal.certificate";
@@ -58,7 +58,54 @@ export type ProvisionInput = {
   operatorId: string | null;
   /** Baixa de novo mesmo que pareça igual (botão da F8). */
   force?: boolean;
+  /** Antes de ativar o A1 novo: para a fila fiscal e espera a nota que está no comunicador (false = ainda há). */
+  pause?: () => Promise<boolean>;
+  resume?: () => void;
 };
+
+/** O diário da troca em duas etapas: o candidato preparado no comunicador e ainda não ativado. */
+const JOURNAL = "fiscal.activation";
+type Journal = { candidate: string; sha256: string | null; at: string };
+const readJournal = (h: Handle): Journal | null => {
+  const r = h.raw.prepare("SELECT value v FROM settings WHERE key=?").get(JOURNAL) as { v: string } | undefined;
+  try { return r ? (JSON.parse(r.v) as Journal) : null; } catch { return null; }
+};
+const writeJournal = (h: Handle, j: Journal | null) => {
+  if (!j) h.raw.prepare("DELETE FROM settings WHERE key=?").run(JOURNAL);
+  else h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").run(JOURNAL, JSON.stringify(j), nowIso());
+};
+
+/**
+ * O envelope em duas etapas (comunicador 1.3.3+): prepara (o comunicador abre, confere o certificado e guarda um
+ * candidato sem mexer no emitente em uso), confere que é o A1 que o StarChef mandou (impressão digital), para a fila
+ * fiscal, ativa, confere de novo e solta a fila. Comunicador sem as duas etapas: de uma vez (`emitente-envelope`).
+ */
+async function activateEnvelope(o: ProvisionInput, envelope: object, sha256: string | null): Promise<Answer> {
+  const { h, transport } = o;
+  const p = await transport.call("/v1/config/preparar", { envelope });
+  if (p.status === 404) return transport.call("/v1/config/emitente-envelope", { envelope });
+  if (p.status !== 200) return p;
+  const candidate = String(p.data.candidato ?? "");
+  const discard = () => transport.call("/v1/config/descartar", { candidato: candidate }).catch(() => null);
+  if (sha256 && p.data.sha256 !== sha256) {
+    await discard();
+    return { status: 409, data: { mensagem: "o certificado preparado não é o que o StarChef mandou" }, trusted: true, notSent: false };
+  }
+  writeJournal(h, { candidate, sha256, at: nowIso() });
+  if (o.pause && !(await o.pause())) {
+    await discard();
+    writeJournal(h, null);
+    return { status: 409, data: { mensagem: "havia nota sendo enviada; a troca do certificado fica para a próxima conferência" }, trusted: true, notSent: false };
+  }
+  try {
+    const a = await transport.call("/v1/config/ativar", { candidato: candidate });
+    if (a.status === 200 && sha256 && a.data.sha256 !== sha256) return { status: 409, data: { mensagem: "o comunicador ativou outro certificado" }, trusted: true, notSent: false };
+    return a;
+  } finally {
+    writeJournal(h, null);
+    o.resume?.();
+  }
+}
 
 /**
  * Confere e, se preciso, baixa o A1 do StarChef para o comunicador. Nunca lança por falta de rede ou de permissão:
@@ -69,6 +116,12 @@ export async function provisionCertificate(o: ProvisionInput): Promise<Certifica
   if (!kit?.configId || !kit.issuer.cnpj) return now;
   const have = await stored(o.transport, kit.issuer.cnpj).catch(() => null);
   if (!have) return now; // comunicador fora do ar: a F8 já diz isso
+  // A troca anterior parou no meio (o PDV caiu entre preparar e ativar): o candidato é jogado fora e tudo recomeça.
+  const left = readJournal(h);
+  if (left) {
+    await o.transport.call("/v1/config/descartar", { candidato: left.candidate }).catch(() => null);
+    writeJournal(h, null);
+  }
   if (!o.manager) {
     if (have.present) return now.status === "ok" ? now : save(h, { ...now, status: "ok", message: "", until: have.until ?? now.until });
     return save(h, { ...now, status: "needs_manager", message: "O certificado A1 vem do StarChef quando um gerente ou administrador entra neste caixa (uma vez, e de novo só quando o A1 mudar)." });
@@ -98,7 +151,7 @@ export async function provisionCertificate(o: ProvisionInput): Promise<Certifica
   const pfx = typeof d.pfx_base64 === "string" ? d.pfx_base64 : "", senha = typeof d.senha === "string" ? d.senha : "";
   if (!envelope && !pfx) return now;
   // Cifrado: vai fechado ao comunicador, que confere e grava. Aberto (StarChef ou comunicador anterior): como antes.
-  const a = envelope ? await o.transport.call("/v1/config/emitente-envelope", { envelope })
+  const a = envelope ? await activateEnvelope(o, envelope, sha256)
     : await o.transport.call("/v1/config/emitente", { cnpj: kit.issuer.cnpj, certificado: { pfx_base64: pfx, senha } });
   if (a.status !== 200) {
     const why = String(a.data.mensagem ?? a.data.detail ?? `o comunicador respondeu ${a.status}`);
