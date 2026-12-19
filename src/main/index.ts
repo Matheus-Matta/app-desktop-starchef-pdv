@@ -291,7 +291,7 @@ function registerIpc(s: SessionService) {
     const c = s.context();
     if (!c || s.info()?.mode !== "online" || !sync) return;
     const h = c.h, kit = loadKit(h), counts = sync.counts(h);
-    const body = reportBody({ appVersion: app.getVersion(), communicatorVersion: f.communicatorVersion(), restaurantRevision: loadReference(h).revision ?? null,
+    const body = reportBody({ restaurant: c.restaurantId, appVersion: app.getVersion(), communicatorVersion: f.communicatorVersion(), restaurantRevision: loadReference(h).revision ?? null,
       fiscalRevision: kit?.updatedAt ?? null, emission: emissionFor(kit, f.service.terminal(h).enabled), certificateUntil: certificateState(h).until,
       pending: counts.pending + sendingCount(h), blocked: counts.blocked, lan: lanReport?.() ?? null });
     // gerente entrou: o relatório vai de novo já (a chave da rede nova pode ser aceita agora)

@@ -12,6 +12,8 @@ import type { ApiClient } from "./api.ts";
 import { ApiError, OfflineError } from "./api.ts";
 
 export type ReportInput = {
+  /** A loja que este caixa está operando (o StarChef grava no terminal: é por ela que os colegas o acham). */
+  restaurant?: string | null;
   appVersion: string;
   communicatorVersion: string | null;
   restaurantRevision: string | null;
@@ -26,6 +28,7 @@ export type ReportInput = {
 /** O corpo do relatório: só o que a tela de terminais mostra. */
 export function reportBody(i: ReportInput): Record<string, unknown> {
   return {
+    ...(i.restaurant ? { restaurant: i.restaurant } : {}),
     app_version: i.appVersion,
     ...(i.communicatorVersion ? { communicator_version: i.communicatorVersion } : {}),
     ...(i.restaurantRevision ? { restaurant_rules: i.restaurantRevision } : {}),

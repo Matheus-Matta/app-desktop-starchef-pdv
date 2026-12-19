@@ -21,7 +21,8 @@ export async function fetchPeers(api: ApiClient, restaurantId: string, self: str
     const d = (await api.request("GET", `/pdv-terminals/?is_active=true&page_size=100&page=${page}`)) as { results?: unknown; next?: unknown };
     for (const r of (Array.isArray(d.results) ? d.results : []) as Record<string, unknown>[]) {
       const id = str(r.installation_id), key = str(r.lan_public_key), lan = ((r.report as Record<string, unknown> | null)?.lan ?? null) as Record<string, unknown> | null;
-      if (!id || id === self || !key || Buffer.from(key, "base64").length !== 32 || r.revoked_at || (r.restaurant && r.restaurant !== restaurantId)) continue;
+      // só os desta loja: terminal sem loja (administrador sem loja fixa) não entra na maioria de loja nenhuma
+      if (!id || id === self || !key || Buffer.from(key, "base64").length !== 32 || r.revoked_at || r.restaurant !== restaurantId) continue;
       const address = str(lan?.address), port = Number(lan?.port);
       out.push({ id, name: str(r.name) || `Terminal ${id.slice(0, 8)}`, key, address: PRIVATE.test(address) ? address : null, port: Number.isInteger(port) && port > 1023 && port < 65536 ? port : null });
     }
