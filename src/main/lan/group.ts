@@ -68,7 +68,7 @@ export class StoreGroup {
   private async retryPaid() {
     if (!this.h.raw.open) return;
     for (const x of C.unfinishedPaid(this.h)) {
-      const out = x.known ?? await C.finish(this.h, this.net, x.command, x.slot, { paid: x.sale }).catch(() => null);
+      const out = x.known ?? await C.finish(this.h, this.net, x.command, x.slot, { paid: x.sale, ...(x.items ? { items: x.items } : {}) }).catch(() => null);
       if (!out) continue;
       C.rememberPaying(this.h, null, x);
       this.h.raw.prepare("DELETE FROM settings WHERE key=?").run(`lan.attempt:${x.command}`);

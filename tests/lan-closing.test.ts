@@ -172,3 +172,13 @@ test("'paga' aceito pela maioria mas ninguém aprendeu (quem pagou caiu na hora)
   const held = await t.reserve("pdv03");
   assert.deepEqual([held.ok, (held as { holder?: string }).holder], [false, "pdv02"]);
 });
+
+test("cobrança parcial com a comanda reservada: o que não foi cobrado volta a ficar em aberto na próxima vez", async () => {
+  const s = store();
+  s.launch("pdv01", "prato", 5194, ["pdv02", "pdv03"]);
+  s.launch("pdv01", "bebida", 800, ["pdv02", "pdv03"]);
+  const r = await s.reserve("pdv03");
+  await C.finish(s.boxes.pdv03.h, s.net("pdv03"), CMD, (r as { slot: number }).slot, { paid: "v-parcial", items: ["prato"] });
+  const next = await s.reserve("pdv02");
+  assert.deepEqual((next as { items: LanEvent[] }).items.map((e) => e.item), ["bebida"], "a bebida não foi cobrada: continua na comanda");
+});

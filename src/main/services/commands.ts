@@ -186,7 +186,7 @@ export async function findCommand(c: Ctx, raw: unknown): Promise<Command> {
 
 // ---------------------------------------------------------------- rede da loja (lan/)
 
-const peerName = (h: Handle, origin: string) => loadPeers(h).find((p) => p.id === origin)?.name ?? "outro caixa";
+const peerName = (h: Handle, origin: string) => (origin === selfOf(h) ? "este caixa (outra tentativa: libere a comanda)" : loadPeers(h).find((p) => p.id === origin)?.name ?? "outro caixa");
 const fromPeer = (h: Handle, p: PeerItem): CommandItem => ({ id: p.id, productId: p.productId, description: p.description, unit: p.unit, qtyMilli: p.qtyMilli, unitCents: p.unitCents,
   totalCents: lineTotal(p.unitCents, p.qtyMilli), note: p.note, sent: false, chargeable: false, waiting: true, from: peerName(h, p.origin) });
 function holdText(h: Handle, unseen: PeerItem[]): string {

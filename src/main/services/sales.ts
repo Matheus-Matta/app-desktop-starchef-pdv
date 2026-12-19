@@ -62,7 +62,7 @@ export function completeSale(h: Handle, raw: unknown, operatorId: string | null 
     tx.delete(t.saleDrafts).where(eq(t.saleDrafts.id, "current")).run();
     settleTableSale(h, tx, sale, operatorId); // mesa: cancelamentos antes da venda na fila, e a mesa sai deste terminal
     // Fechamento na loja (sem internet): os lançamentos de colegas que esta venda cobra vão antes dela, repassados.
-    const self = selfOf(h), paying: { command: string; slot: number }[] = [];
+    const self = selfOf(h), paying: { command: string; slot: number; items: string[] }[] = [];
     for (const [command, ids] of byCommand) {
       const held = self ? holderOf(h, command) : null;
       if (!held || held.holder !== self) continue;
@@ -70,7 +70,7 @@ export function completeSale(h: Handle, raw: unknown, operatorId: string | null 
         const already = h.raw.prepare("SELECT 1 FROM sync_outbox WHERE event_type='command.items' AND json_extract(payload,'$.item.id')=?").get(d.item.id as string);
         if (!already) enqueue(tx, { eventType: "command.items", entityType: "command", entityId: command, operatorId, payload: d });
       }
-      paying.push({ command, slot: held.slot });
+      paying.push({ command, slot: held.slot, items: ids }); // só o que esta venda cobrou: o resto da reserva volta a ficar em aberto
     }
     for (const x of paying) rememberPaying(h, { ...x, sale: sale.id });
     enqueue(tx, { eventType: "sale.completed", entityType: "sale", entityId: sale.id, operatorId,
