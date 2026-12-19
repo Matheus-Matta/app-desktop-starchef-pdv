@@ -122,7 +122,7 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     if (ok) { kick(); sefaz(); lastCheck = { at: 0, user: "" }; void provision(); }
   };
   void watch();
-  const watchTimer = setInterval(() => void watch(), 10_000);
+  const watchTimer = setInterval(() => void watch().catch((e: unknown) => console.error("[fiscal] conferência do comunicador", e instanceof Error ? e.message : "erro")), 10_000);
   const sefaz = () => {
     if (!session.info()) return;
     void service.checkSefaz(session.handle()).catch((e: unknown) => console.error("[fiscal]", e instanceof Error ? e.message : "erro"));

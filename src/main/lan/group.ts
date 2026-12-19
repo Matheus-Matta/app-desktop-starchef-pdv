@@ -31,7 +31,7 @@ export class StoreGroup {
       const acked = [...C.ackOpen(h, events), ...C.ackPending(h)];
       if (acked.length) node.tell({ t: "acked", by: node.self, list: acked });
     });
-    this.timer = setInterval(() => void this.retryPaid(), 5_000);
+    this.timer = setInterval(() => void this.retryPaid().catch((e: unknown) => console.error("[rede] pendências do fechamento", e instanceof Error ? e.message : "erro")), 5_000);
     this.timer.unref();
   }
 
@@ -77,7 +77,9 @@ export class StoreGroup {
    * cobráveis em qualquer caixa). Sem a maioria agora, fica anotado e é refeito a cada 5 s.
    */
   async reopenSale(sale: string) {
-    const pending = new Set<string>(JSON.parse((this.h.raw.prepare("SELECT value v FROM settings WHERE key='lan.reopen'").get() as { v: string } | undefined)?.v ?? "[]") as string[]);
+    let saved: string[] = [];
+    try { saved = JSON.parse((this.h.raw.prepare("SELECT value v FROM settings WHERE key='lan.reopen'").get() as { v: string } | undefined)?.v ?? "[]") as string[]; } catch { /* ilegível: recomeça */ }
+    const pending = new Set<string>(Array.isArray(saved) ? saved : []);
     pending.add(sale);
     for (const s of [...pending]) {
       const slots = C.slotsPaidBy(this.h, s);
@@ -92,7 +94,9 @@ export class StoreGroup {
   private async retryPaid() {
     if (!this.h.raw.open) return;
     const reopen = (this.h.raw.prepare("SELECT value v FROM settings WHERE key='lan.reopen'").get() as { v: string } | undefined)?.v;
-    if (reopen && reopen !== "[]") for (const s of JSON.parse(reopen) as string[]) await this.reopenSale(s).catch(() => undefined);
+    let list: unknown = [];
+    try { list = reopen ? JSON.parse(reopen) : []; } catch { /* ilegível */ }
+    if (Array.isArray(list)) for (const s of list) if (typeof s === "string") await this.reopenSale(s).catch(() => undefined);
     for (const x of C.unfinishedPaid(this.h)) {
       const out = x.known ?? await C.finish(this.h, this.net, x.command, x.slot, { paid: x.sale, ...(x.items ? { items: x.items } : {}), ...(x.at ? { at: x.at } : {}) }).catch(() => null);
       if (!out) continue;
