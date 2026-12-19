@@ -96,28 +96,56 @@ export function captureOwn(h: Handle, me: { id: string; key: KeyObject }, now = 
   return out;
 }
 
-/** Os cursores deste caixa: a última rev recebida de cada origem. */
+/**
+ * Os cursores SEGUROS deste caixa: para cada origem, até que rev ele tem TUDO (a versão mais nova de cada operação
+ * com rev até ali). Evento que chega empurrado ou repassado entra, mas não avança o cursor — senão um colega que
+ * perdeu os eventos 5 a 9 e repassou o 10 faria este caixa achar que tem até o 10 e nunca mais pedir os do meio. O
+ * cursor avança pela resposta a um pedido: da própria origem, ou de um colega que garante ter tudo até ali (`safe`).
+ */
 export function cursors(h: Handle): Record<string, number> {
-  return Object.fromEntries((h.raw.prepare("SELECT origin o, max(rev) r FROM lan_events GROUP BY origin").all() as { o: string; r: number }[]).map((x) => [x.o, x.r]));
+  let safe: Record<string, number> = {};
+  try { safe = JSON.parse(setting(h, "lan.safe") ?? "{}") as Record<string, number>; } catch { /* recomeça do zero */ }
+  const self = selfOf(h);
+  if (self) safe[self] = Number(setting(h, "lan.counter") ?? "0"); // de si mesmo, este caixa tem tudo
+  return safe;
 }
 
-/** O que o colega ainda não tem (por origem, depois do cursor dele), até `limit` eventos. */
-export function eventsSince(h: Handle, theirs: Record<string, number>, limit = 200): LanEvent[] {
-  const out: LanEvent[] = [];
+/** Avança o cursor seguro de uma origem (nunca volta). */
+export function advance(h: Handle, origin: string, to: number) {
+  if (!h.raw.open || origin === selfOf(h) || !Number.isSafeInteger(to)) return;
+  const now = cursors(h);
+  if ((now[origin] ?? 0) >= to) return;
+  delete now[selfOf(h) ?? ""];
+  put(h, "lan.safe", JSON.stringify({ ...now, [origin]: to }));
+}
+
+/**
+ * O que o colega ainda não tem (por origem, depois do cursor seguro dele), até `limit` eventos, e até onde a resposta
+ * garante completude para cada origem enviada (`safe`): esgotou o que há depois do cursor, vale o cursor seguro deste
+ * caixa; parou no limite, vale a última rev mandada (se dentro do cursor seguro deste caixa).
+ */
+export function eventsSince(h: Handle, theirs: Record<string, number>, limit = 200): { events: LanEvent[]; safe: Record<string, number>; more: boolean } {
+  const out: LanEvent[] = [], safe: Record<string, number> = {}, mine = cursors(h);
+  let more = false;
   const q = h.raw.prepare("SELECT origin, seq, rev, type, command, item, payload, state, at, sig FROM lan_events WHERE origin=? AND rev>? ORDER BY rev LIMIT ?");
-  for (const { o } of h.raw.prepare("SELECT DISTINCT origin o FROM lan_events ORDER BY origin").all() as { o: string }[]) {
-    if (out.length >= limit) break;
-    const after = Number.isSafeInteger(theirs[o]) ? theirs[o]! : 0;
-    out.push(...(q.all(o, after, limit - out.length) as Row[]).map(toEvent));
+  const origins = new Set([...(h.raw.prepare("SELECT DISTINCT origin o FROM lan_events").all() as { o: string }[]).map((r) => r.o), ...Object.keys(mine)]);
+  for (const o of [...origins].sort()) {
+    const room = limit - out.length;
+    if (room <= 0) { more = true; break; }
+    const after = Number.isSafeInteger(theirs[o]) ? theirs[o]! : 0, mineSafe = mine[o] ?? 0;
+    const rows = (q.all(o, after, room) as (Omit<LanEvent, "payload"> & { payload: string })[]).map((r) => ({ ...r, payload: JSON.parse(r.payload) as Record<string, unknown> }));
+    out.push(...rows);
+    if (rows.length < room) { if (mineSafe > after) safe[o] = mineSafe; }
+    else { more = true; const last = rows.at(-1)!.rev; if (Math.min(last, mineSafe) > after) safe[o] = Math.min(last, mineSafe); }
   }
-  return out;
+  return { events: out, safe, more };
 }
 
 /**
  * Guarda os eventos que chegaram de um colega. Só de origem conhecida, com a assinatura dela conferida e mais novos
  * que o que já há; o estado só anda para frente. Devolve os aceitos (para repassar aos outros colegas).
  */
-export function acceptRemote(h: Handle, events: unknown, keyOf: (origin: string) => KeyObject | null): LanEvent[] {
+export function acceptRemote(h: Handle, events: unknown, keyOf: (origin: string) => KeyObject | null, rejected?: Set<string>): LanEvent[] {
   if (!Array.isArray(events) || !h.raw.open) return [];
   const self = selfOf(h), out: LanEvent[] = [];
   const get = h.raw.prepare("SELECT rev, state FROM lan_events WHERE origin=? AND seq=?");
@@ -129,7 +157,7 @@ export function acceptRemote(h: Handle, events: unknown, keyOf: (origin: string)
       if (!e || typeof e.origin !== "string" || e.origin === self || !Number.isSafeInteger(e.seq) || !Number.isSafeInteger(e.rev) || (e.type !== "items" && e.type !== "void")
         || typeof e.command !== "string" || typeof e.item !== "string" || !e.payload || typeof e.payload !== "object" || !STATES.includes(e.state) || typeof e.at !== "string" || typeof e.sig !== "string") continue;
       const key = keyOf(e.origin);
-      if (!key || !verifyObject(signed(e), e.sig, key)) continue;
+      if (!key || !verifyObject(signed(e), e.sig, key)) { rejected?.add(e.origin); continue; }
       const had = get.get(e.origin, e.seq) as { rev: number; state: LanState } | undefined;
       if (had && (had.rev >= e.rev || STATES.indexOf(e.state) < STATES.indexOf(had.state))) continue;
       upsert.run(e.origin, e.seq, e.rev, e.type, e.command, e.item, JSON.stringify(e.payload), e.state, e.at, e.sig, nowIso());

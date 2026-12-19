@@ -169,3 +169,26 @@ test("limpeza da rede: evento antigo já no StarChef, decisão terminada há mai
   assert.deepEqual((a.h.raw.prepare("SELECT key FROM lan_paxos").all() as { key: string }[]).map((r) => r.key), ["out:c:2"], "a sem desfecho fica");
   assert.equal((a.h.raw.prepare("SELECT count(*) n FROM lan_acks").get() as { n: number }).n, 0);
 });
+
+test("lacuna de eventos: o que veio repassado não avança o cursor; o caixa pede de novo e recebe os do meio", async () => {
+  const { eventsSince, advance, cursors, acceptRemote: accept } = await import("../src/main/lan/store.ts");
+  const a = box("a", "A"), b = box("b", "B"), c = box("c", "C");
+  for (const x of [a, b, c]) captureOwn(x.h, x.me);
+  const keyOf = (id: string) => (id === "a" ? edPublic(a.me.publicKey) : null);
+  launch(a, "i1", 100); launch(a, "i2", 100); launch(a, "i3", 100);
+  const evs = captureOwn(a.h, a.me);
+  // o B só recebeu o terceiro (empurrado) e o repassa ao C
+  accept(b.h, [evs[2]], keyOf);
+  const pull = (from: typeof a, to: typeof a) => { const r = eventsSince(from.h, cursors(to.h)); const rej = new Set<string>(); accept(to.h, r.events, keyOf, rej); for (const [o, v] of Object.entries(r.safe)) if (!rej.has(o)) advance(to.h, o, v); return r; };
+  pull(b, c);
+  assert.equal(cursors(c.h).a ?? 0, 0, "o B não garante ter tudo do A: o cursor do C não anda");
+  pull(a, c);
+  assert.deepEqual((c.h.raw.prepare("SELECT item FROM lan_events WHERE origin='a' ORDER BY seq").all() as { item: string }[]).map((r) => r.item), ["i1", "i2", "i3"], "recebeu os do meio");
+  assert.ok((cursors(c.h).a ?? 0) >= 3);
+  // em lotes: o cursor anda só até onde o lote garante
+  const d = box("d", "D");
+  captureOwn(d.h, d.me);
+  const r1 = eventsSince(a.h, cursors(d.h), 2);
+  assert.equal(r1.more, true);
+  assert.equal(r1.safe.a, r1.events.at(-1)!.rev);
+});

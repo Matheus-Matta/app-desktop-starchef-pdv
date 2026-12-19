@@ -17,7 +17,7 @@ import { networkInterfaces } from "node:os";
 import type { Handle } from "../database/index.ts";
 import { acceptChannel, type Channel, connectChannel, edPublic, type Identity, signObject, verifyObject } from "./channel.ts";
 import type { Peer } from "./peers.ts";
-import { acceptRemote, captureOwn, cursors, eventsSince, type LanEvent, prune, publishCloudClosed } from "./store.ts";
+import { acceptRemote, advance, captureOwn, cursors, eventsSince, type LanEvent, prune, publishCloudClosed } from "./store.ts";
 
 export const LAN_PORT = 47815;
 const BEACON_MS = 15_000, DIAL_MS = 5_000, CAPTURE_MS = 2_000, PING_MS = 15_000;
@@ -69,6 +69,7 @@ export class LanNode {
   private eventsHook: ((events: LanEvent[]) => void) | null = null;
   private readonly waiting = new Map<string, (v: unknown) => void>();
   private nextId = 0;
+  private beats = 0;
   private readonly o: NodeOptions;
   constructor(o: NodeOptions) { this.o = o; }
 
@@ -155,9 +156,11 @@ export class LanNode {
    * perceber): o canal é fechado, a F9 mostra "sem contato" e o consenso deixa de esperar por ele.
    */
   heartbeat(now = Date.now()) {
+    const pull = ++this.beats % 4 === 0; // a cada minuto, pede de novo o que falta (fecha lacunas do que veio empurrado)
     for (const [id, l] of this.links) {
       if (now - (this.lastSeen.get(id) ?? l.seen) > SILENT_MS) { l.ch.close(); continue; }
       l.ch.send({ t: "ping" });
+      if (pull) l.ch.send({ t: "want", cursors: cursors(this.o.h) });
     }
   }
 
@@ -240,11 +243,14 @@ export class LanNode {
       this.lastSeen.set(ch.peer, Date.now());
       if (m.t === "want") {
         const theirs = (m.cursors && typeof m.cursors === "object" ? m.cursors : {}) as Record<string, number>;
-        const events = eventsSince(this.o.h, theirs, 200);
-        ch.send({ t: "events", events, more: events.length === 200 });
+        const r = eventsSince(this.o.h, theirs, 200);
+        ch.send({ t: "events", events: r.events, safe: r.safe, more: r.more });
       } else if (m.t === "events") {
-        const accepted = acceptRemote(this.o.h, m.events, this.keyOf);
+        const rejected = new Set<string>();
+        const accepted = acceptRemote(this.o.h, m.events, this.keyOf, rejected);
         if (accepted.length) { this.broadcast(accepted, ch.peer); this.eventsHook?.(accepted); this.o.onChange?.(); }
+        // resposta a um pedido: o colega garante ter tudo até `safe` de cada origem (sem evento recusado no meio)
+        if (m.safe && typeof m.safe === "object") for (const [o, v] of Object.entries(m.safe as Record<string, unknown>)) if (!rejected.has(o) && typeof v === "number") advance(this.o.h, o, v);
         if (m.more === true) ch.send({ t: "want", cursors: cursors(this.o.h) });
       } else if (m.t === "ping") ch.send({ t: "pong" });
       else if (m.t === "req" && typeof m.id === "string" && m.body && typeof m.body === "object") {
