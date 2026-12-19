@@ -16,7 +16,7 @@ import { type Identity, identityFrom, newIdentityPem } from "./channel.ts";
 import { LanNode } from "./node.ts";
 import { StoreGroup } from "./group.ts";
 import { holderOf } from "./closing.ts";
-import { DomainError } from "../services/common.ts";
+import { audit, DomainError, type Q } from "../services/common.ts";
 import { fetchPeers, loadPeers, savePeers } from "./peers.ts";
 
 const KEY = "lan.identity";
@@ -72,7 +72,11 @@ export function startLan(handle: Register, session: SessionService, installation
     const h = session.handle();
     if (!group || !node || nodeH !== h) throw new DomainError(why || "A rede da loja não está ligada neste caixa.");
     const r = await group.reserve(String(command ?? ""));
-    if (r.ok) { onChange(); return { slot: r.slot, items: r.items.length }; }
+    if (r.ok) {
+      audit(h.db as unknown as Q, "lan.reserve", "command", String(command ?? ""), `vez ${r.slot}, ${r.items.length} item(ns) da rede`, session.operatorId);
+      onChange();
+      return { slot: r.slot, items: r.items.length };
+    }
     const name = r.holder ? (r.holder === node.self ? "este caixa (outra tentativa)" : loadPeers(h).find((p) => p.id === r.holder)?.name ?? "outro caixa") : "";
     throw new DomainError(r.reason === "em cobrança" ? `Comanda em cobrança em ${name}.` : `Não deu para reservar: ${r.reason}.`);
   }));
@@ -81,9 +85,13 @@ export function startLan(handle: Register, session: SessionService, installation
     const h = session.handle();
     if (!group || nodeH !== h) throw new DomainError(why || "A rede da loja não está ligada neste caixa.");
     if (forced === true && !session.canDiscount) throw new DomainError("Liberar a comanda de outro caixa precisa de um gerente.");
+    const held = holderOf(h, String(command ?? ""));
     const out = await group.release(String(command ?? ""), session.info()?.name ?? "operador", forced === true);
     if (!out) throw new DomainError("Sem a maioria dos caixas da loja para liberar agora.");
     if (out.paid) throw new DomainError("Essa comanda já foi cobrada (a venda vale; não há o que liberar).");
+    // liberar a comanda de OUTRO caixa é o ato mais sensível do fechamento: quem, de quem, quando
+    audit(h.db as unknown as Q, forced === true ? "lan.release_forced" : "lan.release", "command", String(command ?? ""),
+      held ? `reservada por ${held.holder === node?.self ? "este caixa" : loadPeers(h).find((p) => p.id === held.holder)?.name ?? held.holder} desde ${held.at}` : "sem reserva", session.operatorId);
     onChange();
     return null;
   }));
