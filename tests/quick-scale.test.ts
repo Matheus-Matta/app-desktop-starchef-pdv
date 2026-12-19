@@ -121,6 +121,15 @@ test("Balança Rápida: o prato que saiu antes do cartão (ou depois de recusado
   r.failed("Comanda 700 fechada.", at(46));
   r.sample({ netGrams: 0, ready: true, at: at(47) }, KILO);
   assert.deepEqual([r.state, r.read("702")], ["weight", false], "recusado e o cliente foi embora com o prato");
+
+  // balança que só manda o zero uma vez, e ele chegou DURANTE o lançamento recusado
+  const z = machine(30);
+  z.sample({ netGrams: 500, ready: true, at: at(0) }, KILO);
+  z.read("700");
+  z.sample({ netGrams: 0, ready: true, at: at(1) }, KILO);
+  z.failed("Comanda 700 fechada.", at(2));
+  assert.deepEqual([z.state, z.weighing], ["weight", null]);
+  assert.match(z.message, /Comanda 700 fechada\. O prato saiu/);
 });
 
 test("tempos da loja nos limites do StarChef; sem o campo, os padrões", () => {

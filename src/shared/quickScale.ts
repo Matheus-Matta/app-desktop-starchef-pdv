@@ -123,6 +123,11 @@ export class QuickScaleMachine {
     this.deadline = Math.max(this.deadline ?? 0, now + RETRY_MS);
     this.message = message;
     this.command = null;
+    // O prato saiu durante o lançamento (balança que só manda o zero uma vez): não espera o cartão de ninguém.
+    if (this.removed && this.current.grams !== null) {
+      this.reset();
+      this.message = `${message} O prato saiu da balança: a pesagem foi descartada.`;
+    }
   }
 
   /** Depois do "lançado": volta a esperar peso, retendo o prato que ainda não saiu da balança. */
