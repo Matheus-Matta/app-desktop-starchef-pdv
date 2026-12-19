@@ -31,8 +31,13 @@ const put = (h: Handle, key: string, value: string) =>
 /** A instalação deste caixa na rede (gravada ao ligar a rede nesta loja). */
 export const selfOf = (h: Handle) => setting(h, "lan.self");
 
+/**
+ * O próximo número das operações deste caixa na rede: cresce sempre, também depois de um backup antigo restaurado
+ * (o contador do banco voltaria atrás e os colegas, que já têm aqueles números, ignorariam os lançamentos novos). Por
+ * isso nunca fica abaixo do relógio em milissegundos.
+ */
 function next(h: Handle): number {
-  const n = Number(setting(h, "lan.counter") ?? "0") + 1;
+  const n = Math.max(Number(setting(h, "lan.counter") ?? "0") + 1, Date.now());
   put(h, "lan.counter", String(n));
   return n;
 }

@@ -416,6 +416,11 @@ Cada vez *k* de cada comanda tem duas decisões do grupo, cada uma um Paxos de u
   assinatura e grava com o autor original; quando a origem mandar o dela, é o mesmo id e não duplica. O "paga" vai ao
   grupo logo depois (`lan.paying`, repetido até a maioria aprender).
 - Pagamento de resultado desconhecido não libera a comanda por tempo: só "Liberar comanda" (o próprio caixa) ou o gerente.
+- Durabilidade: promessa e aceite são gravados (SQLite com `synchronous=FULL`) antes da resposta sair, e queda de
+  energia não os apaga. O que o consenso não aguenta é um caixa voltar no tempo NO MEIO de uma cobrança: restaurar um
+  backup do banco da loja num PC enquanto há comanda reservada pode fazer ele esquecer uma promessa. Restaure com as
+  comandas sem reserva (F9 › Rede da loja, todos conectados e nada em cobrança). O número das operações de cada caixa
+  na rede nunca volta atrás (`store.ts` › `next`), então lançamento feito depois da restauração não some.
 - Com internet, a venda de comanda também reserva no grupo antes de gravar (automático, quando a maioria está ao
   alcance; `lan/index.ts` › `beforeSale`), para o "paga" chegar aos colegas: senão um deles, ficando sem internet depois,
   cobraria de novo do próximo cliente do cartão. Venda que não grava desfaz a reserva automática.

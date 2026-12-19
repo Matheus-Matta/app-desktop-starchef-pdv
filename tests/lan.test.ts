@@ -192,3 +192,20 @@ test("lacuna de eventos: o que veio repassado não avança o cursor; o caixa ped
   assert.equal(r1.more, true);
   assert.equal(r1.safe.a, r1.events.at(-1)!.rev);
 });
+
+test("backup antigo restaurado: os lançamentos novos saem com números acima dos que os colegas já têm (não ficam invisíveis)", async () => {
+  const { acceptRemote: accept } = await import("../src/main/lan/store.ts");
+  const a = box("a", "A"), b = box("b", "B");
+  captureOwn(a.h, a.me); captureOwn(b.h, b.me);
+  const keyOf = (id: string) => (id === "a" ? edPublic(a.me.publicKey) : null);
+  launch(a, "antes", 100);
+  accept(b.h, captureOwn(a.h, a.me), keyOf);
+  // o PC do A volta ao backup de antes: contador e eventos zerados
+  a.h.raw.prepare("DELETE FROM lan_events").run();
+  a.h.raw.prepare("UPDATE settings SET value='0' WHERE key='lan.counter'").run();
+  a.h.raw.prepare("DELETE FROM sync_outbox").run();
+  await new Promise((r) => setTimeout(r, 5));
+  launch(a, "depois", 100);
+  assert.equal(accept(b.h, captureOwn(a.h, a.me), keyOf).length, 1, "o colega aceita o lançamento novo");
+  assert.deepEqual((b.h.raw.prepare("SELECT item FROM lan_events WHERE origin='a' ORDER BY seq").all() as { item: string }[]).map((r) => r.item), ["antes", "depois"]);
+});
