@@ -195,3 +195,13 @@ test("venda cobrada no fechamento da loja e cancelada depois no StarChef: os ite
   const again = await s.reserve("pdv02");
   assert.deepEqual((again as { items: LanEvent[] }).items.map((e) => e.item), ["prato"], "cobra de novo");
 });
+
+test("comandas reservadas por este caixa e sem desfecho (para avisar ao sair do app)", async () => {
+  const s = store();
+  s.launch("pdv01", "prato", 5194, ["pdv02", "pdv03"]);
+  const r = await s.reserve("pdv03");
+  assert.equal(C.heldBy(s.boxes.pdv03.h, "pdv03"), 1);
+  assert.equal(C.heldBy(s.boxes.pdv02.h, "pdv02"), 0);
+  await C.finish(s.boxes.pdv03.h, s.net("pdv03"), CMD, (r as { slot: number }).slot, { released: "op" });
+  assert.equal(C.heldBy(s.boxes.pdv03.h, "pdv03"), 0);
+});

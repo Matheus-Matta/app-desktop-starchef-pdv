@@ -341,3 +341,9 @@ export async function reopen(h: Handle, net: Net, command: string, slot: number,
   const r = await decide(h, net, `rea:${command}:${slot}`, () => ({ reopened: sale, at: nowIso() }));
   return "decided" in r;
 }
+
+/** Comandas reservadas por este caixa e ainda sem desfecho (sair do app as deixa "em cobrança" para os colegas). */
+export function heldBy(h: Handle, self: string): number {
+  const commands = (h.raw.prepare("SELECT DISTINCT command FROM lan_paxos WHERE key LIKE 'res:%' AND decided IS NOT NULL").all() as { command: string }[]).map((r) => r.command);
+  return commands.filter((c) => holderOf(h, c)?.holder === self).length;
+}

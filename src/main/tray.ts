@@ -32,7 +32,8 @@ export function setAutostart(on: boolean) {
   } catch (e) { console.error("[bandeja] início automático", e instanceof Error ? e.message : "erro"); }
 }
 
-export type TrayDeps = { icon: string; show: () => void; pending: () => number | null };
+/** `held`: comandas reservadas aqui (rede da loja) — sair as deixa "em cobrança" para os outros caixas. */
+export type TrayDeps = { icon: string; show: () => void; pending: () => number | null; held?: () => number };
 
 export class AppTray {
   private tray: Tray | null = null;
@@ -85,11 +86,13 @@ export class AppTray {
 
   /** Sair de vez. Com envio pendente, confirma: fechado, nada vai ao StarChef até abrir de novo. */
   async quit() {
-    let n: number | null = null;
-    try { n = this.d.pending(); } catch { /* sem loja */ }
-    if (n) {
+    let n: number | null = null, held = 0;
+    try { n = this.d.pending(); held = this.d.held?.() ?? 0; } catch { /* sem loja */ }
+    if (n || held) {
+      const lines = [n ? "Com o StarChef fechado, nada é enviado até ele abrir de novo." : "",
+        held ? `${held === 1 ? "Uma comanda está reservada" : `${held} comandas estão reservadas`} neste caixa: para os outros caixas ela fica "em cobrança" até ele voltar (ou um gerente liberar). Cobre ou libere antes de sair.` : ""].filter(Boolean);
       const r = await dialog.showMessageBox({ type: "warning", title: "StarChef Desktop", buttons: ["Sair mesmo assim", "Continuar aberto"], defaultId: 1, cancelId: 1,
-        message: `${pendingLabel(n)}.`, detail: "Com o StarChef fechado, nada é enviado até ele abrir de novo." });
+        message: n ? `${pendingLabel(n)}.` : "Há comanda reservada neste caixa.", detail: lines.join("\n\n") });
       if (r.response !== 0) return;
     }
     app.quit();

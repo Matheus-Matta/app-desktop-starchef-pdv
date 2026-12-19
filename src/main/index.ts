@@ -34,6 +34,8 @@ import { certificateState } from "./fiscal/provision.ts";
 import { loadReference } from "./backend/reference.ts";
 import { reportBody, sendReport } from "./backend/report.ts";
 import { startLan } from "./lan/index.ts";
+import { heldBy, unfinishedPaid } from "./lan/closing.ts";
+import { selfOf } from "./lan/store.ts";
 import { due, getSchedule, markRun, setSchedule } from "./sync/schedule.ts";
 
 let win: BrowserWindow | null = null;
@@ -414,7 +416,11 @@ if (!app.requestSingleInstanceLock()) {
     tray = new AppTray({ icon: iconPath(), show: showWindow, pending: () => {
       if (!operator?.info()) return null;
       const h = operator.handle();
-      return (sync?.counts(h).pending ?? 0) + sendingCount(h);
+      return (sync?.counts(h).pending ?? 0) + sendingCount(h) + unfinishedPaid(h).filter((x) => !x.known).length;
+    }, held: () => {
+      if (!operator?.info()) return 0;
+      const h = operator.handle(), self = selfOf(h);
+      return self ? heldBy(h, self) : 0;
     } });
     hideAtStart = startedHidden() && getConfig().background !== false && trayAllowed();
     applyBackground(getConfig().background !== false);
