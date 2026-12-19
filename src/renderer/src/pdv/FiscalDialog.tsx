@@ -109,6 +109,14 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
     setConn(r.ok ? { busy: false, ok: r.data.ok, message: r.data.ok ? null : r.data.message } : { busy: false, ok: false, message: r.error });
     await load(false);
   };
+  const [updating, setUpdating] = useState(false);
+  const checkUpdate = async () => {
+    setUpdating(true);
+    const r = await window.starchef.fiscal.communicatorUpdate().catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
+    setUpdating(false);
+    if (!r.ok) setError(r.error);
+    await load(false);
+  };
   const repair = async () => {
     setConn({ busy: true, message: null, ok: false });
     const r = await window.starchef.fiscal.repair().catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
@@ -207,6 +215,15 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
             {managed.port && <span className="num text-[12px] text-muted">127.0.0.1:{managed.port}</span>}
             <Button variant="ghost" size="sm" icon="pi pi-refresh" className="ml-auto" loading={conn.busy} onClick={() => void repair()}>Reparar</Button>
             <p className="w-full text-[12px] text-muted">Abre e fecha junto com o StarChef Desktop, só neste computador. Ninguém digita porta nem token.</p>
+            {managed.update && managed.update.state !== "off" && (
+              <div className="flex w-full flex-wrap items-center gap-2 text-[12px]" data-communicator-update={managed.update.state}>
+                <span className={managed.update.state === "error" ? "text-danger-text" : managed.update.state === "updated" ? "text-success-text" : "text-muted"}>
+                  {managed.update.message || (managed.update.state === "current" ? "Comunicador na versão mais nova" : managed.update.state === "checking" ? "Buscando versão nova do comunicador…" : "Atualiza sozinho a cada 6 horas")}
+                  {managed.update.checkedAt && ` · buscado às ${new Date(managed.update.checkedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`}
+                </span>
+                <Button variant="ghost" size="sm" icon="pi pi-cloud-download" className="ml-auto" loading={updating} onClick={() => void checkUpdate()}>Verificar atualização</Button>
+              </div>
+            )}
           </div>
         ) : (<>
         <p className="mb-2 text-[12px] text-muted">Abra o Comunicador Fiscal neste computador e deixe-o aberto. O endereço e o token estão na tela Acesso dele.</p>

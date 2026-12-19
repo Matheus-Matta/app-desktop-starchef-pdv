@@ -140,6 +140,7 @@ const bridge: StarchefBridge = {
     retryAll: () => ipcRenderer.invoke("fiscal:retry-all"),
     communicatorMode: (mode) => ipcRenderer.invoke("fiscal:communicator-mode", mode),
     repair: () => ipcRenderer.invoke("fiscal:repair"),
+    communicatorUpdate: () => ipcRenderer.invoke("fiscal:communicator-update"),
     certificate: () => ipcRenderer.invoke("fiscal:certificate"),
     documents: (q) => ipcRenderer.invoke("fiscal:documents", q ?? {}),
     voids: () => ipcRenderer.invoke("fiscal:voids"),

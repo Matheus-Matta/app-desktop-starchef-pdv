@@ -21,6 +21,11 @@ const RESTARTS_PER_MINUTE = 5;
 const MAX_LINES = 200;
 export const EXE_NAME = process.platform === "win32" ? "AcbrFiscal.exe" : "AcbrFiscal";
 
+/** A versão gravada ao lado do executável (`versao.txt`). */
+export function versionAt(exe: string): string | null {
+  try { return readFileSync(join(dirname(exe), "versao.txt"), "utf8").trim() || null; } catch { return null; }
+}
+
 export type ManagedState = { state: "off" | "starting" | "running" | "error"; message: string; version: string | null; port: number | null };
 
 /** Mesmas regras do `ler_env` do comunicador: o valor vai inteiro, até o "=" do base64. */
@@ -98,10 +103,8 @@ export class ManagedCommunicator {
   get state(): ManagedState { return this.status; }
   get log(): string[] { return [...this.lines]; }
 
-  /** A versão que veio no instalador (o script de empacotamento grava `versao.txt` ao lado do executável). */
-  get version(): string | null {
-    try { return readFileSync(join(dirname(this.o.exe), "versao.txt"), "utf8").trim() || null; } catch { return null; }
-  }
+  /** A versão do comunicador em uso (o empacotamento e a atualização gravam `versao.txt` ao lado do executável). */
+  get version(): string | null { return versionAt(this.o.exe); }
 
   /** Endereço e token de agora (o token sai do .env dele). null se ainda não subiu. */
   connection(): Connection | null {
@@ -245,6 +248,10 @@ export class ManagedCommunicator {
       child.kill();
     });
   }
+
+  /** O executável que abre daqui em diante (comunicador atualizado sozinho, ou a volta ao anterior). Feche antes. */
+  useExe(exe: string) { this.o.exe = exe; }
+  get exe() { return this.o.exe; }
 
   /** "Reparar": fecha, zera o limite de quedas e abre de novo. */
   async restart() {

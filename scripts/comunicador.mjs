@@ -15,6 +15,9 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+// a mesma conferência da atualização sozinha do comunicador (Node 24 lê o .ts direto)
+import { signedBy } from "../src/main/update/communicator.ts";
+
 const REPO = "Matheus-Matta/app-fiscal-acbr";
 const ROOT = resolve(import.meta.dirname, "..");
 const SYSTEMS = {
@@ -138,7 +141,15 @@ async function main() {
     const sums = rel.assets.find((a) => a.name === "SHA256SUMS.txt");
     if (!sums) fail(`o Release ${rel.tag_name} não tem SHA256SUMS.txt`);
 
-    const expected = (await get(sums.browser_download_url, "text"))
+    const list = await get(sums.browser_download_url, "bin");
+    // Release assinado (segredo ASSINATURA_RELEASE no app-fiscal-acbr): a lista de somas tem de conferir com a chave do
+    // projeto. Sem assinatura ainda (versões de antes dela), vale o SHA-256 da lista, com aviso.
+    const sig = rel.assets.find((a) => a.name === "SHA256SUMS.txt.sig");
+    if (sig) {
+      if (!signedBy(list, await get(sig.browser_download_url, "text"))) fail(`a assinatura de SHA256SUMS.txt do Release ${rel.tag_name} não confere com a chave do projeto`);
+      console.log("comunicador: lista de somas assinada, conferida");
+    } else console.warn(`comunicador: o Release ${rel.tag_name} não está assinado (só o SHA-256 conferido)`);
+    const expected = list.toString("utf8")
       .split(/\r?\n/)
       .map((l) => l.trim().split(/\s+\*?/))
       .find(([, n]) => n === name)?.[0];

@@ -150,7 +150,9 @@ export type FiscalStatusInfo = {
   /** O A1 que veio do StarChef (só a impressão digital e a validade; o arquivo e a senha nunca chegam à tela). */
   certificateSource?: CertificateSource;
 };
-export type ManagedCommunicatorInfo = { available: boolean; active: boolean; state: "off" | "starting" | "running" | "error"; message: string; version: string | null; port: number | null; log: string[] };
+export type ManagedCommunicatorInfo = { available: boolean; active: boolean; state: "off" | "starting" | "running" | "error"; message: string; version: string | null; port: number | null; log: string[];
+  /** A atualização sozinha do comunicador (Release estável, assinado, mesma versão principal). */ update?: CommunicatorUpdateState };
+export type CommunicatorUpdateState = { state: "off" | "idle" | "checking" | "downloading" | "installing" | "current" | "updated" | "error"; message: string; version: string | null; available: string | null; checkedAt: string | null };
 export type CertificateSource = { status: "ok" | "needs_manager" | "not_configured" | "old_server" | "refused" | "unknown"; message: string; sha256: string | null; until: string | null; at: string | null };
 export type XmlFolder = { path: string | null; pending: number; error: string | null };
 
@@ -379,6 +381,8 @@ export interface StarchefBridge {
     communicatorMode(mode: "managed" | "external"): Promise<Result<FiscalStatusInfo["emitter"]>>;
     /** Fecha e abre de novo o comunicador embutido. */
     repair(): Promise<Result<FiscalStatusInfo["emitter"]>>;
+    /** Busca agora a versão nova do comunicador embutido (e instala, havendo). */
+    communicatorUpdate(): Promise<Result<CommunicatorUpdateState>>;
     /** Baixa (de novo) o A1 do StarChef para o comunicador. Só gerente ou administrador. */
     certificate(): Promise<Result<CertificateSource>>;
     /** As notas deste terminal, em páginas. */

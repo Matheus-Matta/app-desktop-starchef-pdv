@@ -11,7 +11,8 @@ export type Answer = {
   /** true = o pedido certamente não chegou ao comunicador. */
   notSent: boolean;
 };
-export type Health = { ok: boolean; engine: string; message: string };
+/** `version`: a do pacote do comunicador (v1.3.3+; antes, ausente). */
+export type Health = { ok: boolean; engine: string; message: string; version?: string };
 export interface FiscalTransport {
   call(path: string, body: Record<string, unknown>): Promise<Answer>;
   /** `cached`: vale a última conferência (de até 15 s), sem chamada nova. */
@@ -86,7 +87,7 @@ export class ExternalCommunicator implements FiscalTransport {
     if (d.modo !== undefined && d.modo !== "local") return { ok: false, engine: "", message: "O comunicador neste endereço não está no modo local (Comunicador Fiscal desktop)." };
     const engine = String(d.motor ?? "");
     if (!c?.token) return { ok: false, engine, message: NO_TOKEN };
-    if (d.token === "ok") return { ok: true, engine, message: "" };
+    if (d.token === "ok") return { ok: true, engine, message: "", ...(typeof d.versao === "string" ? { version: d.versao } : {}) };
     if (d.token === "invalido") return { ok: false, engine, message: BAD_TOKEN };
     if (d.token === "bloqueado") return { ok: false, engine, message: "O Comunicador Fiscal bloqueou este computador por token errado. Espere alguns minutos e confira o token." };
     // Comunicador anterior à v1.3.0: confere o token numa segunda chamada, como antes.

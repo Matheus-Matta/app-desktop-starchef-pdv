@@ -21,7 +21,8 @@ import { exportXml } from "./export.ts";
 import { folderState, setFolder, syncFolder } from "./folder.ts";
 import { documentsPage, getDoc } from "./documents.ts";
 import { answerRedo } from "./redo.ts";
-import { managedExe, ManagedCommunicator } from "./managed.ts";
+import { managedExe, ManagedCommunicator, versionAt } from "./managed.ts";
+import { CommunicatorUpdater, extractArchive } from "../update/communicator.ts";
 import { certificateState, provisionCertificate } from "./provision.ts";
 import { FiscalService } from "./service.ts";
 import { CommercialSync } from "../sync/commercial.ts";
@@ -38,8 +39,34 @@ export function startFiscal(handle: Register, session: SessionService, window: (
   };
   // O comunicador que vem no instalador: aberto escondido, só neste PC, com token gerado na primeira vez. É o padrão.
   // "Outro comunicador" (instalado à parte, endereço e token na F8) continua valendo: quem já usava, segue nele.
+  const bundled = managedExe({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath(), override: dev("STARCHEF_FISCAL_EXE") });
+  // O comunicador se atualiza sozinho (update/communicator.ts): vale o baixado, se for mais novo que o do instalador.
+  const updater = new CommunicatorUpdater({
+    dir: join(app.getPath("userData"), "comunicador-bin"), bundled: { exe: bundled, version: versionAt(bundled) },
+    enabled: () => mode === "managed" && managed.installed, extract: extractArchive, onChange: () => notify(),
+    // Espera a nota que está na SEFAZ, troca e confere; não subiu, volta ao anterior.
+    apply: async (exe, version) => {
+      if (!(await service.drain())) throw new Error("Havia nota sendo enviada: a troca do comunicador fica para a próxima busca.");
+      const old = managed.exe;
+      try {
+        await managed.stop();
+        managed.useExe(exe);
+        await managed.start();
+        // subiu, responde com o token e é a versão nova (o /health diz a do pacote desde a 1.3.3)
+        const h = await transport.health();
+        const ok = h.ok && managed.state.state === "running" && managed.version === version && (h.version === undefined || h.version === version);
+        if (!ok) { await managed.stop(); managed.useExe(old); await managed.start(); }
+        return ok;
+      } finally {
+        service.resume();
+        up = null;
+        void watch();
+        kick();
+      }
+    },
+  });
   const managed = new ManagedCommunicator({
-    exe: managedExe({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath(), override: dev("STARCHEF_FISCAL_EXE") }),
+    exe: updater.effective().exe,
     dataDir: join(app.getPath("userData"), "comunicador"), simulator: dev("STARCHEF_FISCAL_SIMULADOR") === "1", onChange: () => notify(),
   });
   let mode: "managed" | "external" = "external";
@@ -92,6 +119,7 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     void service.checkSefaz(session.handle()).catch((e: unknown) => console.error("[fiscal]", e instanceof Error ? e.message : "erro"));
   };
   const sefazTimer = setInterval(sefaz, 5 * 60_000);
+  if (app.isPackaged) updater.schedule();
   const timer = setInterval(kick, 15_000);
   // A retaguarda pediu para refazer uma nota deste PDV (o "Emitir nota" do pedido no StarChef): a cada minuto, com rede.
   let asking = false;
@@ -148,7 +176,7 @@ export function startFiscal(handle: Register, session: SessionService, window: (
       base.emitter = { ...base.emitter, message: managed.state.message || (managed.state.state === "starting" ? "O Comunicador Fiscal do StarChef está abrindo…" : "O Comunicador Fiscal do StarChef está fechado: use Reparar em F8 › Nota fiscal.") };
     }
     return { ...base, communicator: { url: connection?.url ?? DEFAULT_URL, token: Boolean(connection?.token) }, xmlFolder: folderState(h),
-      managed: { available: managed.installed, active: mode === "managed", ...managed.state, log: deep === true ? managed.log.slice(-20) : [] },
+      managed: { available: managed.installed, active: mode === "managed", ...managed.state, log: deep === true ? managed.log.slice(-20) : [], update: updater.state },
       certificateSource: certificateState(h) };
   }));
   /** Qual comunicador este PC usa: o que vem no StarChef ("managed") ou outro, pelo endereço e token ("external"). */
@@ -163,6 +191,12 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     up = null;
     void watch();
     return transport.health();
+  }));
+  /** "Verificar atualização" do comunicador embutido: busca agora (e instala, havendo versão nova). */
+  handle("fiscal:communicator-update", () => resultAsync(async () => {
+    session.handle();
+    await updater.check();
+    return updater.state;
   }));
   /** "Reparar": fecha e abre de novo o comunicador embutido. */
   handle("fiscal:repair", () => resultAsync(async () => {
@@ -283,6 +317,7 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     simulated: () => simulated,
     clear() { pfx = null; },
     stop() {
+      updater.stop();
       void managed.stop();
       clearInterval(timer);
       clearInterval(sefazTimer);

@@ -121,3 +121,25 @@ test("embutido: duas aberturas ao mesmo tempo (Reparar durante a reabertura) abr
   assert.equal((m as unknown as { child: unknown }).child, null, "nada ficou aberto");
   assert.equal(readEnv(join(dataDir, ".env")).ACBR_HOST, "127.0.0.1");
 });
+
+test("troca de executável (atualização sozinha): fecha, abre o novo com o MESMO token e cofre, e diz a versão nova", async () => {
+  const { m, dataDir } = rig();
+  const v2 = mkdtempSync(join(tmpdir(), "comunicador-v2-"));
+  writeFileSync(join(v2, "versao.txt"), "1.3.4\n");
+  writeFileSync(join(v2, "AcbrFiscal.exe"), "");
+  await m.start();
+  try {
+    const before = readEnv(join(dataDir, ".env"));
+    await m.stop();
+    m.useExe(join(v2, "AcbrFiscal.exe"));
+    await m.start();
+    assert.equal(m.state.state, "running");
+    assert.equal(m.version, "1.3.4");
+    assert.equal(m.exe, join(v2, "AcbrFiscal.exe"));
+    const after = readEnv(join(dataDir, ".env"));
+    assert.deepEqual([after.ACBRLIB_TOKEN, after.ACBR_CHAVE_COFRE], [before.ACBRLIB_TOKEN, before.ACBR_CHAVE_COFRE], "o cofre dos emitentes continua legível");
+    assert.equal((await new ExternalCommunicator(() => m.connection()).health()).ok, true);
+  } finally {
+    await m.stop();
+  }
+});

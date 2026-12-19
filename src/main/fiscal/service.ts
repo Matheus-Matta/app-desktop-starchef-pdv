@@ -53,6 +53,8 @@ export class FiscalService {
   private running: Promise<void> | null = null;
   /** Notas sendo enviadas agora (fila ou botão): ninguém mais mexe nelas até a resposta. */
   private readonly inFlight = new Set<string>();
+  /** Troca do comunicador em andamento: nenhuma nota nova vai a ele (`drain`). */
+  private paused = false;
   private again = false;
   private readonly d: Deps;
   constructor(d: Deps) { this.d = d; }
@@ -211,6 +213,7 @@ export class FiscalService {
    * Cada nota avisa a tela (e a impressora) assim que termina. Chamadas durante o processamento pedem só mais uma volta.
    */
   process(h: Handle): Promise<void> {
+    if (this.paused) return Promise.resolve(); // trocando o comunicador: as notas esperam na fila
     if (this.running) {
       this.again = true;
       return this.running;
@@ -221,19 +224,33 @@ export class FiscalService {
         const docs = D.due(h, this.now().toISOString());
         let next = 0;
         const worker = async () => {
-          while (next < docs.length && h.raw.open) {
+          while (next < docs.length && h.raw.open && !this.paused) {
             await this.step(h, docs[next++]!);
             if (h.raw.open) this.d.onChange?.(); // o DANFE desta sai já, sem esperar as outras
           }
         };
         await Promise.all(Array.from({ length: Math.min(PARALLEL, docs.length) }, worker));
-      } while (this.again && h.raw.open);
+      } while (this.again && h.raw.open && !this.paused);
     })().finally(() => {
       this.running = null;
       this.d.onChange?.();
     });
     return this.running;
   }
+
+  /**
+   * Para a fila e espera as notas que já foram ao comunicador (até `waitMs`). false = alguma ainda está lá: a troca
+   * espera outra hora (fila liberada de novo). Depois da troca, `resume`.
+   */
+  async drain(waitMs = 60_000): Promise<boolean> {
+    this.paused = true;
+    const until = Date.now() + waitMs;
+    while ((this.inFlight.size > 0 || this.running) && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
+    if (this.inFlight.size === 0 && !this.running) return true;
+    this.paused = false;
+    return false;
+  }
+  resume() { this.paused = false; }
 
   private async step(h: Handle, listed: D.DocRow) {
     // A lista foi lida no começo da volta: o botão do pedido pode ter mexido nesta nota no meio-tempo.
