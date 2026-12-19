@@ -178,3 +178,27 @@ test("loja movimentada: as decisões vão ao colega que conecta em lotes (nunca 
     assert.deepEqual(sent.map((x) => x.list.length), [300, 300, 100]);
   } finally { g.stop(); }
 });
+
+test("conflito: o gerente liberou a comanda num caixa enquanto o outro já tinha cobrado: vai para a auditoria e para a F9", async () => {
+  const { StoreGroup } = await import("../src/main/lan/group.ts");
+  const s = loja();
+  await C.refreshCommands(s.c);
+  s.b.offline = true;
+  s.h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('lan.offline','1','t')").run();
+  s.launch("pdv01", "prato", "kilo", "KG", 650, 7990);
+  const net = s.net("pdv03");
+  const fake = { self: "pdv03", members: () => net.members(), connected: () => true, request: (m: string, body: Record<string, unknown>) => net.ask(m, body), tell: (b: Record<string, unknown>) => net.tell(b),
+    onRequest: () => undefined, onAttach: () => undefined, onEvents: () => undefined, acceptSigned: (ev: unknown) => { s.deliver("pdv03", ev as LanEvent[]); return []; } };
+  const g = new StoreGroup(fake as never, s.h);
+  try {
+    const r = await g.reserve(ID);
+    openCash(s.h, { openingCents: 0, stationId: "x", operatorId: "u3" });
+    completeSale(s.h, addPayment(addItem(newSale("v-conf"), { productId: "kilo", code: "1", description: "prato", unit: "KG", unitCents: 7990, qtyMilli: 650, command: { id: ID, itemId: "prato", label: "150" } }, "i"), "cash", 5194, "pg"), "u3");
+    // antes do "paga" chegar, o gerente do 02 liberou (o 03 parecia fora)
+    await L.finish(s.box.pdv02.h, s.net("pdv02"), ID, (r as { slot: number }).slot, { released: "gerente", forced: true });
+    await (g as unknown as { retryPaid(): Promise<void> }).retryPaid();
+    assert.equal((s.h.raw.prepare("SELECT count(*) n FROM audit_logs WHERE action='lan.conflict'").get() as { n: number }).n, 1);
+    assert.equal((s.h.raw.prepare("SELECT value v FROM settings WHERE key='lan.conflicts'").get() as { v: string }).v, "1");
+    assert.deepEqual(L.unfinishedPaid(s.h), [], "não fica tentando para sempre");
+  } finally { g.stop(); }
+});

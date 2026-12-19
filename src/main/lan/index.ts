@@ -100,7 +100,8 @@ export function startLan(handle: Register, session: SessionService, installation
     const h = session.handle();
     const pending = (h.raw.prepare("SELECT value v FROM settings WHERE key='lan.key_pending'").get() as { v: string } | undefined)?.v === "1";
     if (pending) return { on: false, port: node?.port ?? null, address: node?.address ?? null, peers: node?.status() ?? [], reason: "Este caixa foi reinstalado e tem uma chave da rede nova: um gerente precisa entrar nele (com internet) para o StarChef registrá-la. Até lá, os colegas não o reconhecem." };
-    return { on: !!node, port: node?.port ?? null, address: node?.address ?? null, peers: node?.status() ?? [], reason: why }; }));
+    const conflicts = Number((h.raw.prepare("SELECT value v FROM settings WHERE key='lan.conflicts'").get() as { v: string } | undefined)?.v ?? "0") || 0;
+    return { on: !!node, port: node?.port ?? null, address: node?.address ?? null, peers: node?.status() ?? [], reason: why, conflicts }; }));
 
   /**
    * Antes de gravar uma venda com itens de comanda: com internet e a maioria dos caixas ao alcance, reserva a comanda

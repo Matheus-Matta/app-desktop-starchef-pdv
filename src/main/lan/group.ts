@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import type { Handle } from "../database/index.ts";
 import * as C from "./closing.ts";
 import type { LanNode } from "./node.ts";
+import { audit, type Q } from "../services/common.ts";
 
 export class StoreGroup {
   readonly net: C.Net;
@@ -107,7 +108,11 @@ export class StoreGroup {
       if (!out) continue;
       C.rememberPaying(this.h, null, x);
       this.h.raw.prepare("DELETE FROM settings WHERE key=?").run(`lan.attempt:${x.command}`);
-      if (!out.paid) console.error(`[rede] a vez ${x.slot} da comanda ${x.command} foi liberada pelo gerente depois da venda ${x.sale}: conferir`);
+      if (!out.paid) {
+        // a venda vale (o cliente pagou), mas o grupo liberou a comanda: alguém pode cobrar de novo. Conferência.
+        audit(this.h.db as unknown as Q, "lan.conflict", "sale", x.sale, `Comanda ${x.command}: a vez ${x.slot} foi liberada (${out.released ?? "?"}) depois desta venda gravada aqui. Confira se os itens não foram cobrados de novo.`, null);
+        this.h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('lan.conflicts',?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1, updated_at=excluded.updated_at").run("1");
+      }
     }
   }
 }

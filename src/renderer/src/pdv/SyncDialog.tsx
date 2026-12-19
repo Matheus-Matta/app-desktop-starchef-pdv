@@ -95,6 +95,7 @@ export function SyncDialog({ open, operatorId, onClose }: { open: boolean; opera
                 {!p.connected && p.reportedAt && Date.now() - Date.parse(p.reportedAt) > 7 * 86_400_000 ? ` · sem falar com o StarChef há ${Math.floor((Date.now() - Date.parse(p.reportedAt)) / 86_400_000)} dias (saiu de uso? revogue em Terminais do PDV)` : ""}
               </Tag></span>
             ))}
+          {!!lan.conflicts && <span className="w-full font-semibold text-danger-text" data-lan-conflicts>{lan.conflicts} venda(s) deste caixa tiveram a comanda liberada depois no grupo: confira na auditoria (lan.conflict) se os itens não foram cobrados de novo.</span>}
         </div>
       )}
       <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 pb-2" data-sync-toolbar>
