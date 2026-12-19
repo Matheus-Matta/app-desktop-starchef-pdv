@@ -47,6 +47,8 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     // Espera a nota que está na SEFAZ, troca e confere; não subiu, volta ao anterior.
     apply: async (exe, version) => {
       if (!(await service.drain())) throw new Error("Havia nota sendo enviada: a troca do comunicador fica para a próxima busca.");
+      // trocaram para outro comunicador enquanto este baixava: não religa o embutido
+      if (mode !== "managed") { service.resume(); throw new Error("Este PC passou a usar outro comunicador: a troca não foi feita."); }
       const old = managed.exe;
       try {
         await managed.stop();
