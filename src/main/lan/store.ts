@@ -182,11 +182,16 @@ export function peerItems(h: Handle, command: string): PeerItem[] {
   });
 }
 
-/** Itens cancelados nesta comanda em OUTRO caixa (a cópia daqui pode ainda trazê-los). */
+/**
+ * Itens cancelados nesta comanda em OUTRO caixa (a cópia do StarChef daqui pode ainda trazê-los). O aviso "fechado no
+ * StarChef" não conta aqui: contra a lista que veio do próprio StarChef vale a lista (a venda que fechou pode ter sido
+ * cancelada e os itens reabertos) — ele só tira da conta o que existe apenas na rede (`peerItems`).
+ */
 export function voidedByPeers(h: Handle, command: string): Set<string> {
   const self = selfOf(h);
   if (!self || !h.raw.open) return new Set();
-  return new Set((h.raw.prepare("SELECT item FROM lan_events WHERE command=? AND type='void' AND state<>'removed' AND origin<>?").all(command, self) as { item: string }[]).map((r) => r.item));
+  return new Set((h.raw.prepare(`SELECT item FROM lan_events WHERE command=? AND type='void' AND state<>'removed' AND origin<>?
+    AND coalesce(json_extract(payload,'$.reason'),'') <> 'fechado no StarChef'`).all(command, self) as { item: string }[]).map((r) => r.item));
 }
 
 /** Limpa o que passou da janela (o StarChef já tem, ou a operação morreu). */

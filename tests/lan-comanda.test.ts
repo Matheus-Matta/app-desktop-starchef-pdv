@@ -124,3 +124,21 @@ test("a lista de comandas também percebe: comanda livre e vazia no StarChef tem
   await C.listCommands(r.c, {}); // a 150 vem livre e sem itens
   assert.deepEqual(publishCloudClosed(r.h, identityFrom("b-pdv02", newIdentityPem())).map((e) => e.item), ["prato"]);
 });
+
+test("o aviso 'fechado no StarChef' não esconde item que o StarChef voltou a listar (venda cancelada, itens reabertos)", async () => {
+  const { cloudClosed, publishCloudClosed } = await import("../src/main/lan/store.ts");
+  const r = rig();
+  r.plate();
+  r.pdv01.h.raw.prepare("UPDATE sync_outbox SET status='sent'").run();
+  const keyOf = (id: string) => (id === "a-pdv01" ? edPublic(r.pdv01.me.publicKey) : null);
+  acceptRemote(r.h, captureOwn(r.pdv01.h, r.pdv01.me), keyOf);
+  // o PDV 01 (com internet) viu a 150 fechada no StarChef e avisou o grupo; este caixa recebeu o aviso
+  r.pdv01.h.raw.prepare("UPDATE lan_events SET received_at='2026-12-19T10:00:00.000Z'").run();
+  cloudClosed(r.pdv01.h, ID, new Set(), new Date().toISOString());
+  assert.equal(acceptRemote(r.h, publishCloudClosed(r.pdv01.h, r.pdv01.me), keyOf).length, 1);
+  assert.deepEqual(peerItems(r.h, ID), [], "só na rede: fechado");
+  // a venda foi cancelada: o StarChef lista o prato de novo
+  r.b.server = [{ id: "prato", product: "kilo", product_name: "Refeição por Kilo", quantity: "0.650", unit_price: "79.90", total_price: "51.94", status: "pending" }];
+  const d = await C.commandItems(r.c, ID);
+  assert.deepEqual(d.items.map((i) => [i.id, i.chargeable]), [["prato", true]], "vale a lista do StarChef");
+});
