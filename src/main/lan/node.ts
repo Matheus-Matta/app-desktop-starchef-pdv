@@ -17,7 +17,7 @@ import { networkInterfaces } from "node:os";
 import type { Handle } from "../database/index.ts";
 import { acceptChannel, type Channel, connectChannel, edPublic, type Identity, signObject, verifyObject } from "./channel.ts";
 import type { Peer } from "./peers.ts";
-import { acceptRemote, captureOwn, cursors, eventsSince, type LanEvent, prune } from "./store.ts";
+import { acceptRemote, captureOwn, cursors, eventsSince, type LanEvent, prune, publishCloudClosed } from "./store.ts";
 
 export const LAN_PORT = 47815;
 const BEACON_MS = 15_000, DIAL_MS = 5_000, CAPTURE_MS = 2_000, PING_MS = 15_000;
@@ -164,7 +164,7 @@ export class LanNode {
   /** As operações novas deste caixa vão já a todos os conectados. */
   capture() {
     if (this.stopped) return;
-    const fresh = captureOwn(this.o.h, this.o.me);
+    const fresh = [...captureOwn(this.o.h, this.o.me), ...publishCloudClosed(this.o.h, this.o.me)];
     if (fresh.length) { this.broadcast(fresh); this.eventsHook?.(fresh); }
     else this.eventsHook?.([]);
   }

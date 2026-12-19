@@ -6,7 +6,7 @@ import { saveReference } from "../src/main/backend/reference.ts";
 import { open } from "../src/main/database/index.ts";
 import { edPublic, identityFrom, newIdentityPem } from "../src/main/lan/channel.ts";
 import { savePeers } from "../src/main/lan/peers.ts";
-import { acceptRemote, captureOwn } from "../src/main/lan/store.ts";
+import { acceptRemote, captureOwn, peerItems } from "../src/main/lan/store.ts";
 import { openCash } from "../src/main/services/cash.ts";
 import * as C from "../src/main/services/commands.ts";
 import { enqueue, type Q } from "../src/main/services/common.ts";
@@ -85,4 +85,30 @@ test("cancelado no PDV 01: some aqui também (o da cópia e o que só ele tinha)
   const { command, items } = await C.commandItems(r.c, ID);
   assert.deepEqual(items, []);
   assert.equal(command.hold, undefined);
+});
+
+test("comanda fechada no StarChef por outro caminho (app do garçom): o item some da rede e o grupo fica sabendo; o que chegou lá durante a leitura não", async () => {
+  const { cloudClosed, publishCloudClosed } = await import("../src/main/lan/store.ts");
+  const r = rig();
+  r.plate();
+  // o PDV 01 mandou o prato ao StarChef há um tempo
+  r.pdv01.h.raw.prepare("UPDATE sync_outbox SET status='sent'").run();
+  acceptRemote(r.h, captureOwn(r.pdv01.h, r.pdv01.me), (id) => (id === "a-pdv01" ? edPublic(r.pdv01.me.publicKey) : null));
+  r.h.raw.prepare("UPDATE lan_events SET received_at='2026-12-19T10:00:00.000Z' WHERE item='prato'").run();
+  // o garçom fechou a 150 pelo app: o StarChef não lista mais o prato
+  r.b.server = [];
+  await C.commandItems(r.c, ID);
+  const me = identityFrom("b-pdv02", newIdentityPem());
+  const told = publishCloudClosed(r.h, me);
+  assert.deepEqual(told.map((e) => [e.type, e.item, e.state]), [["void", "prato", "cloud"]], "o grupo é avisado");
+  assert.deepEqual(peerItems(r.h, ID), [], "não está mais em aberto");
+
+  // o que chegou à nuvem DEPOIS de a leitura começar não é dado como fechado
+  const s = rig();
+  s.plate();
+  s.pdv01.h.raw.prepare("UPDATE sync_outbox SET status='sent'").run();
+  acceptRemote(s.h, captureOwn(s.pdv01.h, s.pdv01.me), (id) => (id === "a-pdv01" ? edPublic(s.pdv01.me.publicKey) : null));
+  cloudClosed(s.h, ID, new Set(), "2000-01-01T00:00:00.000Z");
+  assert.deepEqual(publishCloudClosed(s.h, me), []);
+  assert.equal(peerItems(s.h, ID).length, 1);
 });

@@ -15,7 +15,7 @@ import type { Handle } from "../database/index.ts";
 import { saleBody } from "../sync/body.ts";
 import { audit, DomainError, enqueue, nowIso, type Q } from "./common.ts";
 import { loadPeers } from "../lan/peers.ts";
-import { type PeerItem, peerItems, selfOf, voidedByPeers } from "../lan/store.ts";
+import { cloudClosed, type PeerItem, peerItems, selfOf, voidedByPeers } from "../lan/store.ts";
 import { holderOf, lastPaidAt, paidItems } from "../lan/closing.ts";
 
 export type Ctx = { h: Handle; api: ApiClient; operatorId: string; restaurantId: string };
@@ -254,8 +254,10 @@ function withPeers(h: Handle, key: string, command: Command, items: CommandItem[
 export async function commandItems(c: Ctx, command: unknown): Promise<{ command: Command; items: CommandItem[] }> {
   const key = id(command);
   try {
+    const startedAt = nowIso();
     const d = (await c.api.request("GET", `/commands/${key}/items/`)) as { command?: Obj; items?: unknown };
     const items = ((Array.isArray(d.items) ? d.items : []) as Obj[]).map(toItem), known = new Set(items.map((i) => i.id));
+    cloudClosed(c.h, key, known, startedAt); // o que a rede achava em aberto e o StarChef já fechou
     const now = toCommand(d.command ?? {});
     saveItems(c.h, key, now, items);
     const paid = chargedHere(c.h);

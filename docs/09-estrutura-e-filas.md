@@ -419,6 +419,9 @@ Cada vez *k* de cada comanda tem duas decisões do grupo, cada uma um Paxos de u
 - Com internet, a venda de comanda também reserva no grupo antes de gravar (automático, quando a maioria está ao
   alcance; `lan/index.ts` › `beforeSale`), para o "paga" chegar aos colegas: senão um deles, ficando sem internet depois,
   cobraria de novo do próximo cliente do cartão. Venda que não grava desfaz a reserva automática.
+- Fechada pela nuvem por outro caminho (app do garçom, web, PDV sem a rede): o caixa com internet que lê a comanda e
+  não acha um item que a rede sabia estar no StarChef antes da leitura avisa o grupo (evento "void" assinado,
+  `store.ts` › `cloudClosed`/`publishCloudClosed`); o item sai do aberto em todos os caixas.
 
 ## 7. Para quem for mexer
 

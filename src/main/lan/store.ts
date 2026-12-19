@@ -81,14 +81,15 @@ export function captureOwn(h: Handle, me: { id: string; key: KeyObject }, now = 
     }
     // Mudou de estado na fila: chegou ao StarChef, foi descartada na F9, ou saiu da fila (lançamento cancelado antes de ir).
     const open = h.raw.prepare(`SELECT e.*, o.status s, coalesce(o.failure_reason,'') f, o.id oid FROM lan_events e LEFT JOIN sync_outbox o ON o.id = e.ref
-      WHERE e.origin = ? AND e.state = 'local'`).all(me.id) as (Row & { s: string | null; f: string; oid: string | null })[];
-    const update = h.raw.prepare("UPDATE lan_events SET state=?, rev=?, sig=? WHERE origin=? AND seq=?");
+      WHERE e.origin = ? AND e.state = 'local' AND e.ref IS NOT NULL`).all(me.id) as (Row & { s: string | null; f: string; oid: string | null })[];
+    // received_at = quando este caixa soube do estado (o "chegou à nuvem" vale de quando: `cloudClosed`)
+    const update = h.raw.prepare("UPDATE lan_events SET state=?, rev=?, sig=?, received_at=? WHERE origin=? AND seq=?");
     for (const r of open) {
       const state: LanState | null = !r.oid ? "removed" : r.s === "sent" ? (r.f.startsWith("Descartado:") ? "removed" : "cloud") : null;
       if (!state) continue;
       const e = { ...toEvent(r), rev: next(h), state };
       const sig = signObject(signed(e), me.key);
-      update.run(state, e.rev, sig, e.origin, e.seq);
+      update.run(state, e.rev, sig, nowIso(), e.origin, e.seq);
       out.push({ ...signed(e), sig } as LanEvent);
     }
   })();
@@ -167,4 +168,46 @@ export function prune(h: Handle, now = Date.now()) {
   // decisões do fechamento já terminadas há mais de 30 dias (os eventos dos itens delas saíram antes, em 8 dias)
   h.raw.prepare("DELETE FROM lan_paxos WHERE decided IS NOT NULL AND updated_at < ?").run(new Date(now - 30 * 86_400_000).toISOString());
   h.raw.prepare("DELETE FROM lan_acks WHERE NOT EXISTS (SELECT 1 FROM lan_events e WHERE e.origin = lan_acks.origin AND e.seq = lan_acks.seq)").run();
+}
+
+/**
+ * A comanda veio do StarChef sem itens que a rede da loja sabia estarem LÁ antes desta leitura começar: foram fechados
+ * na nuvem (pagos pelo app do garçom, pela web ou por um PDV sem a rede; ou cancelados). Fica anotado para o nó deste
+ * caixa avisar o grupo (`publishCloudClosed`) — senão continuariam "em aberto" na rede, e um caixa sem internet
+ * cobraria do próximo cliente do cartão. Só conta o que já estava na nuvem antes de `startedAt`: o que chegou lá
+ * durante a leitura pode simplesmente não ter entrado nela.
+ */
+export function cloudClosed(h: Handle, command: string, fetched: Set<string>, startedAt: string) {
+  if (!h.raw.open || !selfOf(h)) return;
+  const rows = h.raw.prepare("SELECT item, type FROM lan_events WHERE command=? AND state<>'removed'").all(command) as { item: string; type: string }[];
+  const voided = new Set(rows.filter((r) => r.type === "void").map((r) => r.item));
+  const gone = (h.raw.prepare("SELECT DISTINCT item FROM lan_events WHERE command=? AND type='items' AND state='cloud' AND received_at < ?").all(command, startedAt) as { item: string }[])
+    .map((r) => r.item).filter((i) => !fetched.has(i) && !voided.has(i));
+  if (!gone.length) return;
+  const raw = setting(h, "lan.cloudclosed");
+  let list: { command: string; item: string }[] = [];
+  try { list = raw ? (JSON.parse(raw) as typeof list) : []; } catch { /* recomeça */ }
+  for (const item of gone) if (!list.some((x) => x.command === command && x.item === item)) list.push({ command, item });
+  put(h, "lan.cloudclosed", JSON.stringify(list.slice(-500)));
+}
+
+/** Avisa o grupo (eventos assinados por este caixa, como um cancelamento) dos itens fechados na nuvem. */
+export function publishCloudClosed(h: Handle, me: { id: string; key: KeyObject }): LanEvent[] {
+  const raw = h.raw.open ? setting(h, "lan.cloudclosed") : null;
+  if (!raw) return [];
+  let list: { command: string; item: string }[] = [];
+  try { list = JSON.parse(raw) as typeof list; } catch { /* nada */ }
+  const out: LanEvent[] = [];
+  h.raw.transaction(() => {
+    const insert = h.raw.prepare("INSERT INTO lan_events (origin,seq,rev,type,command,item,payload,state,at,sig,received_at,ref) VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL)");
+    for (const x of list) {
+      const n = next(h), at = nowIso();
+      const e = { origin: me.id, seq: n, rev: n, type: "void" as const, command: x.command, item: x.item, payload: { itemId: x.item, reason: "fechado no StarChef" }, state: "cloud" as LanState, at };
+      const sig = signObject(signed(e), me.key);
+      insert.run(e.origin, e.seq, e.rev, e.type, e.command, e.item, JSON.stringify(e.payload), e.state, e.at, sig, at);
+      out.push({ ...e, sig });
+    }
+    h.raw.prepare("DELETE FROM settings WHERE key='lan.cloudclosed'").run();
+  })();
+  return out;
 }
