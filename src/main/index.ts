@@ -23,6 +23,7 @@ import { refreshTableOrders } from "./services/tableOrders.ts";
 import { refreshOrders } from "./services/orders.ts";
 import { audit, DomainError, nowIso } from "./services/common.ts";
 import { loadSale } from "./services/sales.ts";
+import { terminalEmits } from "./fiscal/kit.ts";
 import type { UpdateGuard } from "./update/guard.ts";
 import { startUpdate } from "./update/index.ts";
 import { startTef } from "./tef/index.ts";
@@ -176,7 +177,8 @@ function registerIpc(s: SessionService) {
   const hw = (hardware = startHardware(handle as unknown as Register, () => s.handle(), () => ({ name: s.info()?.restaurantName ?? "", operator: s.info()?.name ?? "" }), () => win));
   // Loja que emite ao confirmar a impressão: o "sim" do "Imprimir a NFC-e?" cria a nota deste terminal.
   hw.print.useFiscal({
-    here: (h) => f.service.terminal(h).enabled,
+    // emite mesmo (emissão ligada E dados fiscais da loja baixados): senão a pergunta não emitiria e a venda segue com o recibo
+    here: (h) => terminalEmits(h),
     issue: (h, saleId) => {
       const sale = loadSale(h, saleId);
       if (!sale) throw new DomainError("Venda deste terminal não encontrada.");

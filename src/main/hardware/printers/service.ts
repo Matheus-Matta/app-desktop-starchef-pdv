@@ -174,7 +174,15 @@ export class PrintService {
   async asked(h: Handle, docId: string, saleId = ""): Promise<boolean> {
     if (!docId && saleId) { // a pergunta que emite: a nota nasce agora (mesmo que a impressora tenha sumido) e o DANFE sai quando ela ficar pronta
       if (!this.fiscal) throw new DomainError("A emissão deste terminal não está pronta. Tente pelo botão Nota fiscal do pedido.");
-      docId = this.fiscal.issue(h, saleId);
+      try {
+        docId = this.fiscal.issue(h, saleId);
+      } catch (e) {
+        if (!(e instanceof DomainError)) throw e;
+        // A pergunta tomou o lugar do recibo: sem nota, o cliente ainda sai com o cupom não fiscal.
+        const p = this.settings;
+        if (p) await this.job(this.receiptBytes(h, saleId, p, false, false), p).catch(() => undefined);
+        throw new DomainError(`NFC-e não emitida: ${e.message}${p ? " O cupom não fiscal foi impresso." : ""}`);
+      }
       this.fiscal.answered(h, saleId, true);
     }
     const p = this.need();

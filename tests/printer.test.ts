@@ -3,6 +3,7 @@ import { createServer } from "node:net";
 import { test } from "node:test";
 
 import { type ApiClient, ApiError } from "../src/main/backend/api.ts";
+import { DomainError } from "../src/main/services/common.ts";
 import { fetchReference, saveReference } from "../src/main/backend/reference.ts";
 import { open } from "../src/main/database/index.ts";
 import { ascii, drawerPulse, qrCode, ticket } from "../src/main/hardware/printers/escpos.ts";
@@ -303,6 +304,16 @@ test("loja que emite ao confirmar a impressão (terminal emissor): pergunta sem 
   t.svc.configure(null);
   await assert.rejects(t.svc.asked(t.h, "", "b"), /Nenhuma impressora/);
   assert.equal(t.h.raw.prepare("SELECT count(*) n FROM fiscal_documents WHERE sale_id='b'").get()!.n, 1, "emitida");
+
+  // A emissão falhou no "sim" (desligaram a emissão neste PDV entre a venda e a resposta): o cliente sai com o cupom
+  const u = rig({ drawer: false });
+  saveReference(u.h, { stations: [], methods: [], printers: [], scales: [], printing: { autoReceipt: true, askDanfe: true, nfce: "on_print" } });
+  u.svc.useFiscal({ here: () => true, issue: () => { throw new DomainError("A NFC-e desta venda não é emitida por este terminal."); }, answered: () => undefined });
+  completeSale(u.h, sale("a"));
+  u.svc.afterSale(u.h, "a");
+  await assert.rejects(u.svc.asked(u.h, "", "a"), /NFC-e não emitida: .*O cupom não fiscal foi impresso/);
+  assert.equal(u.jobs.length, 1);
+  assert.ok(u.jobs[0]!.includes("NAO E DOCUMENTO FISCAL"));
 });
 
 test("impressora com falha avisa, não trava a fila e reimprime depois", async () => {
