@@ -95,7 +95,7 @@ async function activateEnvelope(o: ProvisionInput, envelope: object, sha256: str
   if (o.pause && !(await o.pause())) {
     await discard();
     writeJournal(h, null);
-    return { status: 409, data: { mensagem: "havia nota sendo enviada; a troca do certificado fica para a próxima conferência" }, trusted: true, notSent: false };
+    return { status: 423, data: { mensagem: "havia nota sendo enviada; a troca do certificado fica para a próxima conferência" }, trusted: true, notSent: false };
   }
   try {
     const a = await transport.call("/v1/config/ativar", { candidato: candidate });
@@ -153,6 +153,8 @@ export async function provisionCertificate(o: ProvisionInput): Promise<Certifica
   // Cifrado: vai fechado ao comunicador, que confere e grava. Aberto (StarChef ou comunicador anterior): como antes.
   const a = envelope ? await activateEnvelope(o, envelope, sha256)
     : await o.transport.call("/v1/config/emitente", { cnpj: kit.issuer.cnpj, certificado: { pfx_base64: pfx, senha } });
+  // adiada (nota no meio): nada foi recusado; o A1 em uso continua e a troca vem na próxima conferência
+  if (a.status === 423) return now;
   if (a.status !== 200) {
     const why = String(a.data.mensagem ?? a.data.detail ?? `o comunicador respondeu ${a.status}`);
     audit(h.db as unknown as Q, "fiscal.certificate_refused", "settings", null, why.slice(0, 200), o.operatorId);

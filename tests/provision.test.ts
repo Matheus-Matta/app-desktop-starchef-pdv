@@ -149,7 +149,9 @@ test("duas etapas: candidato que não é o A1 do StarChef é descartado; nota no
 
   const busy = rig({ identity: "a2V5", twoStep: {}, server });
   busy.pausing.ok = false;
-  assert.match((await busy.run(true)).message, /nota sendo enviada/);
+  const later = await busy.run(true);
+  assert.notEqual(later.status, "refused", "adiada não é recusa");
+  assert.equal(busy.audits().length, 0, "nada de 'recusado' na auditoria");
   assert.deepEqual(busy.steps, ["preparar", "descartar:c-1"]);
 
   const crashed = rig({ identity: "a2V5", twoStep: {}, server });
