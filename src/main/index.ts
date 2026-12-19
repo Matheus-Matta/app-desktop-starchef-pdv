@@ -294,11 +294,16 @@ function registerIpc(s: SessionService) {
     const body = reportBody({ appVersion: app.getVersion(), communicatorVersion: f.communicatorVersion(), restaurantRevision: loadReference(h).revision ?? null,
       fiscalRevision: kit?.updatedAt ?? null, emission: emissionFor(kit, f.service.terminal(h).enabled), certificateUntil: certificateState(h).until,
       pending: counts.pending + sendingCount(h), blocked: counts.blocked, lan: lanReport?.() ?? null });
-    const key = JSON.stringify({ ...body, pending: undefined });
+    // gerente entrou: o relatório vai de novo já (a chave da rede nova pode ser aceita agora)
+    const key = JSON.stringify({ ...body, pending: undefined, manager: s.canDiscount });
     if (reported.h === h && reported.key === key && Date.now() - reported.at < 15 * 60_000) return;
     reported = { key, at: Date.now(), h };
     // sem a rota (StarChef anterior) ou sem rede: tenta de novo em 15 min, não a cada 10 s
-    void sendReport(c.api, body).catch((e: unknown) => console.error("[relatório do terminal]", e instanceof Error ? e.message : "erro"));
+    void sendReport(c.api, body).then((r) => {
+      // a chave da rede nova (PDV reinstalado) espera um gerente: a F9 diz; com ele logado, o próximo relatório troca
+      if (h.raw.open) h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('lan.key_pending',?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(r === "needs_manager" ? "1" : "0");
+      if (r === "needs_manager") reported.at = Date.now() - 14 * 60_000; // tenta de novo em 1 min (o gerente pode entrar)
+    }).catch((e: unknown) => console.error("[relatório do terminal]", e instanceof Error ? e.message : "erro"));
   };
   setInterval(() => { try { report(); } catch (e) { console.error("[relatório do terminal]", e instanceof Error ? e.message : "erro"); } }, 10_000).unref();
 

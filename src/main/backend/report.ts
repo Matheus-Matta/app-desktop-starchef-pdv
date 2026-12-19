@@ -38,11 +38,14 @@ export function reportBody(i: ReportInput): Record<string, unknown> {
   };
 }
 
-/** Envia. false = StarChef sem a rota (anterior), sem rede ou recusado: fica para a próxima. */
-export async function sendReport(api: ApiClient, body: Record<string, unknown>): Promise<boolean> {
+/**
+ * Envia. false = StarChef sem a rota (anterior), sem rede ou recusado: fica para a próxima. "needs_manager" = o
+ * StarChef não aceitou a chave da rede NOVA deste caixa (reinstalado): só com um gerente logado nele.
+ */
+export async function sendReport(api: ApiClient, body: Record<string, unknown>): Promise<boolean | "needs_manager"> {
   try {
-    await api.request("POST", "/pdv-terminals/report/", body, undefined);
-    return true;
+    const r = (await api.request("POST", "/pdv-terminals/report/", body, undefined)) as { lan_key?: unknown } | null;
+    return r?.lan_key === "precisa_gerente" ? "needs_manager" : true;
   } catch (e) {
     if (e instanceof ApiError || e instanceof OfflineError) return false;
     throw e;
