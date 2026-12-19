@@ -28,6 +28,7 @@ import type { UpdateGuard } from "./update/guard.ts";
 import { startUpdate } from "./update/index.ts";
 import { startTef } from "./tef/index.ts";
 import { CommercialSync } from "./sync/commercial.ts";
+import { AppTray, setAutostart, startedHidden } from "./tray.ts";
 import { due, getSchedule, markRun, setSchedule } from "./sync/schedule.ts";
 
 let win: BrowserWindow | null = null;
@@ -37,6 +38,10 @@ let hardware: ReturnType<typeof startHardware> | null = null;
 let sync: CommercialSync | null = null;
 let guard: UpdateGuard | null = null;
 let loaded = false;
+/** Bandeja (`tray.ts`) e se o app está saindo de verdade (o "x" da janela só esconde enquanto a bandeja estiver ligada). */
+let tray: AppTray | null = null, quitting = false;
+/** Abriu pelo login do sistema com a bandeja ligada: a janela nasce escondida. */
+let hideAtStart = false;
 
 /** Envio ao StarChef: ao entrar, ao voltar a conexão e a cada 20 s. */
 /** Aviso do canal ao vivo (pedido, comanda, mesa): baixa as cópias da operação. Ligado em `registerIpc`. */
@@ -54,10 +59,32 @@ function maintain() {
 
 const overlay = (theme: AppConfig["theme"]) => (theme === "dark" ? { color: "#0b0b0e", symbolColor: "#d4d4d8", height: 43 } : { color: "#ffffff", symbolColor: "#334155", height: 43 });
 
-function createWindow() {
-  // .ico só serve no Windows; no Linux a janela usa o PNG
+// .ico só serve no Windows; no Linux a janela usa o PNG
+const iconPath = () => {
   const file = process.platform === "win32" ? "icon.ico" : "icon.png";
-  const icon = app.isPackaged ? join(process.resourcesPath, file) : join(__dirname, "../../build", file);
+  return app.isPackaged ? join(process.resourcesPath, file) : join(__dirname, "../../build", file);
+};
+
+/** A bandeja vale no app instalado (em desenvolvimento, só com STARCHEF_BANDEJA=1: fechar a janela fecha o app). */
+const trayAllowed = () => app.isPackaged || process.env.STARCHEF_BANDEJA === "1";
+
+/** Liga ou desliga a bandeja e o início com o sistema (preferência `background`, F8 › Atualização). */
+function applyBackground(on: boolean) {
+  if (!tray) return;
+  if (on && trayAllowed()) tray.enable(); else tray.disable();
+  setAutostart(on && trayAllowed());
+}
+
+/** Traz a janela de volta (bandeja, segunda instância). Fechada de vez (bandeja desligada depois): abre outra. */
+function showWindow() {
+  if (!win || win.isDestroyed()) return createWindow();
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+function createWindow() {
+  const icon = iconPath();
 
   win = new BrowserWindow({
     width: 1366, height: 800, minWidth: 1024, minHeight: 600,
@@ -74,7 +101,14 @@ function createWindow() {
       devTools: !app.isPackaged,
     },
   });
-  win.once("ready-to-show", () => win?.show());
+  win.once("ready-to-show", () => { if (!hideAtStart) win?.show(); hideAtStart = false; });
+  // Com a bandeja ligada, o "x" esconde: o PDV continua enviando. Saindo de verdade (menu da bandeja, atualização), fecha.
+  win.on("close", (e) => {
+    if (quitting || !tray?.active) return;
+    e.preventDefault();
+    win?.hide();
+    tray.hidden();
+  });
   // Abriu e ficou de pé: a versão está confirmada.
   win.webContents.once("did-finish-load", () => {
     loaded = true;
@@ -166,8 +200,10 @@ function registerIpc(s: SessionService) {
   handle("app:quit", () => app.quit());
   handle("config:get", () => getConfig());
   handle("config:set", (patch: Partial<AppConfig>) => {
+    const before = getConfig().background !== false;
     const next = setConfig(typeof patch === "object" && patch ? patch : {}, s.info() !== null);
     if (process.platform === "win32") win?.setTitleBarOverlay(overlay(next.theme));
+    if ((next.background !== false) !== before) applyBackground(next.background !== false);
     return next;
   });
   const f = (fiscal = startFiscal(handle as unknown as Register, s, () => win, (h) => {
@@ -285,10 +321,9 @@ function registerIpc(s: SessionService) {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on("second-instance", () => {
-    if (win?.isMinimized()) win.restore();
-    win?.focus();
-  });
+  app.on("second-instance", () => showWindow());
+  // Daqui em diante é saída de verdade: o "x" não esconde mais, e a bandeja some.
+  app.on("before-quit", () => { quitting = true; tray?.disable(); });
   void app.whenReady().then(() => {
     app.setAppUserModelId("br.com.starchef.desktop");
     Menu.setApplicationMenu(null);
@@ -323,6 +358,16 @@ if (!app.requestSingleInstanceLock()) {
       },
     });
     registerIpc(operator);
+    // Bandeja: o que falta enviar desta loja (fila do StarChef e notas na fila da SEFAZ).
+    tray = new AppTray({ icon: iconPath(), show: showWindow, pending: () => {
+      if (!operator?.info()) return null;
+      const h = operator.handle();
+      // notas ainda indo à SEFAZ (recusada e bloqueada esperam alguém: não são "envio pendente")
+      const notes = (h.raw.prepare("SELECT count(*) n FROM fiscal_documents WHERE status IN ('pending','sending','uncertain','contingency')").get() as { n: number }).n;
+      return (sync?.counts(h).pending ?? 0) + notes;
+    } });
+    hideAtStart = startedHidden() && getConfig().background !== false && trayAllowed();
+    applyBackground(getConfig().background !== false);
     setInterval(pushNow, 20_000);
     setInterval(maintain, 3_600_000).unref();
     void operator.restore().catch((e: unknown) => {

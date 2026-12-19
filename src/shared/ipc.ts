@@ -6,7 +6,8 @@ import type { Address, Coupon, ItemOptions, Sale, Unit } from "./sale.ts";
 import type { ScaleLink, ScaleSettings, WeighEvent } from "./scale.ts";
 
 export type Theme = "light" | "dark";
-export type AppConfig = { theme: Theme; apiUrl: string; /** Servidor da loja que o StarChef informou. */ localServer?: string };
+export type AppConfig = { theme: Theme; apiUrl: string; /** Servidor da loja que o StarChef informou. */ localServer?: string;
+  /** Fechar a janela deixa o PDV na bandeja, enviando (e ele abre com o sistema). Ausente: ligado. */ background?: boolean };
 export const DEFAULT_CONFIG: AppConfig = { theme: "light", apiUrl: "https://api.starchef.com.br/api/v1" };
 
 export type Product = { id: string; code: string; ean: string; description: string; unit: Unit; unitCents: number; category: string; requiresVariation: boolean;

@@ -1,5 +1,5 @@
 /** F8 › Atualização: versão em uso, botão "Buscar atualização" com a porcentagem do download, e instalar. */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import type { UpdateState } from "../../../shared/ipc.ts";
 import { useUpdateState } from "../UpdateScreen.tsx";
@@ -27,6 +27,10 @@ const TONE = { info: "text-muted", success: "text-success-text", warning: "text-
 export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const s = useUpdateState();
   const [error, setError] = useState<string | null>(null);
+  // Fechar a janela deixa o PDV na bandeja (e ele abre com o sistema): preferência deste computador.
+  const [background, setBackground] = useState<boolean | null>(null);
+  useEffect(() => { if (open) void window.starchef.config.get().then((c) => setBackground(c.background !== false)); }, [open]);
+  const toggleBackground = (on: boolean) => { setBackground(on); void window.starchef.config.set({ background: on }).then((c) => setBackground(c.background !== false)); };
   const run = (call: () => Promise<{ ok: boolean; error?: string }>) => { setError(null); void call().then((r) => { if (!r.ok) setError(r.error ?? "Falha na atualização."); }); };
   const working = s?.status === "checking" || s?.status === "downloading" || s?.status === "installing";
   const d = s ? describe(s) : null;
@@ -54,6 +58,13 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
             </div>
           )}
           {error && <p className="text-[13px] text-danger-text">{error}</p>}
+          {background !== null && (
+            <label className="flex items-start gap-2 rounded-lg border border-line p-3 text-[13px]">
+              <input type="checkbox" className="mt-0.5" checked={background} onChange={(e) => toggleBackground(e.target.checked)} aria-label="Continuar na bandeja" />
+              <span><strong className="text-strong">Continuar na bandeja ao fechar a janela</strong><br />
+                <span className="text-muted">O PDV segue enviando vendas, notas e comandas ao StarChef e abre junto com o computador. Para fechar de vez: botão direito no ícone da bandeja › Sair do StarChef.</span></span>
+            </label>
+          )}
           <p className="text-[12.5px] text-muted">
             O app busca sozinho ao abrir: havendo versão nova, a tela de atualização mostra a porcentagem e dá para pular.
             Ao clicar em Buscar atualização, ela baixa e instala no fim; o app fecha e abre de novo na versão nova.

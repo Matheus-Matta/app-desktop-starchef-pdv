@@ -83,11 +83,14 @@ ${log.slice(-1500)}`}` } } }); waiting.clear(); };
     fresh: async (expression) => {
       const p = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page"), w = new WebSocket(p.webSocketDebuggerUrl);
       await new Promise((r, j) => { w.onopen = r; w.onerror = j; });
-      const value = await new Promise((r) => { w.onmessage = (m) => r(JSON.parse(m.data).result?.result?.value); w.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, returnByValue: true } })); });
+      // espera promessa; a página que fecha (a janela fechada) responde undefined em vez de travar
+      const value = await new Promise((r) => { w.onmessage = (m) => r(JSON.parse(m.data).result?.result?.value); w.onclose = () => r(undefined); w.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true } })); });
       w.close();
       return value;
     },
     crash: () => { ws.send(JSON.stringify({ id: ++id, method: "Page.crash" })); },
+    /** O processo principal do app (para mandar a ele o que o sistema mandaria, como o "x" da janela). */
+    pid: child.pid,
     js, key, type, until, burst, errors: () => errors, size: (width, height) => send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false }), shot: async (file) => writeFileSync(file, Buffer.from((await send("Page.captureScreenshot")).result.data, "base64")),
     scan: async (code) => { await type(code); await key("Enter"); await sleep(80); },
     total: () => js("document.querySelector('[aria-live=polite]').textContent.replace(/\\u00a0/g, ' ')"),

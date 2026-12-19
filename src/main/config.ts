@@ -18,7 +18,7 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 function sanitize(raw: Partial<Stored>): AppConfig {
   const url = typeof raw.apiUrl === "string" && apiUrlProblem(raw.apiUrl) === null ? raw.apiUrl : DEFAULT_CONFIG.apiUrl;
   const local = typeof raw.localServer === "string" && apiUrlProblem(raw.localServer) === null ? raw.localServer : undefined;
-  return { theme: raw.theme === "dark" ? "dark" : "light", apiUrl: url, ...(local ? { localServer: local } : {}) };
+  return { theme: raw.theme === "dark" ? "dark" : "light", apiUrl: url, ...(local ? { localServer: local } : {}), background: raw.background !== false };
 }
 
 /** O endereço que o StarChef informou: só sugestão, e só se for aceitável. */
@@ -47,8 +47,8 @@ function save(next: Stored) {
 }
 
 export function getConfig(): AppConfig {
-  const { theme, apiUrl, localServer } = load();
-  return { theme, apiUrl, ...(localServer ? { localServer } : {}) };
+  const { theme, apiUrl, localServer, background } = load();
+  return { theme, apiUrl, ...(localServer ? { localServer } : {}), background: background !== false };
 }
 export const installationId = () => load().installationId;
 

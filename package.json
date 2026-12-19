@@ -19,6 +19,7 @@
     "test:comanda:real": "node --no-warnings tests/e2e/comanda-real.e2e.mjs",
     "test:e2e:acbr": "node --no-warnings tests/e2e/fiscal-acbr.e2e.mjs",
     "test:e2e:gerenciado": "node --no-warnings tests/e2e/gerenciado.e2e.mjs",
+    "test:e2e:bandeja": "electron-vite build && node tests/e2e/bandeja.e2e.mjs",
     "comunicador": "node scripts/comunicador.mjs",
     "dist": "npm run build && node scripts/instalador.mjs"
   },

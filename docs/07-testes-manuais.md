@@ -193,6 +193,9 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 - [ ] 10.4b Durante a instalação aparece a janela **Atualizando o StarChef Desktop para a versão X** com a etapa; dar dois cliques no atalho nesse meio-tempo só avisa "Atualização em andamento" e não atrapalha. Ao terminar, a janela some e o PDV abre sozinho, uma vez só.
 - [ ] 10.5 **Volta de versão:** em máquina de teste, com uma 3ª versão que fecha ao abrir. Na 4ª abertura deve reinstalar a anterior, e não tentar a ruim de novo. Só volta se a anterior também veio por atualização automática e se a nova **não** mudou o banco.
 - [ ] 10.6 Cópia diária aparece em `backups` e abre como em `03-instalacao.md`.
+- [ ] 10.b1 **Bandeja:** com o PDV aberto e uma venda ainda não enviada, fechar a janela pelo "x". O ícone fica na bandeja (Windows: aviso "Continua na bandeja…" uma vez), a dica do ícone diz "1 envio pendente" e, com a internet de volta, passa a "Tudo enviado ao StarChef" sem abrir a janela. Clique no ícone (ou abrir pelo atalho): volta a mesma janela, sem segundo PDV.
+- [ ] 10.b2 Reiniciar o computador: o PDV abre sozinho, escondido na bandeja, e continua enviando. Botão direito › Sair do StarChef com envio pendente pergunta antes de fechar.
+- [ ] 10.b3 F8 › Atualização › desmarcar "Continuar na bandeja": fechar a janela fecha o app e ele não abre mais com o computador. Linux: o mesmo, pelo arquivo ~/.config/autostart/starchef-desktop.desktop (aparece e some com a opção).
 
 ## 11. Tela e uso
 - [ ] 11.1 Arrastar pela barra, minimizar, maximizar, encaixar nos lados, F11.
