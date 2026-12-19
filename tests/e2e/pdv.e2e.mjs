@@ -625,6 +625,21 @@ try {
     await app.until("document.querySelector('[aria-label=\"Porta da balança\"]')?.value === 'COM9' && !!document.querySelector('[data-origin=custom]')", "porta salva, personalizada");
     await app.key("Escape");
   });
+  await step("F8 › Nota fiscal mostra o diagnóstico e Revalidar configuração lista o que conferiu; F8 › Atualização tem a bandeja", async () => {
+    await app.key("F8");
+    await app.js("[...document.querySelectorAll('[data-dialog] button')].find((b) => b.textContent.includes('Nota fiscal')).click()");
+    assert.equal(await app.dialog(), "Nota fiscal (NFC-e)");
+    await app.until("!!document.querySelector('[data-fiscal-diagnosis]')", "linha de diagnóstico");
+    await app.js("[...document.querySelectorAll('[data-fiscal-diagnosis] button')].find((b) => b.textContent.includes('Revalidar')).click()");
+    await app.until("document.querySelectorAll('[data-revalidate] li').length >= 2", "o que a revalidação conferiu");
+    assert.match(await app.js("document.querySelector('[data-revalidate]').textContent"), /Cadastro fiscal|cadastro fiscal/);
+    await app.key("Escape");
+    await app.key("F8");
+    await app.js("[...document.querySelectorAll('[data-dialog] button')].find((b) => b.textContent.includes('Atualização')).click()");
+    await app.until("!!document.querySelector('[aria-label=\"Continuar na bandeja\"]')", "opção da bandeja");
+    assert.equal(app.errors().length, 0, app.errors().join("\n"));
+    await app.key("Escape");
+  });
   await step("abertura com diferença esperando o gerente: PDV bloqueado pedindo observação (e senha, se a loja tiver); autorizada aqui ou no StarChef, libera", async () => {
     backend.cashStatus = "pending_manager_approval";
     await app.js("window.starchef.cash.current().then((c) => c.ok && c.data ? window.starchef.cash.close(0) : null)");
