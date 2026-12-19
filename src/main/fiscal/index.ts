@@ -40,12 +40,15 @@ export function startFiscal(handle: Register, session: SessionService, window: (
   // O comunicador que vem no instalador: aberto escondido, só neste PC, com token gerado na primeira vez. É o padrão.
   // "Outro comunicador" (instalado à parte, endereço e token na F8) continua valendo: quem já usava, segue nele.
   const bundled = managedExe({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath(), override: dev("STARCHEF_FISCAL_EXE") });
+  // Fechar e abrir o comunicador (atualização, Reparar, trocar de comunicador, outro endereço): uma coisa de cada vez.
+  let swapping: Promise<unknown> = Promise.resolve();
+  const serial = <T>(fn: () => Promise<T>): Promise<T> => { const run = swapping.then(fn, fn); swapping = run.catch(() => undefined); return run; };
   // O comunicador se atualiza sozinho (update/communicator.ts): vale o baixado, se for mais novo que o do instalador.
   const updater = new CommunicatorUpdater({
     dir: join(app.getPath("userData"), "comunicador-bin"), bundled: { exe: bundled, version: versionAt(bundled) },
     enabled: () => mode === "managed" && managed.installed, extract: extractArchive, onChange: () => notify(),
     // Espera a nota que está na SEFAZ, troca e confere; não subiu, volta ao anterior.
-    apply: async (exe, version) => {
+    apply: (exe, version) => serial(async () => {
       if (!(await service.drain())) throw new Error("Havia nota sendo enviada: a troca do comunicador fica para a próxima busca.");
       // trocaram para outro comunicador enquanto este baixava: não religa o embutido
       if (mode !== "managed") { service.resume(); throw new Error("Este PC passou a usar outro comunicador: a troca não foi feita."); }
@@ -65,7 +68,7 @@ export function startFiscal(handle: Register, session: SessionService, window: (
         void watch();
         kick();
       }
-    },
+    }),
   });
   const managed = new ManagedCommunicator({
     exe: updater.effective().exe,
@@ -193,9 +196,11 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     await loaded;
     if (next !== "managed" && next !== "external") throw new DomainError("Escolha o comunicador do StarChef ou outro.");
     if (next === "managed" && !managed.installed) throw new DomainError("O Comunicador Fiscal não veio nesta instalação. Reinstale o StarChef Desktop.");
-    mode = next;
-    await remember();
-    if (mode === "managed") await managed.start(); else await managed.stop();
+    await serial(async () => {
+      mode = next;
+      await remember();
+      if (mode === "managed") await managed.start(); else await managed.stop();
+    });
     up = null;
     void watch();
     return transport.health();
@@ -238,7 +243,7 @@ export function startFiscal(handle: Register, session: SessionService, window: (
   handle("fiscal:repair", () => resultAsync(async () => {
     session.handle();
     if (mode !== "managed") throw new DomainError("Este PC usa outro comunicador: reabra-o por fora.");
-    await managed.restart();
+    await serial(() => managed.restart());
     up = null;
     void watch();
     return transport.health();
@@ -276,9 +281,11 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     try { url = normalizeUrl(typeof input?.url === "string" ? input.url : ""); } catch (e) { throw new DomainError(e instanceof Error ? e.message : "Endereço inválido."); }
     const typed = typeof input?.token === "string" ? input.token.trim().slice(0, 300) : "";
     connection = { url, token: typed || connection?.token || "" };
-    mode = "external";
-    await remember();
-    await managed.stop();
+    await serial(async () => {
+      mode = "external";
+      await remember();
+      await managed.stop();
+    });
     const h = await transport.health();
     up = null;
     void watch();
