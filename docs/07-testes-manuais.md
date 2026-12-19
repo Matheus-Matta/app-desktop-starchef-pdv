@@ -220,6 +220,12 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 - [ ] 10.g3 Durante a cobrança no 03, lançar uma sobremesa na 150 no 02: ela não entra nesta cobrança; depois do pagamento, aparece na 150 com "Conferir: chegou durante a cobrança".
 - [ ] 10.g4 Reservar no 03 e desligar o 03 no meio do TEF: no 02, a 150 continua "em cobrança no PDV 03" (não libera sozinha). Gerente: "Liberar (o outro caixa não responde)" — só depois de conferir que o 03 não cobrou. "Liberar comanda" no próprio 03 devolve a comanda aos outros.
 
+- [ ] 10.g5 **Venda com internet também avisa o grupo:** com os três PCs ligados e com internet, cobrar a 150 no PDV 02. Tirar a internet e, no PDV 03, abrir a 150 e reservar: nada da conta anterior volta (a reserva diz 0 itens). Uma venda recusada no 02 (ex.: troco em cartão numa loja que não deixa) não deixa a 150 "em cobrança".
+- [ ] 10.g6 **Fechada pelo app do garçom:** lançar na 150 pelo PDV 01, deixar subir ao StarChef, fechar a 150 pelo app do garçom (ou pela web). Com internet, abrir a lista de comandas em qualquer PDV. Tirar a internet: no 03, reservar a 150 não traz o item fechado.
+- [ ] 10.g7 **"Liberar comanda" logo depois de cobrar:** sem internet, cobrar a 150 no 03 e, em seguida, tocar em Liberar comanda: o PDV diz que ela já foi cobrada; no 02, a 150 aparece livre e sem os itens pagos.
+- [ ] 10.g8 **PDV reinstalado:** reinstalar o PDV 03 (ou apagar a pasta de dados). Entrar como operador de caixa: a F9 diz que um gerente precisa entrar nele. Entrar como gerente com internet: em até 1 min a rede volta a reconhecer o 03. Em StarChef › Terminais, a troca da chave fica na auditoria.
+- [ ] 10.g9 **Queda de energia:** com os três conectados, tirar da tomada o PDV 01: em até 1 min, a F9 dos outros mostra "PDV 01: sem contato desde …" e a reserva de comanda continua (2 de 3).
+
 ## 11. Tela e uso
 - [ ] 11.1 Arrastar pela barra, minimizar, maximizar, encaixar nos lados, F11.
 - [ ] 11.2 1024×600, 1366×768 e 1920×1080; escala do Windows em 125% e 150%; com "SEFAZ" e "Contingência" aparecendo juntos.
