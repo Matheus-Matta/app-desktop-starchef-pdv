@@ -174,7 +174,8 @@ export type Command = { id: string; number: string; code: string; occupied: bool
   lan?: { mine?: boolean; holder?: string; since?: string; needsReserve?: boolean } };
 export type CommandItem = { id: string; productId: string; description: string; unit: Unit; qtyMilli: number; unitCents: number; totalCents: number; note: string; sent: boolean; chargeable: boolean; /** Lançado aqui e ainda não enviado ao StarChef. */ waiting?: boolean;
   /** Lançado em outro caixa da loja (rede da loja), e o nome dele. */ from?: string;
-  /** Chegou durante a cobrança anterior da comanda (ficou fora dela): conferir. */ late?: boolean };
+  /** Chegou durante a cobrança anterior da comanda (ficou fora dela): conferir. */ late?: boolean;
+  /** Lançado aqui e ainda sem o StarChef: só neste caixa, ou já confirmado pela maioria dos caixas da loja. */ lan?: "local" | "store" };
 export type Table = { id: string; number: string; sector: string; status: string; commands: Command[]; /** Cadeiras da mesa. */ capacity: number;
   /** Pedido da mesa (sem comanda). `here`: aberto neste terminal (inclui o ainda não enviado); `charging`: está no pagamento do PDV. */
   order: { id: string; guests: number; totalCents: number; items: number; here: boolean; charging?: boolean; offline?: boolean } | null };

@@ -142,3 +142,21 @@ test("o aviso 'fechado no StarChef' não esconde item que o StarChef voltou a li
   const d = await C.commandItems(r.c, ID);
   assert.deepEqual(d.items.map((i) => [i.id, i.chargeable]), [["prato", true]], "vale a lista do StarChef");
 });
+
+test("o lançado aqui sem internet aparece como 'salvo neste caixa' e, aceito pela maioria, 'confirmado na loja'", async () => {
+  const { ackOpen, answer } = await import("../src/main/lan/closing.ts");
+  const r = rig();
+  r.b.server = [];
+  await C.refreshCommands(r.c);
+  r.b.offline = true;
+  await C.launch(r.c, ID, { productId: "p", qtyMilli: 1000, options: null });
+  const me = identityFrom("b-pdv02", newIdentityPem());
+  r.h.raw.prepare("UPDATE settings SET value='b-pdv02' WHERE key='lan.self'").run();
+  const [ev] = captureOwn(r.h, me);
+  ackOpen(r.h, [ev!]);
+  let d = await C.commandItems(r.c, ID);
+  assert.equal(d.items[0]!.lan, "local");
+  answer(r.h, { t: "acked", by: "a-pdv01", list: [{ origin: "b-pdv02", seq: ev!.seq }] });
+  d = await C.commandItems(r.c, ID);
+  assert.equal(d.items[0]!.lan, "store", "2 de 2 caixas: confirmado na loja");
+});

@@ -314,7 +314,7 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
                           <span className="mt-1 flex flex-wrap items-center gap-1">
                             <span className="num mr-1 text-[12px] text-muted">{formatQty(i.qtyMilli, i.unit)}{i.unit === "KG" ? " kg" : " un"}</span>
                             {taken.has(i.id) && <Tag tone="brand">Na venda</Tag>}
-                            {i.from ? <Tag tone="brand">No {i.from}</Tag> : <Tag tone={i.sent ? "success" : "warning"}>{i.waiting ? "Sem rede" : i.sent ? "Cozinha" : "Não enviado"}</Tag>}
+                            {i.from ? <Tag tone="brand">No {i.from}</Tag> : <Tag tone={i.sent ? "success" : i.lan === "store" ? "brand" : "warning"}>{i.lan === "store" ? "Confirmado na loja" : i.lan === "local" ? "Salvo neste caixa" : i.waiting ? "Sem rede" : i.sent ? "Cozinha" : "Não enviado"}</Tag>}
                             {i.late && <Tag tone="warning">Conferir: chegou durante a cobrança</Tag>}
                             {!i.sent && !i.from && <button type="button" aria-label={`Observação de ${i.description}`} title="Observação (só antes de ir para a cozinha)" onClick={() => setNoting(noting?.item.id === i.id ? null : { item: i, text: i.note })}
                               className="ml-auto inline-grid size-7 place-items-center rounded-md text-muted hover:bg-hover hover:text-strong"><i className="pi pi-pencil" /></button>}

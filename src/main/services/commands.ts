@@ -16,7 +16,7 @@ import { saleBody } from "../sync/body.ts";
 import { audit, DomainError, enqueue, nowIso, type Q } from "./common.ts";
 import { loadPeers } from "../lan/peers.ts";
 import { cloudClosed, type PeerItem, peerItems, selfOf, voidedByPeers } from "../lan/store.ts";
-import { holderOf, lastPaidAt, paidItems } from "../lan/closing.ts";
+import { confirmedHere, holderOf, lastPaidAt, paidItems } from "../lan/closing.ts";
 
 export type Ctx = { h: Handle; api: ApiClient; operatorId: string; restaurantId: string };
 type Obj = Record<string, unknown>;
@@ -230,7 +230,20 @@ export function lanHold(h: Handle, command: string, extra: string[] = []): strin
  * aplica o fechamento: reservada aqui, cobra o que entrou na reserva; em outro caixa, nada; sem internet e sem reserva,
  * pede para reservar; com internet e item de outro caixa que este não tem, espera ele chegar ao StarChef.
  */
-function withPeers(h: Handle, key: string, command: Command, items: CommandItem[]): { command: Command; items: CommandItem[] } {
+/** "Salvo neste caixa" ou "confirmado na loja" (a maioria aceitou), para o lançado aqui que o StarChef ainda não tem. */
+function lanState(h: Handle, items: CommandItem[]): CommandItem[] {
+  const self = selfOf(h), peers = loadPeers(h).length;
+  if (!self || !peers) return items;
+  const q = h.raw.prepare("SELECT seq FROM lan_events WHERE origin=? AND item=? AND type='items' AND state='local'");
+  return items.map((i) => {
+    if (!i.waiting || i.from) return i;
+    const row = q.get(self, i.id) as { seq: number } | undefined;
+    return row ? { ...i, lan: confirmedHere(h, self, row.seq, peers + 1) ? "store" as const : "local" as const } : i;
+  });
+}
+
+function withPeers(h: Handle, key: string, command: Command, raw: CommandItem[]): { command: Command; items: CommandItem[] } {
+  const items = lanState(h, raw);
   const gone = voidedByPeers(h, key), paid = paidItems(h, key), known = new Set(items.map((i) => i.id)), lateAt = lastPaidAt(h, key);
   const unseen = peerItems(h, key).filter((p) => !known.has(p.id) && !paid.has(p.id));
   // lançado antes do pagamento da vez anterior e fora dela: conferir (não é do próximo cliente do cartão)
