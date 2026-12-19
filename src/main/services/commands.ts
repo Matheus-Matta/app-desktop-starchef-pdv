@@ -153,11 +153,16 @@ const pendingOf = (h: Handle, x: Cached): (Queued & { up: boolean })[] => {
     .filter((q) => !known.has(q.id) && !voided.has(q.id));
 };
 const offlineCommand = (h: Handle, x: Cached): Command => {
-  const q = pendingOf(h, x), l = x.last;
-  // o lançado em outro caixa da loja (rede da loja) que a cópia daqui não tem também conta
-  const known = new Set((x.items ?? []).map((i) => i.id)), peers = peerItems(h, x.id).filter((p) => !known.has(p.id));
-  return { id: x.id, number: x.number, code: x.code, occupied: q.length > 0 || peers.length > 0 || l?.occupied === true, customer: l?.customer ?? "", table: l?.table ?? null, tableId: l?.tableId ?? null,
-    items: (l?.items ?? 0) + q.length + peers.length, totalCents: (l?.totalCents ?? 0) + [...q, ...peers].reduce((a, i) => a + lineTotal(i.unitCents, i.qtyMilli), 0), offline: true };
+  const paid = paidItems(h, x.id), gone = voidedByPeers(h, x.id), l = x.last;
+  const q = pendingOf(h, x).filter((i) => !paid.has(i.id));
+  // o lançado em outro caixa da loja (rede da loja) que a cópia daqui não tem também conta; o já cobrado num fechamento
+  // da loja e o cancelado em outro caixa, não
+  const known = new Set((x.items ?? []).map((i) => i.id)), peers = peerItems(h, x.id).filter((p) => !known.has(p.id) && !paid.has(p.id));
+  const kept = x.items?.filter((i) => !paid.has(i.id) && !gone.has(i.id));
+  const baseItems = kept ? kept.length : l?.items ?? 0, baseTotal = kept ? kept.reduce((a, i) => a + i.totalCents, 0) : l?.totalCents ?? 0;
+  const busy = q.length > 0 || peers.length > 0 || (kept ? kept.length > 0 : l?.occupied === true);
+  return { id: x.id, number: x.number, code: x.code, occupied: busy, customer: l?.customer ?? "", table: l?.table ?? null, tableId: l?.tableId ?? null,
+    items: baseItems + q.length + peers.length, totalCents: baseTotal + [...q, ...peers].reduce((a, i) => a + lineTotal(i.unitCents, i.qtyMilli), 0), offline: true };
 };
 
 export async function listCommands(c: Ctx, input: { text?: unknown; occupied?: unknown }): Promise<Command[]> {

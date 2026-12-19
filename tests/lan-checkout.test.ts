@@ -81,6 +81,8 @@ test("exemplo de aceite do doc 10: sem internet, o PDV 03 reserva, cobra R$ 59,9
   await L.finish(s.h, s.net("pdv03"), ID, (r as { slot: number }).slot, { paid: "v03" });
   assert.equal(L.holderOf(s.box.pdv02.h, ID), null);
   assert.deepEqual([...L.paidItems(s.box.pdv02.h, ID)].sort(), ["bebida", "prato"]);
+  const card = (await C.listCommands(s.c, {})).find((x) => x.id === ID)!;
+  assert.deepEqual([card.occupied, card.items, card.totalCents], [false, 0, 0], "paga: a lista mostra a comanda livre");
 
   // internet de volta: o repasse leva a origem e a assinatura de quem lançou
   s.b.offline = false;
