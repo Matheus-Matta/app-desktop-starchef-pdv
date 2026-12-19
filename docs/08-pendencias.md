@@ -138,6 +138,7 @@ Posso juntar as duas na `release/v3.0.0` e publicar (3.2.20 e 3.2.21, ou uma só
 - Certificado: até 18/12/2026, A1 e senha digitados no comunicador. Desde 18/12/2026 (doc 10), o comunicador vem no instalador e o PDV grava nele o A1 cadastrado no StarChef quando um gerente entra no caixa; à mão continua possível. O CSC e o resto vêm do StarChef.
 - Código de barras é o `ean` do produto.
 - Testes manuais ficam com você.
+- F8 › Nota fiscal fica livre para qualquer operador (trocar o comunicador, endereço e ligar a emissão), como sempre foi. Só baixar o A1 do StarChef e inutilizar números pedem gerente (decidido em 19/12/2026).
 - Taxa de serviço: percentual do cadastro da loja sobre o subtotal, entra ao cobrar comanda e o caixa pode tirar.
 - Cobrar comanda, trocar de mesa e cancelar item exigem conexão, porque a comanda é compartilhada. Lançar e mandar à cozinha funcionam sem rede.
 - Zustand e Electron Updater, citados no plano, não são usados: o primeiro não fez falta; o segundo confia na assinatura de código, que não existe, então a atualização usa assinatura própria.
