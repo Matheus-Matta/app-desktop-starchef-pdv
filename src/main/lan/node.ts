@@ -236,6 +236,18 @@ export class LanNode {
   }
 
   private async loop(link: Link) {
+    try { await this.read(link); } catch (e) {
+      this.o.log?.(`[rede] conexão com ${link.ch.peer.slice(0, 8)} fechada por erro: ${e instanceof Error ? e.message : "erro"}`);
+      link.ch.close();
+    }
+    if (this.links.get(link.ch.peer) === link) {
+      this.links.delete(link.ch.peer);
+      this.o.log?.(`[rede] desconectado de ${link.ch.peer.slice(0, 8)}`);
+      this.o.onChange?.();
+    }
+  }
+
+  private async read(link: Link) {
     const { ch } = link;
     for (;;) {
       const m = (await ch.receive()) as Record<string, unknown> | null;
@@ -259,11 +271,6 @@ export class LanNode {
           .catch(() => null).then((r) => ch.send({ t: "res", id, body: r }));
       } else if (m.t === "res" && typeof m.id === "string") { this.waiting.get(m.id)?.(m.body); this.waiting.delete(m.id); }
       else if (m.t === "tell" && m.body && typeof m.body === "object") { try { await this.handler?.(ch.peer, m.body as Record<string, unknown>); } catch { /* ignora */ } }
-    }
-    if (this.links.get(ch.peer) === link) {
-      this.links.delete(ch.peer);
-      this.o.log?.(`[rede] desconectado de ${ch.peer.slice(0, 8)}`);
-      this.o.onChange?.();
     }
   }
 
