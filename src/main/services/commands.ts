@@ -231,7 +231,8 @@ export function lanHold(h: Handle, command: string, extra: string[] = []): strin
 function withPeers(h: Handle, key: string, command: Command, items: CommandItem[]): { command: Command; items: CommandItem[] } {
   const gone = voidedByPeers(h, key), paid = paidItems(h, key), known = new Set(items.map((i) => i.id)), lateAt = lastPaidAt(h, key);
   const unseen = peerItems(h, key).filter((p) => !known.has(p.id) && !paid.has(p.id));
-  const late = new Set(unseen.filter((p) => lateAt && p.at < lateAt).map((p) => p.id));
+  // lançado antes do pagamento da vez anterior e fora dela: conferir (não é do próximo cliente do cartão)
+  const late = new Set(unseen.filter((p) => lateAt && p.at <= lateAt).map((p) => p.id));
   let list = [...items.filter((i) => !gone.has(i.id) && !paid.has(i.id)), ...unseen.map((p) => ({ ...fromPeer(h, p), ...(late.has(p.id) ? { late: true } : {}) }))];
   const held = holderOf(h, key), self = selfOf(h);
   if (held && held.holder !== self) {

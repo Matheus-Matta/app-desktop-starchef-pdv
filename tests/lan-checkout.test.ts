@@ -107,3 +107,18 @@ test("comanda reservada para cobrar: lançar nela (PDV ou Balança Rápida) é r
   await L.finish(s.box.pdv02.h, s.net("pdv02"), ID, (r as { slot: number }).slot, { released: "op" });
   assert.deepEqual(await C.launch(s.c, ID, { productId: "bebida", qtyMilli: 1000, options: null }), { offline: true }, "liberada: lança normal");
 });
+
+test("item que chegou durante o pagamento (rede ruim no caixa de origem) aparece como 'conferir' na próxima vez, não como do próximo cliente", async () => {
+  const s = loja();
+  await C.refreshCommands(s.c);
+  s.b.offline = true;
+  s.h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('lan.offline','1','t')").run();
+  s.launch("pdv01", "prato", "kilo", "KG", 650, 7990);
+  const r = await L.reserve(s.h, s.net("pdv03"), ID, "t1", (ev) => s.deliver("pdv03", ev));
+  s.launch("pdv01", "bebida", "bebida", "UN", 1000, 800); // durante o pagamento
+  await new Promise((ok) => setTimeout(ok, 5));
+  await L.finish(s.h, s.net("pdv03"), ID, (r as { slot: number }).slot, { paid: "v03", items: ["prato"], at: new Date().toISOString() });
+  for (const b of Object.values(s.box)) L.ackPending(b.h);
+  const d = await C.commandItems(s.c, ID);
+  assert.deepEqual(d.items.map((i) => [i.id, i.late ?? false]), [["bebida", true]]);
+});

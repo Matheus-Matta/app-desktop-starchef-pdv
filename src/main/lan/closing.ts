@@ -45,7 +45,7 @@ const EXPIRED = "~expirada";
 type Row = { key: string; command: string; promised: string | null; promised_at: string | null; accepted: string | null; value: string | null; decided: string | null };
 export type Reservation = { holder: string; attempt: string; at: string; items: { origin: string; seq: number; item: string }[] };
 /** `paid`: a venda; `items`: o que ela cobrou da reserva (cobrança parcial: o resto volta a ficar em aberto). */
-export type Outcome = { paid?: string; items?: string[]; released?: string; forced?: boolean };
+export type Outcome = { paid?: string; items?: string[]; /** quando a venda foi gravada */ at?: string; released?: string; forced?: boolean };
 
 const commandOf = (key: string) => key.split(":").slice(1, -1).join(":");
 const slotOf = (key: string) => Number(key.split(":").at(-1));
@@ -86,9 +86,14 @@ export function paidItems(h: Handle, command: string): Set<string> {
   return out;
 }
 
-/** Quando a última vez paga da comanda foi decidida (o que foi lançado antes disso e ficou de fora, a tela manda conferir). */
+/**
+ * Quando a última vez paga da comanda foi paga (a venda gravada; antigo: o início da reserva). O que foi lançado antes
+ * disso e ficou de fora da cobrança — durante o pagamento, ou com a rede ruim — a tela manda conferir: não é do próximo
+ * cliente do cartão.
+ */
 export function lastPaidAt(h: Handle, command: string): string | null {
-  return slots(h, command).filter((s) => s.reservation && s.outcome?.paid).at(-1)?.reservation?.at ?? null;
+  const s = slots(h, command).filter((x) => x.reservation && x.outcome?.paid).at(-1);
+  return s ? s.outcome!.at ?? s.reservation!.at : null;
 }
 
 /** A reserva em vigor (decidida e sem desfecho), se houver. */
@@ -294,14 +299,14 @@ export async function finish(h: Handle, net: Net, command: string, slot: number,
 }
 
 /** As vendas gravadas aqui cuja vez ainda não foi levada ao grupo como paga (e o desfecho, se já conhecido). */
-export function unfinishedPaid(h: Handle, _self?: string): { command: string; slot: number; sale: string; items?: string[]; known: Outcome | null }[] {
+export function unfinishedPaid(h: Handle, _self?: string): { command: string; slot: number; sale: string; items?: string[]; at?: string; known: Outcome | null }[] {
   const raw = h.raw.prepare("SELECT value v FROM settings WHERE key='lan.paying'").get() as { v: string } | undefined;
-  const list = parse<{ command: string; slot: number; sale: string; items?: string[] }[]>(raw?.v ?? null) ?? [];
+  const list = parse<{ command: string; slot: number; sale: string; items?: string[]; at?: string }[]>(raw?.v ?? null) ?? [];
   return list.map((x) => ({ ...x, known: parse<Outcome>(row(h, `out:${x.command}:${x.slot}`)?.decided ?? null) }));
 }
-export function rememberPaying(h: Handle, entry: { command: string; slot: number; sale: string; items?: string[] } | null, done?: { command: string; slot: number }) {
+export function rememberPaying(h: Handle, entry: { command: string; slot: number; sale: string; items?: string[]; at?: string } | null, done?: { command: string; slot: number }) {
   const raw = h.raw.prepare("SELECT value v FROM settings WHERE key='lan.paying'").get() as { v: string } | undefined;
-  let list = parse<{ command: string; slot: number; sale: string; items?: string[] }[]>(raw?.v ?? null) ?? [];
+  let list = parse<{ command: string; slot: number; sale: string; items?: string[]; at?: string }[]>(raw?.v ?? null) ?? [];
   if (entry) list = [...list.filter((x) => !(x.command === entry.command && x.slot === entry.slot)), entry];
   if (done) list = list.filter((x) => !(x.command === done.command && x.slot === done.slot));
   h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('lan.paying',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").run(JSON.stringify(list), nowIso());

@@ -72,7 +72,7 @@ export function completeSale(h: Handle, raw: unknown, operatorId: string | null 
       }
       paying.push({ command, slot: held.slot, items: ids }); // só o que esta venda cobrou: o resto da reserva volta a ficar em aberto
     }
-    for (const x of paying) rememberPaying(h, { ...x, sale: sale.id });
+    for (const x of paying) rememberPaying(h, { ...x, sale: sale.id, at: nowIso() });
     enqueue(tx, { eventType: "sale.completed", entityType: "sale", entityId: sale.id, operatorId,
       payload: { id: sale.id, number, cashSessionId: cash.id, document: sale.document, totals: tt, items: sale.items, payments: sale.payments, completedAt: at, service: sale.service ?? null, ...(sale.table ? { table: sale.table } : {}), ...(sale.coupon ? { coupon: sale.coupon.code } : {}), ...(approved && tt.discounts > 0 ? { approved: true } : {}) } });
     for (const i of sale.items) if (i.cancelled) audit(tx, "sale.item.cancel", "sale_item", i.id, `#${number} item ${i.seq} ${i.description}: ${i.cancelReason ?? "sem motivo"}`.slice(0, 250), operatorId);
