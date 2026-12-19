@@ -106,7 +106,7 @@ const store = (h: Handle, all: Cached[]) => {
 };
 /** Todos os cartões da loja. Lista incompleta não substitui a guardada. */
 async function fetchCommands(c: Ctx): Promise<Command[]> {
-  const all = new Map<string, Command>();
+  const all = new Map<string, Command>(), startedAt = nowIso();
   for (let page = 1; ; page++) {
     const d = (await c.api.request("GET", `/commands/?${new URLSearchParams({ restaurant: c.restaurantId, is_active: "true", page_size: "100", ordering: "number", page: String(page) })}`)) as { results?: Obj[]; next?: unknown };
     for (const r of Array.isArray(d.results) ? d.results : []) all.set(str(r.id), toCommand(r));
@@ -114,6 +114,8 @@ async function fetchCommands(c: Ctx): Promise<Command[]> {
     if (page === 20) return [...all.values()];
   }
   if (c.h.raw.open) {
+    // livre e sem nada no StarChef (fechada pelo app do garçom, pela web...): o que a rede achava em aberto nela já não está
+    for (const x of all.values()) if (!x.occupied && x.items === 0) cloudClosed(c.h, x.id, new Set(), startedAt);
     const old = new Map(cached(c.h).map((x) => [x.id, x]));
     store(c.h, [...all.values()].map((x) => {
       const o = old.get(x.id);

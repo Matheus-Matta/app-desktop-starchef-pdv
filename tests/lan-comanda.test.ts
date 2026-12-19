@@ -22,7 +22,7 @@ function rig() {
   h.raw.prepare("INSERT INTO products (id,code,ean,name,search,unit,unit_cents,category,requires_variation,counter,synced_at,options,sector_id,sector_name) VALUES ('p','1','','Bebida','bebida','UN',800,'',0,1,'t','{\"variations\":[],\"addons\":[],\"notes\":true}',NULL,'')").run();
   const api = { request: async (m: string, path: string) => {
     if (b.offline) throw new OfflineError("x");
-    if (m === "GET" && path.startsWith("/commands/?")) return { results: [{ id: ID, number: 150, code: "150", status: "occupied", pending_items: b.server.length, pending_total: b.server.length ? "8.00" : "0.00" }], next: null };
+    if (m === "GET" && path.startsWith("/commands/?")) return { results: [{ id: ID, number: 150, code: "150", status: b.server.length ? "occupied" : "free", pending_items: b.server.length, pending_total: b.server.length ? "8.00" : "0.00" }], next: null };
     if (m === "GET") return { command: { id: ID, number: 150, code: "150", status: "occupied", pending_items: b.server.length, pending_total: b.server.length ? "8.00" : "0.00" }, items: b.server };
     return {};
   } } as unknown as ApiClient;
@@ -111,4 +111,16 @@ test("comanda fechada no StarChef por outro caminho (app do garçom): o item som
   cloudClosed(s.h, ID, new Set(), "2000-01-01T00:00:00.000Z");
   assert.deepEqual(publishCloudClosed(s.h, me), []);
   assert.equal(peerItems(s.h, ID).length, 1);
+});
+
+test("a lista de comandas também percebe: comanda livre e vazia no StarChef tem o que a rede achava em aberto fechado", async () => {
+  const { publishCloudClosed } = await import("../src/main/lan/store.ts");
+  const r = rig();
+  r.plate();
+  r.pdv01.h.raw.prepare("UPDATE sync_outbox SET status='sent'").run();
+  acceptRemote(r.h, captureOwn(r.pdv01.h, r.pdv01.me), (id) => (id === "a-pdv01" ? edPublic(r.pdv01.me.publicKey) : null));
+  r.h.raw.prepare("UPDATE lan_events SET received_at='2026-12-19T10:00:00.000Z'").run();
+  r.b.server = [];
+  await C.listCommands(r.c, {}); // a 150 vem livre e sem itens
+  assert.deepEqual(publishCloudClosed(r.h, identityFrom("b-pdv02", newIdentityPem())).map((e) => e.item), ["prato"]);
 });
