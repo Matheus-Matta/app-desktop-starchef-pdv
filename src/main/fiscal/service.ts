@@ -53,8 +53,9 @@ export class FiscalService {
   private running: Promise<void> | null = null;
   /** Notas sendo enviadas agora (fila ou botão): ninguém mais mexe nelas até a resposta. */
   private readonly inFlight = new Set<string>();
-  /** Troca do comunicador em andamento: nenhuma nota nova vai a ele (`drain`). */
-  private paused = false;
+  /** Quantas trocas (comunicador, A1) estão com a fila parada agora: só anda quando nenhuma precisa dela parada. */
+  private pauses = 0;
+  private get paused() { return this.pauses > 0; }
   private again = false;
   private readonly d: Deps;
   constructor(d: Deps) { this.d = d; }
@@ -244,14 +245,15 @@ export class FiscalService {
    * espera outra hora (fila liberada de novo). Depois da troca, `resume`.
    */
   async drain(waitMs = 60_000): Promise<boolean> {
-    this.paused = true;
+    this.pauses++;
     const until = Date.now() + waitMs;
     while ((this.inFlight.size > 0 || this.running) && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
     if (this.inFlight.size === 0 && !this.running) return true;
-    this.paused = false;
+    this.pauses = Math.max(0, this.pauses - 1);
     return false;
   }
-  resume() { this.paused = false; }
+  /** Uma troca terminou (cada `drain` que deu certo tem o seu `resume`). */
+  resume() { this.pauses = Math.max(0, this.pauses - 1); }
 
   private async step(h: Handle, listed: D.DocRow) {
     // A lista foi lida no começo da volta: o botão do pedido pode ter mexido nesta nota no meio-tempo.

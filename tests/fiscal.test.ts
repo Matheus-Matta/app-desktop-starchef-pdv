@@ -560,3 +560,16 @@ test("resposta perdida, comunicador guardou o recibo: a nota fecha com o XML sem
   await new Promise((ok) => setImmediate(ok));
   assert.deepEqual(r.confirmed, [key], "gravou: o comunicador pode apagar o recibo");
 });
+
+test("duas trocas com a fila parada ao mesmo tempo (comunicador e A1): a fila só anda quando as duas terminam", async () => {
+  const r = rig({ [E]: [OK] });
+  r.sell("v1");
+  assert.equal(await r.svc.drain(1_000), true);
+  assert.equal(await r.svc.drain(1_000), true);
+  r.svc.resume(); // a primeira troca terminou
+  await r.run();
+  assert.deepEqual(r.calls, [], "a outra ainda está trocando: nada vai ao comunicador");
+  r.svc.resume();
+  await r.run();
+  assert.deepEqual(r.calls.map((c) => c.path), [E]);
+});
