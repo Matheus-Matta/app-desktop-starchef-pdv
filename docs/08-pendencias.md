@@ -130,6 +130,8 @@ Duas branches a partir de `release/v3.0.0`, testadas, sem merge:
 - `feature/certificado-do-desktop` (só local, D:\projetos\starchef-certificado): `GET /fiscal/config/{id}/desktop-certificate/`
   entrega o A1 ao PDV, só para gerente da loja ou admin, terminal não revogado, com auditoria
   `desktop_certificate_delivered`. Sem ela, o desktop mostra "precisa do StarChef 3.2.21" e o A1 segue sendo escolhido à mão.
+  Desde 19/12/2026 a mesma rota aceita `?chave=` (a pública do comunicador do caixa) e devolve o A1 num envelope que só
+  aquele comunicador abre (o PDV só repassa).
 
 Posso juntar as duas na `release/v3.0.0` e publicar (3.2.20 e 3.2.21, ou uma só)?
 

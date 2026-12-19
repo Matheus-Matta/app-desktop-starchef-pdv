@@ -2,7 +2,9 @@
  * O certificado A1 vem do StarChef, não do pendrive de cada caixa. O cadastro fiscal do restaurante já guarda o A1 e a
  * senha (é com eles que a nota da nuvem é assinada); `GET /fiscal/config/{id}/desktop-certificate/` (StarChef 3.2.21+)
  * os entrega a gerente ou administrador da loja, e este PC os passa direto ao Comunicador Fiscal dele
- * (`/v1/config/emitente`), que guarda cifrado. O PDV não grava o arquivo nem a senha: aqui fica só a impressão digital
+ * (`/v1/config/emitente`), que guarda cifrado. Com comunicador 1.3.3+ e StarChef com o envelope, o A1 vem cifrado só
+ * para a chave daquele comunicador (`/v1/config/identidade` → `?chave=` → `/v1/config/emitente-envelope`) e o PDV nem
+ * vê o arquivo nem a senha. O PDV não grava o arquivo nem a senha: aqui fica só a impressão digital
  * (SHA-256), a validade e quando chegou, para perguntar depois "mudou?" sem tirar outra cópia.
  *
  * Quando: ao entrar um gerente neste caixa (o operador de caixa não exporta o A1), quando o comunicador sobe sem o
@@ -72,9 +74,13 @@ export async function provisionCertificate(o: ProvisionInput): Promise<Certifica
     return save(h, { ...now, status: "needs_manager", message: "O certificado A1 vem do StarChef quando um gerente ou administrador entra neste caixa (uma vez, e de novo só quando o A1 mudar)." });
   }
   const tenho = have.present && now.sha256 && !o.force ? now.sha256 : "";
+  // A chave do comunicador (v1.3.3+): o StarChef (3.2.21+) cifra o A1 só para ele e este PDV só repassa o envelope.
+  const id = await o.transport.call("/v1/config/identidade", {}).catch(() => null);
+  const chave = id?.status === 200 && typeof id.data.chave === "string" ? id.data.chave : "";
+  const query = new URLSearchParams({ ...(tenho ? { tenho } : {}), ...(chave ? { chave } : {}) }).toString();
   let d: Record<string, unknown>;
   try {
-    d = (await o.api.request("GET", `/fiscal/config/${kit.configId}/desktop-certificate/${tenho ? `?tenho=${tenho}` : ""}`)) as Record<string, unknown>;
+    d = (await o.api.request("GET", `/fiscal/config/${kit.configId}/desktop-certificate/${query ? `?${query}` : ""}`)) as Record<string, unknown>;
   } catch (e) {
     if (e instanceof OfflineError) return now;
     if (e instanceof ApiError && [404, 405].includes(e.status)) {
@@ -88,15 +94,18 @@ export async function provisionCertificate(o: ProvisionInput): Promise<Certifica
   }
   const sha256 = typeof d.sha256 === "string" ? d.sha256 : null, until = typeof d.vence_em === "string" ? d.vence_em : null;
   if (d.mudou === false) return save(h, { ...now, status: "ok", message: "", sha256, until: until ?? have.until });
+  const envelope = d.envelope && typeof d.envelope === "object" ? d.envelope : null;
   const pfx = typeof d.pfx_base64 === "string" ? d.pfx_base64 : "", senha = typeof d.senha === "string" ? d.senha : "";
-  if (!pfx) return now;
-  const a = await o.transport.call("/v1/config/emitente", { cnpj: kit.issuer.cnpj, certificado: { pfx_base64: pfx, senha } });
+  if (!envelope && !pfx) return now;
+  // Cifrado: vai fechado ao comunicador, que confere e grava. Aberto (StarChef ou comunicador anterior): como antes.
+  const a = envelope ? await o.transport.call("/v1/config/emitente-envelope", { envelope })
+    : await o.transport.call("/v1/config/emitente", { cnpj: kit.issuer.cnpj, certificado: { pfx_base64: pfx, senha } });
   if (a.status !== 200) {
     const why = String(a.data.mensagem ?? a.data.detail ?? `o comunicador respondeu ${a.status}`);
     audit(h.db as unknown as Q, "fiscal.certificate_refused", "settings", null, why.slice(0, 200), o.operatorId);
     return save(h, { ...now, status: "refused", message: `O Comunicador Fiscal não aceitou o A1 do StarChef: ${why}` });
   }
   const after = await stored(o.transport, kit.issuer.cnpj).catch(() => null);
-  audit(h.db as unknown as Q, "fiscal.certificate_provisioned", "settings", null, `A1 do StarChef (${(sha256 ?? "").slice(0, 12)}), válido até ${after?.until ?? until ?? "?"}`, o.operatorId);
+  audit(h.db as unknown as Q, "fiscal.certificate_provisioned", "settings", null, `A1 do StarChef (${(sha256 ?? "").slice(0, 12)}${envelope ? ", cifrado para este comunicador" : ""}), válido até ${after?.until ?? until ?? "?"}`, o.operatorId);
   return save(h, { status: "ok", message: "", sha256, until: after?.until ?? until, at: nowIso() });
 }

@@ -200,6 +200,8 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 - [ ] 10.c1 **Comunicador se atualiza sozinho:** com o PDV na versão X e o comunicador 1.3.3, publicar no app-fiscal-acbr um Release estável 1.3.4 (assinado). Em até 6 h (ou F8 › Nota fiscal › Verificar atualização), a F8 mostra "Comunicador atualizado para a 1.3.4", sem pedir A1, CSC, porta nem token, e a próxima venda sai com nota. Com uma nota indo à SEFAZ na hora, a troca espera (ou fica para a próxima busca).
 - [ ] 10.c2 Release sem `SHA256SUMS.txt.sig`, com assinatura de outra chave ou pré-lançamento: nada é instalado e a F8 diz o motivo. Release 2.0.0: a F8 avisa que chega numa atualização do StarChef Desktop.
 
+- [ ] 10.c3 **A1 cifrado para o comunicador** (StarChef com o envelope e comunicador 1.3.3): gerente entra no caixa; F8 › Nota fiscal mostra o A1 conferido e a auditoria do PDV diz "cifrado para este comunicador". No StarChef, a auditoria da configuração fiscal registra a entrega com `cifrado: true`. Com o comunicador antigo (sem `/v1/config/identidade`), o A1 continua chegando, aberto, como antes.
+
 ## 11. Tela e uso
 - [ ] 11.1 Arrastar pela barra, minimizar, maximizar, encaixar nos lados, F11.
 - [ ] 11.2 1024×600, 1366×768 e 1920×1080; escala do Windows em 125% e 150%; com "SEFAZ" e "Contingência" aparecendo juntos.
