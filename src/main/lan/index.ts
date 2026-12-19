@@ -42,6 +42,7 @@ export function startLan(handle: Register, session: SessionService, installation
       group = null;
       node = null;
       nodeH = null;
+      fetchedAt = 0; // outra loja: a lista de colegas dela vem já (não 15 min depois da baixa da anterior)
       if (h && me) {
         const n = new LanNode({ me, h, peers: () => (h.raw.open ? loadPeers(h) : []), onChange, log: (m) => console.log(m) });
         try { await n.start(); node = n; nodeH = h; group = new StoreGroup(n, h); why = ""; } catch (e) { why = e instanceof Error ? e.message : "A rede da loja não abriu."; n.stop(); }

@@ -18,9 +18,10 @@ export type LanState = "local" | "cloud" | "removed";
 export type LanEvent = { origin: string; seq: number; rev: number; type: "items" | "void"; command: string; item: string; payload: Record<string, unknown>; state: LanState; at: string; sig: string };
 type Row = Omit<LanEvent, "payload"> & { payload: string };
 
-/** Até onde a rede olha para trás: operação mais velha que isto o StarChef já tem há tempo. */
-const WINDOW_MS = 2 * 86_400_000;
-const KEEP_MS = 7 * 86_400_000;
+/** Até onde a rede olha para trás (loja sem internet por dias ainda vê e cobra o que lançou). */
+const WINDOW_MS = 7 * 86_400_000;
+/** Maior que a janela: a limpeza nunca apaga um evento que a captura pegaria de novo. */
+const KEEP_MS = 8 * 86_400_000;
 const STATES: LanState[] = ["local", "cloud", "removed"];
 
 const setting = (h: Handle, key: string) => (h.raw.prepare("SELECT value v FROM settings WHERE key=?").get(key) as { v: string } | undefined)?.v ?? null;
@@ -161,5 +162,9 @@ export function voidedByPeers(h: Handle, command: string): Set<string> {
 
 /** Limpa o que passou da janela (o StarChef já tem, ou a operação morreu). */
 export function prune(h: Handle, now = Date.now()) {
-  if (h.raw.open) h.raw.prepare("DELETE FROM lan_events WHERE at < ? AND state <> 'local'").run(new Date(now - KEEP_MS).toISOString());
+  if (!h.raw.open) return;
+  h.raw.prepare("DELETE FROM lan_events WHERE at < ? AND state <> 'local'").run(new Date(now - KEEP_MS).toISOString());
+  // decisões do fechamento já terminadas há mais de 30 dias (os eventos dos itens delas saíram antes, em 8 dias)
+  h.raw.prepare("DELETE FROM lan_paxos WHERE decided IS NOT NULL AND updated_at < ?").run(new Date(now - 30 * 86_400_000).toISOString());
+  h.raw.prepare("DELETE FROM lan_acks WHERE NOT EXISTS (SELECT 1 FROM lan_events e WHERE e.origin = lan_acks.origin AND e.seq = lan_acks.seq)").run();
 }

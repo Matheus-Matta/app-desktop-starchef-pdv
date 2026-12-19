@@ -140,3 +140,32 @@ test("fechamento pela rede de verdade (TCP): o 03 reserva com os outros; o 02 v�
     for (const x of all) x.node?.stop();
   }
 });
+
+test("colega que caiu sem fechar a conexão (falta de energia) sai de 'conectado' no próximo ping", async () => {
+  const { SILENT_MS } = await import("../src/main/lan/node.ts");
+  const a = box("a", "A"), b = box("b", "B"), all = [a, b];
+  try {
+    await start(all, b); await start(all, a);
+    await until(() => a.node!.status()[0]!.connected, "conectar");
+    a.node!.heartbeat(Date.now() + SILENT_MS + 1_000); // nenhuma notícia de "b" desde então
+    await until(() => !a.node!.status()[0]!.connected, "perceber o silêncio");
+  } finally {
+    for (const x of all) x.node?.stop();
+  }
+});
+
+test("limpeza da rede: evento antigo já no StarChef, decisão terminada há mais de 30 dias e confirmação órfã saem; o pendente fica", async () => {
+  const { prune } = await import("../src/main/lan/store.ts");
+  const a = box("a", "A");
+  launch(a, "velho", 100);
+  launch(a, "pendente", 100);
+  captureOwn(a.h, a.me);
+  const old = "2026-11-01T00:00:00.000Z";
+  a.h.raw.prepare("UPDATE lan_events SET at=?, state=CASE item WHEN 'velho' THEN 'cloud' ELSE 'local' END").run(old);
+  a.h.raw.prepare("INSERT INTO lan_paxos (key,command,decided,updated_at) VALUES ('out:c:1','c','{}',?), ('out:c:2','c',NULL,?)").run(old, old);
+  a.h.raw.prepare("INSERT INTO lan_acks VALUES ('x', 1, 'b')").run();
+  prune(a.h, Date.parse("2026-12-19T00:00:00Z"));
+  assert.deepEqual((a.h.raw.prepare("SELECT item FROM lan_events").all() as { item: string }[]).map((r) => r.item), ["pendente"]);
+  assert.deepEqual((a.h.raw.prepare("SELECT key FROM lan_paxos").all() as { key: string }[]).map((r) => r.key), ["out:c:2"], "a sem desfecho fica");
+  assert.equal((a.h.raw.prepare("SELECT count(*) n FROM lan_acks").get() as { n: number }).n, 0);
+});

@@ -21,6 +21,8 @@ import { acceptRemote, captureOwn, cursors, eventsSince, type LanEvent, prune } 
 
 export const LAN_PORT = 47815;
 const BEACON_MS = 15_000, DIAL_MS = 5_000, CAPTURE_MS = 2_000, PING_MS = 15_000;
+/** Colega sem dar notícia há isto (nem a resposta do ping): caiu sem fechar a conexão (falta de energia, cabo). */
+export const SILENT_MS = 45_000;
 
 export type PeerStatus = { id: string; name: string; connected: boolean; address: string | null; lastSeen: string | null };
 type Link = { ch: Channel; outgoing: boolean; seen: number };
@@ -98,7 +100,7 @@ export class LanNode {
     const every = (ms: number, f: () => void) => { const t = setInterval(() => { try { f(); } catch (e) { this.o.log?.(`[rede] ${e instanceof Error ? e.message : "erro"}`); } }, ms); t.unref(); this.timers.push(t); };
     every(CAPTURE_MS, () => this.capture());
     every(DIAL_MS, () => this.dialAll());
-    every(PING_MS, () => { for (const l of this.links.values()) l.ch.send({ t: "ping" }); });
+    every(PING_MS, () => this.heartbeat());
     every(3_600_000, () => prune(this.o.h));
     this.capture();
     this.dialAll();
@@ -148,6 +150,17 @@ export class LanNode {
     });
   }
 
+  /**
+   * Ping a todos; quem não respondeu nada em `SILENT_MS` caiu sem fechar a conexão (o TCP pode levar horas para
+   * perceber): o canal é fechado, a F9 mostra "sem contato" e o consenso deixa de esperar por ele.
+   */
+  heartbeat(now = Date.now()) {
+    for (const [id, l] of this.links) {
+      if (now - (this.lastSeen.get(id) ?? l.seen) > SILENT_MS) { l.ch.close(); continue; }
+      l.ch.send({ t: "ping" });
+    }
+  }
+
   /** As operações novas deste caixa vão já a todos os conectados. */
   capture() {
     if (this.stopped) return;
@@ -182,6 +195,7 @@ export class LanNode {
   private async dial(id: string, t: { address: string; port: number }) {
     this.dialing.add(id);
     const socket = new Socket();
+    socket.setKeepAlive(true, 10_000);
     try {
       await new Promise<void>((ok, fail) => { socket.once("error", fail); socket.setTimeout(4_000, () => socket.destroy(new Error("tempo"))); socket.connect(t.port, t.address, () => { socket.setTimeout(0); ok(); }); });
       const ch = await connectChannel(socket, this.o.me, id, this.keyOf);
@@ -195,6 +209,7 @@ export class LanNode {
 
   private async incoming(socket: Socket) {
     if (this.stopped) return socket.destroy();
+    socket.setKeepAlive(true, 10_000);
     try { this.attach(await acceptChannel(socket, this.o.me, this.keyOf), false); } catch { socket.destroy(); }
   }
 
