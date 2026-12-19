@@ -58,11 +58,11 @@ export async function weighInto(c: Ctx, input: WeighInput, scaleId: string | nul
   const p = getProduct(c.h, typeof input.productId === "string" ? input.productId : "");
   if (!p || p.unit !== "KG") throw new DomainError("Escolha o produto por quilo desta pesagem.");
   const cmd = await findCommand(c, input.code);
-  assertOpenForLaunch(c.h, cmd.id); // o cliente desta comanda está pagando: o prato não entra na conta dele agora
   const label = cmd.number || cmd.code;
   const itemId = weighingItemId(weighingId);
   const had = c.h.raw.prepare("SELECT 1 FROM sync_outbox WHERE event_type='command.items' AND json_extract(payload,'$.item.id')=?").get(itemId);
-  if (had) return { command: label, label: "", duplicate: true };
+  if (had) return { command: label, label: "", duplicate: true }; // reenvio do que já entrou: responde já lançado
+  assertOpenForLaunch(c.h, cmd.id); // o cliente desta comanda está pagando: um prato NOVO não entra na conta dele agora
   const item = { id: itemId, productId: p.id, description: p.description, unit: "KG" as const, qtyMilli: grams as number, unitCents: p.unitCents, note: "", options: null };
   const weighing: WeighingPayload = { id: weighingId, scale: scaleId, code: cmd.code || cmd.number, grams: grams as number, tareGrams: tare };
   c.h.db.transaction((tx) => {
