@@ -23,12 +23,16 @@ import { refreshTableOrders } from "./services/tableOrders.ts";
 import { refreshOrders } from "./services/orders.ts";
 import { audit, DomainError, nowIso } from "./services/common.ts";
 import { loadSale } from "./services/sales.ts";
-import { terminalEmits } from "./fiscal/kit.ts";
 import type { UpdateGuard } from "./update/guard.ts";
 import { startUpdate } from "./update/index.ts";
 import { startTef } from "./tef/index.ts";
 import { CommercialSync } from "./sync/commercial.ts";
 import { AppTray, setAutostart, startedHidden } from "./tray.ts";
+import { sendingCount } from "./fiscal/documents.ts";
+import { emissionFor, loadKit, terminalEmits } from "./fiscal/kit.ts";
+import { certificateState } from "./fiscal/provision.ts";
+import { loadReference } from "./backend/reference.ts";
+import { reportBody, sendReport } from "./backend/report.ts";
 import { due, getSchedule, markRun, setSchedule } from "./sync/schedule.ts";
 
 let win: BrowserWindow | null = null;
@@ -48,6 +52,8 @@ let hideAtStart = false;
 let live: (() => void) | null = null;
 /** Entrou de novo depois da sessão vencida (o banco aberto é o mesmo): a carga do login é refeita. Ligado em `registerIpc`. */
 let relogged: (() => void) | null = null;
+/** A chave e o endereço da rede local deste PC (`lan/`), para o relatório do terminal. */
+let lanReport: (() => { publicKey: string; address: string | null; port: number | null } | null) | null = null;
 function pushNow() { void sync?.run().catch((e: unknown) => console.error("[sync]", e)); }
 
 /** Cópia do dia e limpeza técnica. A limpeza só roda depois da cópia. */
@@ -266,6 +272,24 @@ function registerIpc(s: SessionService) {
   setInterval(cook, 10_000).unref();
   const tef = startTef(handle as unknown as Register, s, () => win);
   sync = new CommercialSync({ current: () => s.context(), secrets: sealed, sign: makeSigner(sealed), cashProof: (remote, nonce) => s.cashProof(remote, nonce), simulated: () => f.simulated(), onChange: () => { if (win && !win.isDestroyed()) win.webContents.send("sync:change"); } });
+  // Relatório ao StarChef (backend/report.ts): ao entrar, quando o que vale aqui muda e a cada 15 min, com rede. A
+  // quantidade pendente vai junto, mas sozinha não dispara envio (mudaria a cada venda).
+  let reported: { key: string; at: number; h: Handle | null } = { key: "", at: 0, h: null };
+  const report = () => {
+    const c = s.context();
+    if (!c || s.info()?.mode !== "online" || !sync) return;
+    const h = c.h, kit = loadKit(h), counts = sync.counts(h);
+    const body = reportBody({ appVersion: app.getVersion(), communicatorVersion: f.communicatorVersion(), restaurantRevision: loadReference(h).revision ?? null,
+      fiscalRevision: kit?.updatedAt ?? null, emission: emissionFor(kit, f.service.terminal(h).enabled), certificateUntil: certificateState(h).until,
+      pending: counts.pending + sendingCount(h), blocked: counts.blocked, lan: lanReport?.() ?? null });
+    const key = JSON.stringify({ ...body, pending: undefined });
+    if (reported.h === h && reported.key === key && Date.now() - reported.at < 15 * 60_000) return;
+    reported = { key, at: Date.now(), h };
+    // sem a rota (StarChef anterior) ou sem rede: tenta de novo em 15 min, não a cada 10 s
+    void sendReport(c.api, body).catch((e: unknown) => console.error("[relatório do terminal]", e instanceof Error ? e.message : "erro"));
+  };
+  setInterval(() => { try { report(); } catch (e) { console.error("[relatório do terminal]", e instanceof Error ? e.message : "erro"); } }, 10_000).unref();
+
   // Reenvio automático no horário do dia (F9 e F8 › Nota fiscal): confere a cada minuto, uma vez por dia.
   const scheduled = async () => {
     if (!s.info() || !sync) return;
@@ -362,9 +386,7 @@ if (!app.requestSingleInstanceLock()) {
     tray = new AppTray({ icon: iconPath(), show: showWindow, pending: () => {
       if (!operator?.info()) return null;
       const h = operator.handle();
-      // notas ainda indo à SEFAZ (recusada e bloqueada esperam alguém: não são "envio pendente")
-      const notes = (h.raw.prepare("SELECT count(*) n FROM fiscal_documents WHERE status IN ('pending','sending','uncertain','contingency')").get() as { n: number }).n;
-      return (sync?.counts(h).pending ?? 0) + notes;
+      return (sync?.counts(h).pending ?? 0) + sendingCount(h);
     } });
     hideAtStart = startedHidden() && getConfig().background !== false && trayAllowed();
     applyBackground(getConfig().background !== false);

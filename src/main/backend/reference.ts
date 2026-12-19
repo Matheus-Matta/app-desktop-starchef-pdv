@@ -44,6 +44,8 @@ export async function fetchReference(api: ApiClient, restaurantId: string, userI
   // Sem o campo (StarChef antigo ou perfil sem acesso ao cadastro): sempre, como era.
   const nfce: NfceMode = store.nfce_emission_mode === "on_print" || store.nfce_emission_mode === "never" ? store.nfce_emission_mode : "always";
   return {
+    // a revisão do cadastro do restaurante aplicada aqui (relatório do terminal)
+    ...(text(store.updated_at) ? { revision: text(store.updated_at) } : {}),
     establishment: { tradeName: text(store.trade_name), legalName: text(store.legal_name), cnpj: text(store.cnpj), ie: text(store.state_registration), phone: text(store.phone),
       address: text(store.address), city: text(store.city), state: text(store.state), zip: text(store.zip_code) },
     feeBp: Math.min(10_000, decimalToCents(store.default_service_fee_percent) ?? 0),

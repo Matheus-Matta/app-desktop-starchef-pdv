@@ -115,6 +115,11 @@ export function documentsPage(h: Handle, q: FiscalDocQuery = {}): FiscalDocPage 
     total, page, pageSize, pages, counts: { failed: count(LIST.failed), issued: count(LIST.issued), redo: count("d.status IN ('rejected','blocked')") } };
 }
 
+/** Notas ainda indo à SEFAZ (recusada e bloqueada esperam alguém: não contam). Bandeja e relatório do terminal. */
+export function sendingCount(h: Handle): number {
+  return (h.raw.prepare("SELECT count(*) n FROM fiscal_documents WHERE status IN ('pending','sending','uncertain','contingency')").get() as { n: number }).n;
+}
+
 export function pendingCount(h: Handle): number {
   return (h.raw.prepare("SELECT count(*) n FROM fiscal_documents WHERE status NOT IN ('authorized','cancelled') AND sale_id NOT IN (SELECT id FROM sales WHERE status='cancelled')").get() as { n: number }).n;
 }

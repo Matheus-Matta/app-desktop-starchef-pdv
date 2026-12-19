@@ -44,6 +44,8 @@ export type Reference = {
   quickScale?: { commandTimeoutS: number; stabilityS: number };
   /** Dados da loja para o cabeçalho dos comprovantes (como no StarChef). */
   establishment?: Establishment;
+  /** `updated_at` do cadastro do restaurante que está valendo aqui (relatório do terminal ao StarChef). */
+  revision?: string;
   /** Impressão do cadastro da loja no StarChef (`auto_print_receipt`, `ask_print_danfe`). Ausente: recibo automático, sem pergunta. */
   printing?: { autoReceipt: boolean; askDanfe: boolean; nfce?: NfceMode };
   /** Tela de venda escolhida no cadastro da loja (`pdv_layout`). Ausente (StarChef antigo): restaurante. */

@@ -28,6 +28,7 @@ export type FiscalKit = {
   local?: { enabled: boolean; contingencyOnly: boolean; url: string };
   /** Id da configuração fiscal no StarChef (para buscar o CSC). */
   configId?: string; portalUrl: string; defaultProfile: string | null; profiles: Record<string, TaxProfile>; fetchedAt: string;
+  /** `updated_at` da configuração fiscal baixada (relatório do terminal). */ updatedAt?: string;
 };
 
 const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
@@ -85,6 +86,8 @@ export async function fetchKit(api: ApiClient, restaurantId: string): Promise<Fi
       uf: pick(c.uf, r.state).toUpperCase(), zip: digits(pick(c.zip_code, r.zip_code)) },
     backendSeries: series, provider: text(c.provider), local: { enabled: c.local_fiscal_enabled === true, contingencyOnly: c.local_fiscal_contingency === true, url: text(c.local_fiscal_url) },
     configId: text(c.id), portalUrl: text(c.portal_url), defaultProfile: text(c.default_profile) || null, profiles, fetchedAt: nowIso(),
+    // a revisão desta configuração no StarChef (vai no relatório do terminal: a tela de terminais diz se está em dia)
+    ...(text(c.updated_at) ? { updatedAt: text(c.updated_at) } : {}),
   };
 }
 

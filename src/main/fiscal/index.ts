@@ -99,13 +99,15 @@ export function startFiscal(handle: Register, session: SessionService, window: (
   };
   // Comunicador abriu (ou o token foi corrigido): a fila anda na hora; fechou: a tela fica sabendo.
   let up: boolean | null = null;
+  /** A versão que o comunicador em uso disse no /health (1.3.3+); o embutido diz pelo versao.txt. */
+  let seenVersion: string | null = null;
   // O A1 do StarChef (`provision`, abaixo): a conferência em andamento e a última, por usuário.
   let provisioning: Promise<unknown> | null = null, lastCheck = { at: 0, user: "" };
   const watch = async () => {
     await loaded;
     const health = await transport.health();
     const ok = health.ok;
-    if (ok) simulated = health.engine === "simulador";
+    if (ok) { simulated = health.engine === "simulador"; seenVersion = health.version ?? null; }
     if (ok === up) return;
     up = ok;
     notify();
@@ -315,6 +317,7 @@ export function startFiscal(handle: Register, session: SessionService, window: (
   return {
     service, kick, retryAll,
     simulated: () => simulated,
+    communicatorVersion: () => (mode === "managed" ? managed.version : seenVersion),
     clear() { pfx = null; },
     stop() {
       updater.stop();

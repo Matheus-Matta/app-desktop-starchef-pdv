@@ -202,6 +202,8 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 
 - [ ] 10.c3 **A1 cifrado para o comunicador** (StarChef com o envelope e comunicador 1.3.3): gerente entra no caixa; F8 › Nota fiscal mostra o A1 conferido e a auditoria do PDV diz "cifrado para este comunicador". No StarChef, a auditoria da configuração fiscal registra a entrega com `cifrado: true`. Com o comunicador antigo (sem `/v1/config/identidade`), o A1 continua chegando, aberto, como antes.
 
+- [ ] 10.d1 **Painel de revisões** (StarChef com `/pdv-terminals/report/`): entrar no caixa com internet. Em StarChef › Terminais do PDV, a linha do caixa mostra Regras "Em dia", a versão do PDV, a do comunicador e o último relatório. Mudar algo em Restaurantes (por exemplo o troco em cartão): a linha passa a "Desatualizado" com o motivo; Sincronizar no caixa (ou esperar até 15 min) volta a "Em dia". Com venda recusada na F9, o Motivo diz quantos envios esperam alguém.
+
 ## 11. Tela e uso
 - [ ] 11.1 Arrastar pela barra, minimizar, maximizar, encaixar nos lados, F11.
 - [ ] 11.2 1024×600, 1366×768 e 1920×1080; escala do Windows em 125% e 150%; com "SEFAZ" e "Contingência" aparecendo juntos.
