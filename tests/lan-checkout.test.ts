@@ -122,3 +122,22 @@ test("item que chegou durante o pagamento (rede ruim no caixa de origem) aparece
   const d = await C.commandItems(s.c, ID);
   assert.deepEqual(d.items.map((i) => [i.id, i.late ?? false]), [["bebida", true]]);
 });
+
+test("venda COM internet (reservada no grupo antes de gravar): o 'paga' chega aos colegas; um que fica sem internet depois não cobra de novo do próximo cliente", async () => {
+  const s = loja();
+  await C.refreshCommands(s.c);
+  s.h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('lan.offline','0','t')").run();
+  s.launch("pdv01", "prato", "kilo", "KG", 650, 7990);
+  // o StarChef já tem o prato (o 01 estava com internet): a cópia do 03 traz
+  s.box.pdv01.h.raw.prepare("UPDATE sync_outbox SET status='sent'").run();
+  const r = await L.reserve(s.h, s.net("pdv03"), ID, "online", (ev) => s.deliver("pdv03", ev)); // o que beforeSale faz
+  assert.ok(r.ok);
+  openCash(s.h, { openingCents: 0, stationId: "x", operatorId: "u3" });
+  const sale = addPayment(addItem(newSale("v-on"), { productId: "kilo", code: "1", description: "prato", unit: "KG", unitCents: 7990, qtyMilli: 650, command: { id: ID, itemId: "prato", label: "150" } }, "i"), "cash", 5194, "pg");
+  completeSale(s.h, sale, "u3");
+  const [x] = L.unfinishedPaid(s.h);
+  await L.finish(s.h, s.net("pdv03"), ID, x!.slot, { paid: x!.sale, items: x!.items, at: x!.at }); // o que retryPaid faz
+  // o 02 fica sem internet e reserva a 150 para o próximo cliente: o prato não volta
+  const next = await L.reserve(s.box.pdv02.h, s.net("pdv02"), ID, "t2", (ev) => s.deliver("pdv02", ev));
+  assert.deepEqual((next as { items: LanEvent[] }).items, [], "nada da conta anterior");
+});

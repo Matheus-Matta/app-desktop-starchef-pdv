@@ -46,7 +46,7 @@ export async function resultAsync<T>(fn: () => Promise<T>): Promise<Result<T>> {
   }
 }
 
-export function registerBusinessIpc(handle: Register, session: SessionService, hooks: { quickScale?: { scaleId: () => string | null; print: (text: string) => Promise<void> }; cashPaper?: { auto(d: cash.CashDocData): void; print(d: cash.CashDocData): Promise<void> }; seal?: (saleId: string, secret: string) => Promise<void>; onSale: (h: Handle, sale: Sale) => void; afterSale: (saleId: string) => void; cancelNote: NoteCanceller; printText?: (text: string) => void; printCommand: commands.OfflineTicket; printTable: tables.TablePrint; sync: CommercialSync }) {
+export function registerBusinessIpc(handle: Register, session: SessionService, hooks: { lan?: { beforeSale(h: Handle, sale: unknown, online: boolean): Promise<string[]>; undo(h: Handle, commands: string[]): void }; quickScale?: { scaleId: () => string | null; print: (text: string) => Promise<void> }; cashPaper?: { auto(d: cash.CashDocData): void; print(d: cash.CashDocData): Promise<void> }; seal?: (saleId: string, secret: string) => Promise<void>; onSale: (h: Handle, sale: Sale) => void; afterSale: (saleId: string) => void; cancelNote: NoteCanceller; printText?: (text: string) => void; printCommand: commands.OfflineTicket; printTable: tables.TablePrint; sync: CommercialSync }) {
   const db = () => session.handle();
   const who = () => session.operatorId;
   const push = () => void hooks.sync.run().catch((e: unknown) => console.error("[sync]", e));
@@ -89,6 +89,8 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
     const before = db();
     session.need("receber pagamentos", "payments.manage");
     await commands.verifyCommands(ctx(), sale);
+    // Com internet e colegas ao alcance, a comanda também é reservada no grupo da loja (lan/): o "paga" chega a eles.
+    const reserved = (await hooks.lan?.beforeSale(before, sale, session.info()?.mode === "online")) ?? [];
     const h = db();
     if (h !== before) throw new DomainError("A sessão mudou durante a venda.");
     // Desconto de quem não é gerente: vale a liberação da senha do restaurante, que vai junto no envio.
@@ -98,7 +100,9 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
       if (!hooks.seal) throw new DomainError("Este terminal não consegue guardar a aprovação do desconto.");
       await hooks.seal(id, session.grants.take(grant, "discount")!);
     }
-    const done = sales.completeSale(h, sale, who(), (s) => hooks.onSale(h, s), session.canDiscount, approved);
+    let done: ReturnType<typeof sales.completeSale>;
+    try { done = sales.completeSale(h, sale, who(), (s) => hooks.onSale(h, s), session.canDiscount, approved); }
+    catch (e) { if (reserved.length) hooks.lan?.undo(h, reserved); throw e; } // venda não gravou: a reserva automática sai
     // depois do commit, sem esperar: a venda não depende da nota, da impressora nem da rede
     if (!done.duplicate) hooks.afterSale(done.id);
     push();

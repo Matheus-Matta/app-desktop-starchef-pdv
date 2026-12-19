@@ -56,6 +56,8 @@ let relogged: (() => void) | null = null;
 /** A chave e o endereço da rede local deste PC (`lan/`), para o relatório do terminal. */
 let lanReport: (() => { publicKey: string; address: string | null; port: number | null } | null) | null = null;
 let lanFollow: (() => void) | null = null, lanStop: (() => void) | null = null;
+let lanBeforeSale: ((h: Handle, sale: unknown, online: boolean) => Promise<string[]>) | null = null;
+let lanUndo: ((h: Handle, commands: string[]) => void) | null = null;
 function pushNow() { void sync?.run().catch((e: unknown) => console.error("[sync]", e)); }
 
 /** Cópia do dia e limpeza técnica. A limpeza só roda depois da cópia. */
@@ -277,6 +279,8 @@ function registerIpc(s: SessionService) {
   // Rede da loja (lan/): a loja aberta conversa com os colegas; o que muda neles relê as comandas abertas na tela.
   const lan = startLan(handle as unknown as Register, s, installationId(), () => { if (win && !win.isDestroyed()) win.webContents.send("orders:change"); });
   lanReport = lan.report;
+  lanBeforeSale = lan.beforeSale;
+  lanUndo = lan.undo;
   lanFollow = lan.follow;
   lanStop = lan.stop;
 
@@ -336,6 +340,7 @@ function registerIpc(s: SessionService) {
     return next;
   }));
   registerBusinessIpc(handle as unknown as Register, s, {
+    lan: { beforeSale: (h, sale, online) => lanBeforeSale?.(h, sale, online) ?? Promise.resolve([]), undo: (h, commands) => lanUndo?.(h, commands) },
     quickScale: { scaleId: () => hw.scaleId(), print: (text) => hw.print.text(text) },
     onSale: (h, sale) => { f.service.onSale(h, sale); hw.kitchen.onSale(h, sale); }, sync, printCommand: (h, o) => hw.kitchen.printCommand(h, o), printTable: (h, sale, label, only) => hw.kitchen.sendTable(h, sale, label, only), cancelNote: (h, id, reason) => f.service.cancel(h, id, reason), printText: (t) => hw.print.autoText(t),
     seal: (id, secret) => sealed.set(id, secret),

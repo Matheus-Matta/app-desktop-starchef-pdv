@@ -15,6 +15,7 @@ import { sealed } from "../security/vault.ts";
 import { type Identity, identityFrom, newIdentityPem } from "./channel.ts";
 import { LanNode } from "./node.ts";
 import { StoreGroup } from "./group.ts";
+import { holderOf } from "./closing.ts";
 import { DomainError } from "../services/common.ts";
 import { fetchPeers, loadPeers, savePeers } from "./peers.ts";
 
@@ -89,7 +90,38 @@ export function startLan(handle: Register, session: SessionService, installation
 
   handle("lan:status", () => resultAsync(async (): Promise<LanStatus> => { session.handle(); return { on: !!node, port: node?.port ?? null, address: node?.address ?? null, peers: node?.status() ?? [], reason: why }; }));
 
+  /**
+   * Antes de gravar uma venda com itens de comanda: com internet e a maioria dos caixas ao alcance, reserva a comanda
+   * no grupo (como sem internet), para o "paga" desta venda chegar aos colegas — senão um deles, ficando sem internet
+   * depois, cobraria de novo do próximo cliente do cartão o que esta venda já cobrou. Sem a maioria ao alcance, quem
+   * coordena é o StarChef, como sempre. Sem internet, a reserva é a do botão "Reservar para cobrar" (sales.ts confere).
+   */
+  const beforeSale = async (h: Handle, raw: unknown, online: boolean): Promise<string[]> => {
+    const done: string[] = [];
+    if (!online || !group || nodeH !== h || group.size < 2) return done;
+    const items = ((raw as { items?: { cancelled?: boolean; command?: { id?: unknown } }[] } | null)?.items ?? []);
+    const commands = [...new Set(items.filter((i) => !i.cancelled && typeof i.command?.id === "string").map((i) => String(i.command!.id)))];
+    for (const command of commands) {
+      const held = holderOf(h, command);
+      if (held?.holder === node?.self) continue;
+      if (group.reachable < Math.floor(group.size / 2) + 1) return done;
+      const r = await group.reserve(command);
+      if (r.ok) { done.push(command); continue; }
+      if (r.reason === "em cobrança") throw new DomainError(`Comanda em cobrança em ${r.holder === node?.self ? "este caixa (outra tentativa: libere a comanda)" : loadPeers(h).find((p) => p.id === r.holder)?.name ?? "outro caixa"}.`);
+      if (/sem a maioria/.test(r.reason)) return done; // os colegas caíram no meio: o StarChef coordena
+      throw new DomainError(`Não deu para reservar a comanda: ${r.reason}.`);
+    }
+    return done;
+  };
+  /** A venda não gravou: as reservas automáticas dela saem (em segundo plano). */
+  const undo = (h: Handle, commands: string[]) => {
+    if (!group || nodeH !== h) return;
+    for (const c of commands) void group.release(c, "venda não gravada", false).catch(() => null);
+  };
+
   return {
+    beforeSale,
+    undo,
     /** Entrou, saiu ou trocou de loja: segue na hora. */
     follow: () => void follow(),
     /** Para o relatório ao StarChef: a chave e o endereço desta instalação na rede da loja. */
