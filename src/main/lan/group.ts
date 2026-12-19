@@ -25,7 +25,12 @@ export class StoreGroup {
     };
     // "aceitei" vale pelo colega autenticado do canal, não pelo nome que vem na mensagem
     node.onRequest((from, body) => C.answer(h, body.t === "acked" ? { ...body, by: from } : body, (events) => node.acceptSigned(events)));
-    node.onAttach((peer) => void node.request(peer, { t: "decisions", list: C.decisions(h) }, 5_000));
+    // em lotes (loja movimentada: milhares de decisões passariam do limite de um quadro e a conexão cairia sempre);
+    // dos últimos 2 dias — a mais velha que alguém precise, ele recupera do grupo ao reservar
+    node.onAttach((peer) => {
+      const all = C.decisions(h, Date.now() - 2 * 86_400_000);
+      for (let i = 0; i < all.length; i += 300) void node.request(peer, { t: "decisions", list: all.slice(i, i + 300) }, 5_000);
+    });
     node.onEvents((events) => {
       if (!h.raw.open) return;
       const acked = [...C.ackOpen(h, events), ...C.ackPending(h)];

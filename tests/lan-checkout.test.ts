@@ -162,3 +162,19 @@ test("'Liberar comanda' logo depois de cobrar (o 'paga' ainda a caminho do grupo
     assert.deepEqual([...L.paidItems(s.box.pdv02.h, ID)], ["prato"], "o 02 sabe que o prato foi pago");
   } finally { g.stop(); }
 });
+
+test("loja movimentada: as decisões vão ao colega que conecta em lotes (nunca uma mensagem maior que o limite do canal)", async () => {
+  const { StoreGroup } = await import("../src/main/lan/group.ts");
+  const s = loja();
+  const ins = s.h.raw.prepare("INSERT INTO lan_paxos (key,command,decided,updated_at) VALUES (?,?,?,?)");
+  for (let i = 0; i < 700; i++) ins.run(`out:c${i}:1`, `c${i}`, JSON.stringify({ paid: `venda-${i}`, items: ["x"] }), new Date().toISOString());
+  let attach: ((peer: string) => void) | null = null;
+  const sent: { list: unknown[] }[] = [];
+  const fake = { self: "pdv03", members: () => ["pdv03"], connected: () => true, request: async (_m: string, body: { list: unknown[] }) => { sent.push(body); return null; }, tell: () => undefined,
+    onRequest: () => undefined, onAttach: (f: (p: string) => void) => { attach = f; }, onEvents: () => undefined, acceptSigned: () => [] };
+  const g = new StoreGroup(fake as never, s.h);
+  try {
+    attach!("pdv01");
+    assert.deepEqual(sent.map((x) => x.list.length), [300, 300, 100]);
+  } finally { g.stop(); }
+});

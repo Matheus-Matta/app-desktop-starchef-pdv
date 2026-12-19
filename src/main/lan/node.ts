@@ -283,7 +283,8 @@ export class LanNode {
       try {
         const m = JSON.parse(buf.toString("utf8")) as { t?: string; id?: string; port?: number; ts?: number; sig?: string };
         if (m.t !== "beacon" || typeof m.id !== "string" || m.id === this.o.me.id || typeof m.sig !== "string" || !Number.isInteger(m.port) || typeof m.ts !== "number") return;
-        if (Math.abs(Date.now() - m.ts) > 120_000) return;
+        // relógio de PC de loja erra minutos: o aviso é assinado, e repetido só reaponta para um endereço do próprio caixa
+        if (Math.abs(Date.now() - m.ts) > 86_400_000) return;
         const key = this.keyOf(m.id);
         if (!key || !verifyObject({ t: "beacon", id: m.id, port: m.port, ts: m.ts }, m.sig, key)) return;
         this.addresses.set(m.id, { address: rinfo.address, port: m.port!, at: Date.now() });
