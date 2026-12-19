@@ -18,6 +18,11 @@ const STATUS: Record<FiscalDoc["status"], [string, string]> = {
 };
 
 const PAGE_SIZE = 50;
+/** "14:02" hoje; "18/12 14:02" em outro dia. */
+const when = (iso: string) => {
+  const d = new Date(iso), today = new Date().toDateString() === d.toDateString();
+  return d.toLocaleString("pt-BR", today ? { hour: "2-digit", minute: "2-digit" } : { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+};
 const MANAGED = { off: "Fechado", starting: "Abrindo…", running: "Aberto", error: "Com problema" } as const;
 const SOURCE = { ok: "conferido", needs_manager: "falta um gerente entrar neste caixa", not_configured: "não cadastrado no StarChef", old_server: "StarChef sem a entrega do A1", refused: "recusado", unknown: "ainda não conferido" } as const;
 
@@ -110,6 +115,17 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
     await load(false);
   };
   const [updating, setUpdating] = useState(false);
+  // "Revalidar configuração": o que cada etapa achou
+  const [checks, setChecks] = useState<string[] | null>(null);
+  const [revalidating, setRevalidating] = useState(false);
+  const revalidate = async () => {
+    setRevalidating(true);
+    const r = await window.starchef.fiscal.revalidate().catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
+    setRevalidating(false);
+    if (!r.ok) return setError(r.error);
+    setChecks(r.data);
+    await load(false);
+  };
   const checkUpdate = async () => {
     setUpdating(true);
     const r = await window.starchef.fiscal.communicatorUpdate().catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
@@ -197,6 +213,15 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
         <Tag tone={info?.csc ? "success" : "warning"}>{info?.csc ? "CSC do StarChef" : "Sem CSC no StarChef"}</Tag>
         {info?.emission && <Tag tone={info.emission === "cloud" ? "brand" : "neutral"}>{info.emission === "cloud" ? "Nota: pela nuvem (StarChef)" : info.emission === "terminal" ? "Nota: por este terminal" : "Nota: desligada"}</Tag>}
       </div>
+      {info && (
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-hover px-3 py-2 text-[12.5px] text-body" data-fiscal-diagnosis>
+          {info.emission === "terminal" && <span>Série <strong className="num text-strong">{info.series || "—"}</strong> · próximo nº <strong className="num text-strong">{info.nextNumber}</strong></span>}
+          <span>{info.pending ? `${info.pending} nota(s) sem resolver` : "Nenhuma nota pendente"}{info.oldest && <> · a mais antiga: venda {info.oldest.saleNumber}{info.oldest.number ? ` (nº ${info.oldest.number})` : ""}, {STATUS[info.oldest.status as FiscalDoc["status"]]?.[0] ?? info.oldest.status} desde {when(info.oldest.at)}</>}</span>
+          <span className="text-muted">Comunicador ok {info.communicatorOkAt ? `às ${when(info.communicatorOkAt)}` : "— ainda não"} · SEFAZ consultada {info.sefaz.at ? `às ${when(info.sefaz.at)}` : "— ainda não"}</span>
+          <Button variant="ghost" size="sm" icon="pi pi-verified" className="ml-auto" loading={revalidating} onClick={() => void revalidate()}>Revalidar configuração</Button>
+          {checks && <ul className="w-full list-disc pl-5 text-[12px]" data-revalidate>{checks.map((c) => <li key={c}>{c}</li>)}</ul>}
+        </div>
+      )}
 
       <section className="mt-3 rounded-lg border border-line p-3 text-[13px]" data-communicator={info?.emitter.ok ? "ok" : "off"} data-managed={managed?.active ? "on" : "off"}>
         <h3 className="eyebrow mb-1">Comunicador Fiscal</h3>

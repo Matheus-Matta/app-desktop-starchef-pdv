@@ -210,6 +210,8 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 - [ ] 10.e4 Cancelar no 01 um item ainda sem internet: some no 02 e no 03. Um PC de fora da loja (ou terminal revogado no StarChef) na mesma rede não aparece na F9 e não recebe nada.
 - [ ] 10.e5 Firewall: instalado "para todos os usuários", nenhuma pergunta do Windows e a regra "StarChef Desktop - rede da loja" existe em Firewall › Regras de entrada. Instalado "só para mim", o Windows pergunta na primeira vez (permitir em redes privadas).
 
+- [ ] 10.f1 **Diagnóstico da F8:** F8 › Nota fiscal mostra série e próximo número, quantas notas estão sem resolver e a mais antiga (venda, número, situação e desde quando), e a hora do último "comunicador ok" e da última consulta à SEFAZ. "Revalidar configuração" lista o que conferiu: cadastro fiscal baixado (ou "vale o guardado" sem internet), comunicador, A1 e SEFAZ.
+
 ## 11. Tela e uso
 - [ ] 11.1 Arrastar pela barra, minimizar, maximizar, encaixar nos lados, F11.
 - [ ] 11.2 1024×600, 1366×768 e 1920×1080; escala do Windows em 125% e 150%; com "SEFAZ" e "Contingência" aparecendo juntos.

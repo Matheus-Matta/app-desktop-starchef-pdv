@@ -141,8 +141,12 @@ export type FiscalStatusInfo = {
   /** Notas pedidas à nuvem (StarChef) no envio das vendas, as mais recentes. */
   cloud?: { saleNumber: number; state: string; number: string; message: string; at: string }[];
   enabled: boolean; series: number; /** A série foi dada pelo StarChef: a F8 não deixa digitar. */ seriesFromServer?: boolean; nextNumber: number; cscId: string; pending: number;
-  /** Serviço da SEFAZ, consultado de tempos em tempos. */
-  sefaz: { state: "unknown" | "online" | "offline"; message: string };
+  /** Serviço da SEFAZ, consultado de tempos em tempos (`at`: a última consulta). */
+  sefaz: { state: "unknown" | "online" | "offline"; message: string; at?: string | null };
+  /** A nota mais antiga ainda sem resolver neste terminal (fila, contingência, recusada ou bloqueada). */
+  oldest?: { saleNumber: number; number: number | null; status: string; at: string; message: string } | null;
+  /** Quando o comunicador respondeu bem pela última vez (diagnóstico da F8). */
+  communicatorOkAt?: string | null;
   /** Prazo da contingência mais antiga ainda não transmitida. */
   contingencyDue: string | null;
   kitVersion: { version: number; at: string } | null;
@@ -390,6 +394,8 @@ export interface StarchefBridge {
     communicatorMode(mode: "managed" | "external"): Promise<Result<FiscalStatusInfo["emitter"]>>;
     /** Fecha e abre de novo o comunicador embutido. */
     repair(): Promise<Result<FiscalStatusInfo["emitter"]>>;
+    /** "Revalidar configuração": baixa de novo o cadastro fiscal, confere o A1, o comunicador e a SEFAZ. O que achou. */
+    revalidate(): Promise<Result<string[]>>;
     /** Busca agora a versão nova do comunicador embutido (e instala, havendo). */
     communicatorUpdate(): Promise<Result<CommunicatorUpdateState>>;
     /** Baixa (de novo) o A1 do StarChef para o comunicador. Só gerente ou administrador. */

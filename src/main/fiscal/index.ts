@@ -101,13 +101,15 @@ export function startFiscal(handle: Register, session: SessionService, window: (
   let up: boolean | null = null;
   /** A versão que o comunicador em uso disse no /health (1.3.3+); o embutido diz pelo versao.txt. */
   let seenVersion: string | null = null;
+  /** A última vez que o comunicador respondeu bem (diagnóstico da F8). */
+  let okAt: string | null = null;
   // O A1 do StarChef (`provision`, abaixo): a conferência em andamento e a última, por usuário.
   let provisioning: Promise<unknown> | null = null, lastCheck = { at: 0, user: "" };
   const watch = async () => {
     await loaded;
     const health = await transport.health();
     const ok = health.ok;
-    if (ok) { simulated = health.engine === "simulador"; seenVersion = health.version ?? null; }
+    if (ok) { simulated = health.engine === "simulador"; seenVersion = health.version ?? null; okAt = new Date().toISOString(); }
     if (ok === up) return;
     up = ok;
     notify();
@@ -179,7 +181,7 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     }
     return { ...base, communicator: { url: connection?.url ?? DEFAULT_URL, token: Boolean(connection?.token) }, xmlFolder: folderState(h),
       managed: { available: managed.installed, active: mode === "managed", ...managed.state, log: deep === true ? managed.log.slice(-20) : [], update: updater.state },
-      certificateSource: certificateState(h) };
+      certificateSource: certificateState(h), communicatorOkAt: okAt };
   }));
   /** Qual comunicador este PC usa: o que vem no StarChef ("managed") ou outro, pelo endereço e token ("external"). */
   handle("fiscal:communicator-mode", (next: unknown) => resultAsync(async () => {
@@ -193,6 +195,34 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     up = null;
     void watch();
     return transport.health();
+  }));
+  /**
+   * "Revalidar configuração" (doc 10, seção 9): baixa de novo o cadastro fiscal do StarChef, confere o comunicador, o A1
+   * que veio do StarChef e o serviço da SEFAZ, nesta ordem. Devolve o que achou, uma linha por etapa.
+   */
+  handle("fiscal:revalidate", () => resultAsync(async () => {
+    await loaded;
+    const h = session.handle(), out: string[] = [];
+    if (session.info()?.mode === "online") {
+      try { await session.refreshCatalog(); out.push("Cadastro fiscal baixado de novo do StarChef."); }
+      catch { out.push("O StarChef não respondeu: vale o cadastro fiscal guardado neste PC."); }
+    } else out.push("Sem conexão com o StarChef: vale o cadastro fiscal guardado neste PC.");
+    up = null;
+    await watch();
+    const health = await transport.health();
+    out.push(health.ok ? `Comunicador respondendo (${health.engine}${health.version ? `, versão ${health.version}` : ""}).` : `Comunicador: ${health.message}`);
+    if (health.ok) {
+      lastCheck = { at: 0, user: "" };
+      await provision();
+      const c = certificateState(h);
+      out.push(c.status === "ok" ? `Certificado A1 conferido${c.until ? `, válido até ${new Date(c.until).toLocaleDateString("pt-BR")}` : ""}.` : `Certificado A1: ${c.message || "ainda não conferido"}`);
+      await service.checkSefaz(h).catch(() => undefined);
+      const s = (await service.info(h, false)).sefaz;
+      out.push(s.state === "online" ? "SEFAZ em operação." : s.state === "offline" ? `SEFAZ fora: ${s.message}` : `SEFAZ não consultada${s.message ? `: ${s.message}` : " (emissão deste terminal desligada ou cadastro incompleto)"}.`);
+    }
+    kick();
+    notify();
+    return out;
   }));
   /** "Verificar atualização" do comunicador embutido: busca agora (e instala, havendo versão nova). */
   handle("fiscal:communicator-update", () => resultAsync(async () => {

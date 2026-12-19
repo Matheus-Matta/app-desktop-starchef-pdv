@@ -128,11 +128,12 @@ export class FiscalService {
       cloud: (h.raw.prepare("SELECT number n, cloud_fiscal c FROM sales WHERE cloud_fiscal IS NOT NULL ORDER BY completed_at DESC LIMIT 20").all() as { n: number; c: string }[])
         .map((r) => { const c = JSON.parse(r.c) as Record<string, string>; return { saleNumber: r.n, state: c.state ?? "", number: c.number ?? "", message: c.message ?? "", at: c.at ?? "" }; }),
       emission: emissionFor(kit, t.enabled),
+      oldest: oldestOpen(h),
       enabled: t.enabled, series: t.series, seriesFromServer: serverSeries(h) > 0, nextNumber: next ?? 1, cscId: t.cscId, pending: D.pendingCount(h), sefaz: this.sefaz, kitVersion: kitVersion(h), contingencyDue: due ? new Date(Date.parse(due) + 86_400_000).toISOString() : null,
     };
   }
 
-  private sefaz: FiscalStatusInfo["sefaz"] = { state: "unknown", message: "" };
+  private sefaz: FiscalStatusInfo["sefaz"] = { state: "unknown", message: "", at: null };
   /** Consulta o serviço da SEFAZ. Espaçada por quem chama: consulta em excesso é bloqueada por ela. Só informa; não decide contingência. */
   async checkSefaz(h: Handle): Promise<void> {
     const kit = loadKit(h);
@@ -144,7 +145,7 @@ export class FiscalService {
   }
   private setSefaz(state: FiscalStatusInfo["sefaz"]["state"], message: string) {
     const changed = state !== this.sefaz.state;
-    this.sefaz = { state, message };
+    this.sefaz = { state, message, at: state === "unknown" && !message ? this.sefaz.at ?? null : this.now().toISOString() };
     if (changed) this.d.onChange?.();
   }
 
@@ -550,4 +551,11 @@ export class FiscalService {
     const after = D.getDoc(h, id);
     if (after?.status !== "contingency" && after?.status !== "authorized") throw new DomainError(`A NFC-e em contingência não saiu: ${after?.message || "o Comunicador Fiscal não respondeu"}.`);
   }
+}
+
+/** A nota mais antiga ainda sem resolver (F8): na fila, em contingência, recusada ou bloqueada, de venda não cancelada. */
+export function oldestOpen(h: Handle): FiscalStatusInfo["oldest"] {
+  const r = h.raw.prepare(`SELECT s.number sn, d.number n, d.status st, d.created_at at, d.message m FROM fiscal_documents d JOIN sales s ON s.id = d.sale_id
+    WHERE d.status IN ('pending','sending','uncertain','contingency','rejected','blocked') AND s.status <> 'cancelled' ORDER BY d.created_at LIMIT 1`).get() as { sn: number; n: number | null; st: string; at: string; m: string } | undefined;
+  return r ? { saleNumber: r.sn, number: r.n, status: r.st, at: r.at, message: r.m ?? "" } : null;
 }
