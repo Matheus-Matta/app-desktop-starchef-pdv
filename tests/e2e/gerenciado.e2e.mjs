@@ -45,7 +45,7 @@ try {
 
   await step("o PDV abre o comunicador sozinho: porta própria, token gerado, só no 127.0.0.1, ACBrLib real", async () => {
     await m.start();
-    assert.equal(m.state.state, "running", m.log.join("\n"));
+    assert.equal(m.state.state, "running", `${m.state.message}\n${m.log.join("\n")}`);
     const h = await transport.health();
     assert.ok(h.ok, JSON.stringify(h));
     assert.equal(h.engine, "acbrlib");
