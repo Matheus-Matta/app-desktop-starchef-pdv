@@ -38,6 +38,18 @@ function saved(c: Ctx): SavedCoupon[] {
 }
 
 /**
+ * Os usos que a cópia ainda não conhece: as vendas daqui com o cupom feitas depois da cópia, ou que ainda não chegaram ao
+ * StarChef. Sem isto, sem internet, o cupom com 1 uso restante valia em todas as vendas seguidas deste caixa.
+ */
+function left(c: Ctx, x: SavedCoupon): SavedCoupon {
+  if (x.remaining === null) return x;
+  const at = (c.h.raw.prepare("SELECT updated_at a FROM settings WHERE key=?").get(KEY) as { a: string } | undefined)?.a ?? "";
+  const used = (c.h.raw.prepare(`SELECT count(*) n FROM sales s WHERE s.coupon_code=? AND s.status='completed' AND (s.completed_at > ?
+    OR EXISTS (SELECT 1 FROM sync_outbox o WHERE o.event_type='sale.completed' AND o.entity_id=s.id AND o.status<>'sent'))`).get(x.code, at) as { n: number }).n;
+  return used ? { ...x, remaining: x.remaining - used } : x;
+}
+
+/**
  * Os cupons desta loja (e os da conta toda), para conferir sem perguntar ao StarChef. Lista que não chegou ao fim (mais
  * de 5 mil vigentes) não apaga os guardados que ficaram de fora: um cupom válido não pode virar "não encontrado".
  */
@@ -45,7 +57,7 @@ export async function refreshCoupons(c: Ctx): Promise<void> {
   const all: SavedCoupon[] = [];
   let complete = false;
   for (let page = 1; page <= 50 && !complete; page++) {
-    const d = (await c.api.request("GET", `/promotions/coupons/?${new URLSearchParams({ vigentes: "1", page_size: "100", ordering: "-total_resgates", page: String(page) })}`)) as { results?: unknown; next?: unknown };
+    const d = (await c.api.request("GET", `/promotions/coupons/?${new URLSearchParams({ restaurant: c.restaurantId, vigentes: "1", page_size: "100", ordering: "-total_resgates", page: String(page) })}`)) as { results?: unknown; next?: unknown };
     for (const r of (Array.isArray(d.results) ? d.results : []) as Obj[]) if (str(r.code) && (!r.restaurant || r.restaurant === c.restaurantId)) all.push(toSaved(r));
     complete = !d.next;
   }
@@ -56,7 +68,11 @@ export async function refreshCoupons(c: Ctx): Promise<void> {
 /** Os mais usados (ou os que batem com o digitado), para aplicar num toque. */
 export async function suggestCoupons(c: Ctx, text: unknown): Promise<CouponSuggestion[]> {
   const q = typeof text === "string" ? text.trim().toUpperCase().slice(0, 60) : "";
-  return saved(c).filter((x) => x.enabled && (!q || x.code.includes(q) || x.name.toUpperCase().includes(q)))
+  const now = Date.now();
+  // só o que pode valer agora: vencido, esgotado ou de entrega grátis (a venda do caixa não cobra frete) só dava recusa no toque
+  const usable = (x: SavedCoupon) => x.enabled && x.kind !== "free_delivery" && !(x.startsAt && now < Date.parse(x.startsAt)) && !(x.endsAt && now > Date.parse(x.endsAt)) && !(x.remaining !== null && x.remaining <= 0);
+  // o texto primeiro: os usos restantes são uma consulta por cupom, e a lista guardada chega a 5 mil (a cada tecla)
+  return saved(c).filter((x) => !q || x.code.includes(q) || x.name.toUpperCase().includes(q)).map((x) => left(c, x)).filter(usable)
     .sort((a, b) => b.uses - a.uses).slice(0, 5).map((x) => ({ code: x.code, name: x.name }));
 }
 
@@ -96,10 +112,11 @@ export async function checkCoupon(c: Ctx, code: unknown, raw: unknown): Promise<
   try { sale = parseSale(raw); } catch (e) { throw new DomainError(e instanceof Error ? e.message : "Venda inválida."); }
   const t = totals(sale);
   if (t.count === 0) throw new DomainError("Passe os itens antes do cupom.");
-  const x = saved(c).find((y) => y.code === typed);
+  const found = saved(c).find((y) => y.code === typed), x = found && left(c, found);
   if (!x) throw new DomainError("Cupom não encontrado neste terminal. Se ele foi criado agora no StarChef, use Sincronizar (Ctrl + R).");
   const why = refusal(x, { subtotalCents: t.subtotal, orderType: orderTypeOf(sale), cpf: sale.document?.length === 11 ? sale.document : "" });
   if (why) throw new DomainError(why);
+  if (x.kind === "free_delivery") throw new DomainError("Este cupom dá entrega grátis, e a venda do caixa não cobra taxa de entrega: não há o que descontar.");
   const cents = couponCents(x, t.subtotal);
   if (cents <= 0) throw new DomainError("Este cupom não dá desconto nesta venda.");
   return { code: x.code, cents, name: x.name, key: couponKey(sale) };

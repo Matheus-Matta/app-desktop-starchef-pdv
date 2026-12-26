@@ -75,7 +75,10 @@ export default function Checkout({ sale, operator, onAdd, onRemove, onFee, onFin
   };
   const add = (value = cents) => {
     if (pinpad !== null || done) return;
+    // Desconto ou cupom que zerou a conta: não há o que receber, e venda sem pagamento não conclui.
+    if (t.total <= 0 && sale.payments.length === 0) { finishing.current = false; return setError("O desconto (ou o cupom) zerou o total: não há pagamento a lançar. Reduza o desconto para a venda ter algum valor."); }
     if (value <= 0) { finishing.current = false; return setError("Informe o valor."); }
+    if (integrated && value > t.remaining) { finishing.current = false; return setError(`Na cobrança integrada (maquininha) não há troco: no máximo ${brl(t.remaining)}.`); }
     if (integrated) return void charge(value);
     added(onAdd(method, value, reference, undefined, nonCash));
   };
@@ -84,7 +87,9 @@ export default function Checkout({ sale, operator, onAdd, onRemove, onFee, onFin
     setPinpad("Aguardando o TEF…");
     const r: { ok: true; data: TefPayment } | { ok: false; error: string } = await window.starchef.tef.charge({ sale, method, amountCents: value }).catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
     setPinpad(null);
-    added(r.ok ? onAdd(method, value, r.data.reference, r.data.tefId) : r.error);
+    const refused = r.ok ? onAdd(method, value, r.data.reference, r.data.tefId) : r.error;
+    if (r.ok && refused) void window.starchef.tef.undo(r.data.tefId).catch(() => undefined); // cobrado e fora da venda: desfaz
+    added(refused);
   };
   const remove = async (id: string, tefId?: string) => {
     if (pinpad !== null) return;

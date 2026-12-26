@@ -11,6 +11,7 @@ import { couponUndo, discountUndo, documentUndo, feeUndo, paymentUndo } from "..
 import type { ScaleLink } from "../../../shared/scale.ts";
 import { useScannerCapture } from "../lib/capture.ts";
 import { keyOf, type Screen } from "../lib/pdvShortcuts.ts";
+import { useStable } from "../lib/stable.ts";
 import { isTextField, press, toggleSearch, useShortcuts } from "../lib/shortcuts.ts";
 import { Button, Dialog, cx, Input, Kbd, selecting, Tag } from "../ui";
 import Checkout from "./Checkout.tsx";
@@ -19,6 +20,7 @@ import ProductGrid, { type ProductGridHandle, useGridKeys } from "./ProductGrid.
 import ItemsPanel from "./ItemsPanel.tsx";
 import Rail, { type RailAction } from "./Rail.tsx";
 import SummaryPanel from "./SummaryPanel.tsx";
+import SaleTable from "./SaleTable.tsx";
 import { CashOpDialog, CashPage } from "./CashDialog.tsx";
 import { CustomersPage } from "./CustomersPage.tsx";
 import { CancelOrderDialog } from "./CancelOrder.tsx";
@@ -65,7 +67,7 @@ function CashLock({ onOpen, onMore }: { onOpen: () => void; onMore: () => void }
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   return (
-    <div data-dialog data-lock role="dialog" aria-modal="true" aria-label="Caixa fechado" className="absolute inset-0 z-40 grid place-items-center bg-ground/95 p-4 backdrop-blur-[2px] animate-fade-up">
+    <div data-dialog data-lock role="dialog" aria-modal="true" aria-label="Caixa fechado" className="absolute inset-0 z-40 grid place-items-center bg-ground/95 p-4 animate-fade-up">
       <div className="flex w-[min(460px,100%)] flex-col items-center gap-2 rounded-2xl border border-line bg-card px-8 py-8 text-center shadow-panel short:py-5">
         <span className="mb-2 grid size-16 place-items-center rounded-2xl bg-secondary-subtle text-[30px] text-secondary"><i className="pi pi-lock" /></span>
         <h2 className="text-[24px] font-extrabold text-strong">Abra o caixa para iniciar</h2>
@@ -77,7 +79,7 @@ function CashLock({ onOpen, onMore }: { onOpen: () => void; onMore: () => void }
   );
 }
 /** Abertura com diferença esperando autorização: bloqueia o PDV e pede observação e senha do restaurante. */
-function OpeningLock({ opening, hasPassword, onDone, onMore, onSync }: { opening: { id: string; openedAt: string; current: boolean; kind: "opening" | "closing"; differenceCents: number | null }; hasPassword: boolean; onDone: () => void; onMore: () => void; onSync: () => void }) {
+function OpeningLock({ opening, hasPassword, managerOnly, onDone, onMore, onSync }: { opening: { id: string; openedAt: string; current: boolean; kind: "opening" | "closing"; differenceCents: number | null }; hasPassword: boolean; /** loja sem senha do restaurante e operador sem cargo de gerente: só o gerente autoriza */ managerOnly: boolean; onDone: () => void; onMore: () => void; onSync: () => void }) {
   const [reason, setReason] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -117,7 +119,7 @@ function OpeningLock({ opening, hasPassword, onDone, onMore, onSync }: { opening
     }
   };
   return (
-    <div data-dialog data-lock role="dialog" aria-modal="true" aria-label={closing ? "Fechamento a autorizar" : "Abertura a autorizar"} data-opening-lock={opening.id} data-kind={opening.kind} className="absolute inset-0 z-40 grid place-items-center bg-ground/95 p-4 backdrop-blur-[2px] animate-fade-up">
+    <div data-dialog data-lock role="dialog" aria-modal="true" aria-label={closing ? "Fechamento a autorizar" : "Abertura a autorizar"} data-opening-lock={opening.id} data-kind={opening.kind} className="absolute inset-0 z-40 grid place-items-center bg-ground/95 p-4 animate-fade-up">
       <form onSubmit={(e) => { e.preventDefault(); void submit(); }} className="flex w-[min(480px,100%)] flex-col gap-3 rounded-2xl border border-line bg-card px-8 py-7 shadow-panel short:py-5">
         <span className="mx-auto mb-1 grid size-16 place-items-center rounded-2xl bg-warning-subtle text-[30px] text-warning-text"><i className="pi pi-lock" /></span>
         <h2 className="text-center text-[22px] font-extrabold text-strong">{closing ? "Autorize o fechamento do caixa" : "Autorize a abertura do caixa"}</h2>
@@ -131,6 +133,11 @@ function OpeningLock({ opening, hasPassword, onDone, onMore, onSync }: { opening
             ? <>O valor contado no fechamento do turno aberto em {at} não confere com o esperado. O StarChef só libera o caixa (e as vendas dos turnos seguintes) depois da autorização, e o PDV fica bloqueado até lá.</>
             : <>O troco informado {opening.current ? "neste turno" : `no turno aberto em ${at}`} não confere com o último fechamento do caixa. O StarChef só recebe as vendas dele depois da autorização, e o PDV fica bloqueado até lá.</>}
         </p>
+        {managerOnly ? (
+          <p role="note" data-manager-only className="rounded-lg bg-warning-subtle px-3 py-2.5 text-center text-[13.5px] font-semibold text-warning-text">
+            A loja não tem senha do restaurante: só um gerente autoriza. Um gerente entra neste PDV e autoriza aqui, ou aprova no StarChef — o PDV libera sozinho em seguida.
+          </p>
+        ) : (<>
         <label className="flex flex-col gap-1">
           <span className="label">Observação</span>
           <textarea ref={first} rows={2} aria-label="Observação" value={reason} maxLength={300} onChange={(e) => { setReason(e.target.value); setError(null); }}
@@ -144,6 +151,7 @@ function OpeningLock({ opening, hasPassword, onDone, onMore, onSync }: { opening
         )}
         {error && <p role="alert" className="text-[12.5px] font-semibold text-danger-text">{error}</p>}
         <Button type="submit" size="lg" icon="pi pi-lock-open" loading={busy} className="w-full">Autorizar</Button>
+        </>)}
         <div className="flex justify-center gap-2">
           <Button type="button" variant="ghost" size="sm" icon="pi pi-sync" onClick={onSync}>Fila de envio</Button>
           <Button type="button" variant="ghost" size="sm" icon="pi pi-cog" onClick={onMore}>Mais opções <Kbd>F8</Kbd></Button>
@@ -286,7 +294,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
   const [fiscal, setFiscal] = useState<{ ready: boolean; enabled: boolean; pending: number; sefaz: "unknown" | "online" | "offline"; due: string | null } | null>(null);
   useEffect(() => {
     let alive = true;
-    const load = () => void window.starchef.fiscal.info().then((r) => { if (alive && r.ok) setFiscal({ ready: r.data.ready, enabled: r.data.enabled, pending: r.data.pending, sefaz: r.data.sefaz.state, due: r.data.contingencyDue }); });
+    const load = () => void window.starchef.fiscal.info().then((r) => { if (alive && r.ok) setFiscal({ ready: r.data.ready, enabled: r.data.enabled, pending: r.data.pending, sefaz: r.data.sefaz.state, due: r.data.contingencyDue }); }, () => undefined);
     load();
     const off = window.starchef.fiscal.onChange(load);
     const timer = setInterval(load, 60_000); // o prazo anda mesmo sem novidade
@@ -312,7 +320,8 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
   }, [view]);
   useEffect(() => { if (dlg === null) focusField(); }, [dlg, focusField]);
   // O bloqueio do caixa saiu (caixa aberto): o foco volta à leitura, não fica no botão que sumiu.
-  useEffect(() => { if (!locked && dlg === null) focusField(); }, [locked]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Idem quando a abertura/fechamento a autorizar some (aprovada aqui ou no StarChef): a próxima leitura não se perde.
+  useEffect(() => { if (!locked && dlg === null) focusField(); }, [locked, approvalLock]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const refocus = () => setTimeout(() => {
       if (!document.querySelector("[data-dialog]") && !selecting() && (document.activeElement === document.body || document.activeElement === null)) focusField();
@@ -380,8 +389,12 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
     if (r.data.queued === 0) return pdv.say("warning", "Nenhuma impressora no setor destes produtos (cadastro do StarChef › Impressoras).");
     // O pedido fica em rascunho no F2 (só neste terminal: nada vai ao StarChef nem à SEFAZ) e o caixa fica livre.
     // Retomar pelo F2 para lançar mais ou cobrar; o que entrar depois vai aos setores no próximo envio ou ao concluir.
-    pdv.apply((s) => S.markKitchen(s));
-    pdv.park(`Enviado para os setores: ${r.data.queued} cupom(ns). Pedido em rascunho no F2 (Pedidos).`);
+    // Só o que foi mesmo: um item lido enquanto enviava não conta como impresso.
+    const { kitchen } = S.markKitchen(sale);
+    pdv.apply((s) => (s.id === sale.id ? { ...s, kitchen } : s));
+    // A conta da mesa não vira rascunho: continua aqui, no pagamento.
+    if (sale.table) return pdv.say("success", `Enviado para os setores: ${r.data.queued} cupom(ns).`);
+    pdv.park(`Enviado para os setores: ${r.data.queued} cupom(ns). Pedido em rascunho no F2 (Pedidos).`, sale.id);
   };
   /** Sincronizar terminal (botão ao lado da leitura e Ctrl + R): envia a fila e baixa tudo o que o PDV usa. */
   const [syncing, setSyncing] = useState(false);
@@ -471,26 +484,46 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
   const term = /^(?:\d+(?:[.,]\d{1,3})?\*)?(.*)$/.exec(code)?.[1]?.trim() ?? "";
   /** Setas usadas na lista: o Enter de um código passa a escolher o destacado (sem elas, o Enter lê o código exato, como o leitor). */
   const moved = useRef(false);
+  /** A busca a que a lista pertence: nome digitado rápido + Enter não pode lançar um produto da lista anterior. */
+  const hitsFor = useRef<string | null>(null);
   useEffect(() => {
     moved.current = false;
+    hitsFor.current = null;
     // Layout restaurante: o campo filtra a grade; a lista abaixo do campo é do layout mercado.
     if (restaurant || !((HAS_LETTER.test(term) && term.length >= 2) || SHORT_CODE.test(term))) { setHits([]); return; }
     let alive = true;
-    const t = setTimeout(() => void window.starchef.catalog.search(term).then((r) => { if (alive) { setHits(r.ok ? r.data.filter((p) => p.unitCents >= 0).slice(0, 8) : []); setHit(0); } }, () => undefined), 120);
+    const t = setTimeout(() => void window.starchef.catalog.search(term).then((r) => { if (alive) { hitsFor.current = term; setHits(r.ok ? r.data.filter((p) => p.unitCents >= 0).slice(0, 8) : []); setHit(0); } }, () => undefined), 120);
     return () => { alive = false; clearTimeout(t); };
   }, [term, restaurant]);
   /** Enter com a lista aberta: o código exato, se houver; senão o destacado. A quantidade de "2*nome" vale. */
   const pickHit = (p?: Product) => {
     const exact = hits.find((x) => [x.code, x.ean].some((c) => c && c.toLowerCase() === term.toLowerCase()));
-    const chosen = p ?? exact ?? hits[hit];
+    const chosen = p ?? (moved.current ? hits[hit] : exact) ?? exact ?? hits[hit]; // andou com as setas: vale o destacado
     if (!chosen) return false;
-    const m = /^(\d+(?:[.,]\d{1,3})?)\*/.exec(code);
+    launchHit(chosen, code);
+    return true;
+  };
+  const launchHit = (chosen: Product, typed: string) => {
+    const m = /^(\d+(?:[.,]\d{1,3})?)\*/.exec(typed);
     setCode("");
     setHits([]);
     const qty = m ? parseQty(m[1]!) : null;
     if (qty && chosen.unit === "UN" && !chosen.requiresVariation) pdv.add(chosen, qty); else pick(chosen);
     input.current?.focus();
-    return true;
+  };
+  /** Enter num nome antes de a lista dele chegar: busca agora. Código exato segue como leitura; senão, o primeiro achado. */
+  const enterName = () => {
+    const typed = input.current?.value ?? code, name = term;
+    setCode("");
+    setHits([]);
+    void window.starchef.catalog.search(name).then((r) => {
+      const found = r.ok ? r.data.filter((p) => p.unitCents >= 0) : [];
+      // Letras e números sem espaço é cara de código lido ("PROD1"): sem um igual, não vira o primeiro parecido ("PROD10").
+      const codeLike = /\d/.test(name) && !/\s/.test(name);
+      if (!found[0] || codeLike || found.some((x) => [x.code, x.ean].some((c) => c && c.toLowerCase() === name.toLowerCase()))) return read(typed);
+      if (document.querySelector("[data-dialog]") || weighOpen.current) return pdv.say("warning", `Busca por ${name} ignorada: conclua a operação aberta e busque de novo.`);
+      launchHit(found[0], typed);
+    }, () => read(typed));
   };
   useScannerCapture(input, {
     onCode: read,
@@ -554,6 +587,25 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
   const onRail = (a: RailAction) => ((ret.current = null), a === "sale" || a === "products" ? show(a) : setDlg(a === "service" ? "customers" : a));
 
   const NUM_ERR = "Valor inválido.";
+
+  // Funções de identidade fixa para os painéis memorizados (tabela, itens, resumo, grade): sem isso cada tecla do campo de
+  // leitura redesenhava a venda inteira (medido: ~3 ms por tecla com 40 itens neste PC; num PC de caixa, 4 a 6 vezes mais).
+  const onPick = useStable(pick);
+  const onSelectItem = useStable((i: S.SaleItem) => pdv.setSelected(i.id));
+  const onQtyItem = useStable((i: S.SaleItem, q: number) => pdv.apply((s) => S.setQuantity(s, i.id, q)));
+  const onDiscountItem = useStable((i: S.SaleItem) => { pdv.setSelected(i.id); discount(); });
+  const onOptionsItem = useStable((i: S.SaleItem) => editOptions(i));
+  const onCancelItem = useStable((i: S.SaleItem) => cancelItem(i));
+  const panel = {
+    tableBack: useStable(() => void pdv.backToTable()), customer: useStable(() => setDlg("service")), document: useStable(() => setDlg("document")),
+    cancel: useStable(() => cancelSale()), sectors: useStable(() => void sendSectors()), discount: useStable(() => discount()),
+    qty: useStable(() => needItem("qty")), surcharge: useStable(() => needItem("surcharge")), recover: useStable(() => setDlg("recover")),
+    park: useStable(() => pdv.park()), pay: useStable(() => pay()),
+  };
+  const targetId = target?.id;
+  const itemsPanel = useMemo(() => restaurant ? <ItemsPanel sale={sale} selectedId={targetId} onSelect={onSelectItem} onQty={onQtyItem} onDiscount={onDiscountItem} onOptions={onOptionsItem} onCancel={onCancelItem} /> : undefined,
+    [restaurant, sale, targetId, onSelectItem, onQtyItem, onDiscountItem, onOptionsItem, onCancelItem]);
+
   return (
     <div className="flex h-full flex-col bg-ground">
       {/* Cabeçalho compacto */}
@@ -598,7 +650,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
         <Rail active={active} onSelect={onRail} />
         <div className="relative flex min-h-0 min-w-0 flex-1">
         {locked && <CashLock onOpen={() => go("openCash")} onMore={() => go("more")} />}
-        {approvalLock && <OpeningLock opening={pdv.openings[0]!} hasPassword={session.cashPassword} onDone={() => { pdv.say("success", "Autorizado: o envio continua."); void pdv.refresh(); }} onMore={() => go("more")} onSync={() => go("sync")} />}
+        {approvalLock && <OpeningLock opening={pdv.openings[0]!} hasPassword={session.cashPassword} managerOnly={!session.cashPassword && !session.canDiscount} onDone={() => { pdv.say("success", "Autorizado: o envio continua."); void pdv.refresh(); }} onMore={() => go("more")} onSync={() => go("sync")} />}
         {/* Identificação + itens */}
         <main className={cx("min-w-0 flex-1 flex-col gap-2 p-2.5", isPage || behindPay || editing || view !== "sale" ? "hidden" : "flex")}>
           <div className="flex items-center gap-2">
@@ -607,10 +659,10 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
               <input ref={input} value={code} autoFocus autoComplete="off" spellCheck={false} aria-label="Código de barras, código ou quantidade*código"
                 placeholder={restaurant ? "Buscar produto pelo nome ou código — ou leia o código de barras" : "Código de barras, código ou nome do produto  (2*código = quantidade)"} role="combobox" aria-expanded={hits.length > 0} aria-controls="product-hits"
                 onChange={(e) => setCode(e.target.value)}
-                onBlur={() => setTimeout(() => { if (document.activeElement !== input.current) setHits([]); }, 150)}
+                onBlur={() => setTimeout(() => { if (document.activeElement !== input.current) { hitsFor.current = null; setHits([]); } }, 150)}
                 onKeyDown={(e) => {
                   if (hits.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); moved.current = true; setHit((i) => Math.max(0, Math.min(hits.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))); return; }
-                  if (e.key === "Enter" && e.currentTarget.value.trim()) { e.preventDefault(); if (restaurant ? !(HAS_LETTER.test(term) && pickGrid()) : !(hits.length && (HAS_LETTER.test(term) || moved.current) && pickHit())) submitCode(); }
+                  if (e.key === "Enter" && e.currentTarget.value.trim()) { e.preventDefault(); if (HAS_LETTER.test(term) && term.length >= 2 && (restaurant ? grid.current?.stale() : hitsFor.current !== term)) return enterName(); if (restaurant ? !(HAS_LETTER.test(term) && pickGrid()) : !(hits.length && (HAS_LETTER.test(term) || moved.current) && pickHit())) submitCode(); }
                 }}
                 className="input h-12 pl-10 text-[16px] font-semibold" />
               {hits.length > 0 && (
@@ -632,60 +684,9 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
               title="Envia o que está na fila e baixa de novo produtos, impressoras, balanças, comandas, mesas, pedidos e clientes">Sincronizar <Kbd>{keyOf("refresh")}</Kbd></Button>
           </div>
 
-          {restaurant ? <ProductGrid ref={grid} text={term} step={category} stamp={session.catalog.at} onPick={pick} /> : (
-          <section className="min-h-0 flex-1 overflow-auto rounded-xl border border-line bg-card">
-            <table className="w-full border-collapse text-[13.5px]">
-              <thead className="sticky top-0 bg-sunken text-left text-[11px] font-bold tracking-wide text-muted uppercase">
-                <tr>
-                  <th className="w-9 px-2 py-2 text-right">#</th><th className="hidden w-24 px-2 xl:table-cell">Código</th><th className="px-2">Descrição</th>
-                  <th className="hidden w-10 px-2 xl:table-cell">Un</th><th className="w-28 px-2 text-center">Qtd</th><th className="w-20 px-2 text-right xl:w-24">Unit.</th>
-                  <th className="hidden w-20 px-2 text-right 2xl:table-cell">Desc.</th><th className="hidden w-20 px-2 text-right 2xl:table-cell">Acr.</th><th className="w-24 px-2 text-right">Total</th><th className="w-28 px-2 text-right">Ações</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sale.items.length === 0 && (
-                  <tr><td colSpan={10} className="px-4 py-16 text-center text-muted">
-                    <i className="pi pi-barcode mb-2 !block text-[28px]" />Caixa livre — bipe o primeiro produto.
-                  </td></tr>
-                )}
-                {sale.items.map((item) => {
-                  const isLast = item.id === sale.lastItemId;
-                  return (
-                    <tr key={item.id} ref={isLast ? lastRow : undefined} onClick={() => !item.cancelled && !selecting() && pdv.setSelected(item.id)}
-                      className={cx("border-t border-line-subtle", isLast && !item.cancelled && "row-new bg-brand-subtle/60",
-                        target?.id === item.id && "outline-2 -outline-offset-2 outline-brand", item.cancelled && "text-subtle line-through")}>
-                      <td className="num px-2 py-1.5 text-right text-muted">{item.seq}</td>
-                      <td className="hidden px-2 font-mono text-[12px] xl:table-cell">{item.code}</td>
-                      <td className="px-2 font-semibold">{item.description}{item.cancelled && <Tag spaced tone="danger">cancelado</Tag>}{(item.discountCents > 0 || item.surchargeCents > 0) && <small className="block font-normal text-muted 2xl:hidden">{item.discountCents > 0 && `desconto ${brl(item.discountCents)} `}{item.surchargeCents > 0 && `acréscimo ${brl(item.surchargeCents)}`}</small>}</td>
-                      <td className="hidden px-2 text-muted xl:table-cell">{item.unit}</td>
-                      <td className="px-2 text-center">
-                        {item.cancelled || item.command || item.unit === "KG" ? <span className="num">{formatQty(item.qtyMilli, item.unit)}{item.unit === "KG" && " kg"}</span> : (
-                          <span className="inline-flex items-center overflow-hidden rounded-md border border-line align-middle">
-                            <button type="button" tabIndex={-1} aria-label="Menos um" disabled={item.qtyMilli <= 1000} onClick={() => pdv.apply((s) => S.setQuantity(s, item.id, item.qtyMilli - 1000))} className="grid h-6 w-[26px] place-items-center bg-sunken text-body hover:enabled:bg-hover disabled:opacity-40"><i className="pi pi-minus text-[10px]" /></button>
-                            <span className="num min-w-[34px] text-center font-bold text-strong">{formatQty(item.qtyMilli, item.unit)}</span>
-                            <button type="button" tabIndex={-1} aria-label="Mais um" onClick={() => pdv.apply((s) => S.setQuantity(s, item.id, item.qtyMilli + 1000))} className="grid h-6 w-[26px] place-items-center bg-sunken text-body hover:bg-hover"><i className="pi pi-plus text-[10px]" /></button>
-                          </span>
-                        )}
-                      </td>
-                      <td className="num px-2 text-right">{brl(item.unitCents)}</td>
-                      <td className="num hidden px-2 text-right 2xl:table-cell">{item.discountCents ? `-${brl(item.discountCents)}` : ""}</td>
-                      <td className="num hidden px-2 text-right 2xl:table-cell">{item.surchargeCents ? `+${brl(item.surchargeCents)}` : ""}</td>
-                      <td className="num px-2 text-right font-bold text-strong">{brl(S.netOf(item))}</td>
-                      <td className="px-2 text-right whitespace-nowrap">
-                        {!item.cancelled && ([
-                          [`Desconto (${keyOf("discount")})`, "pi pi-percentage", () => { pdv.setSelected(item.id); discount(); }, ""],
-                          [`Variação, adicionais e observação (${keyOf("item-options")})`, "pi pi-pencil", () => editOptions(item), ""],
-                          ["Cancelar item (Delete)", "pi pi-trash", () => cancelItem(item), "hover:bg-danger-subtle hover:text-danger-text"],
-                        ] as [string, string, () => void, string][]).filter((a) => !(item.command && a[1].includes("pencil"))).map(([label, icon, run, extra]) => (
-                          <button key={icon} type="button" tabIndex={-1} aria-label={label} title={label} onClick={run} className={cx("inline-grid size-7 place-items-center rounded-md text-muted hover:bg-hover hover:text-strong", extra)}><i className={icon} /></button>
-                        ))}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </section>
+          {restaurant ? <ProductGrid ref={grid} text={term} step={category} stamp={session.catalog.at} onPick={onPick} /> : (
+            <SaleTable items={sale.items} lastItemId={sale.lastItemId} targetId={target?.id} lastRow={lastRow}
+              onSelect={onSelectItem} onQty={onQtyItem} onDiscount={onDiscountItem} onOptions={onOptionsItem} onCancel={onCancelItem} />
           )}
         </main>
 
@@ -701,9 +702,9 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
           onReceipt={() => editing.sale && void window.starchef.printer.receipt(editing.sale.id).then((r) => { setEditError(r.ok ? null : r.error); if (r.ok) pdv.say("success", "Recibo enviado à impressora."); })}
           onNote={async () => { if (!editing.sale) return; const r = await printNote(editing.sale); setEditError(r.ok ? null : r.error); if (r.ok) { pdv.say("success", r.data); void pdv.refresh(); } }}
           onCancel={() => editing.sale && setCancelling(editing.sale)} />}
-        <CancelOrderDialog sale={cancelling} needPassword={!session.cancelFree} onClose={() => setCancelling(null)} onDone={(m) => { pdv.say("success", m); setEditing(null); void pdv.refresh(); }} />
+        <CancelOrderDialog sale={cancelling} needPassword={!session.cancelFree} noPassword={!session.cashPassword} onClose={() => setCancelling(null)} onDone={(m) => { pdv.say("success", m); setEditing(null); void pdv.refresh(); }} />
         <ServiceDialog open={dlg === "service"} service={sale.service ?? null} onClose={close} onPick={(x) => pdv.apply((s) => S.setService(s, x), x ? "Cliente definido." : "Cliente retirado.")} />
-        <OrdersDialog open={dlg === "orders"} needPassword={!session.cancelFree} drafts={pdv.parked} onDraft={(id) => { if (sale.items.length > 0) return pdv.say("warning", "Guarde (Ctrl + G) ou finalize a venda atual antes de abrir o rascunho."); pdv.recover(id); show("sale"); }} onClose={close} onDone={(m) => { pdv.say("success", m); void pdv.refresh(); }}
+        <OrdersDialog open={dlg === "orders"} needPassword={!session.cancelFree} noPassword={!session.cashPassword} drafts={pdv.parked} onDraft={(id) => { if (sale.items.length > 0) return pdv.say("warning", "Guarde (Ctrl + G) ou finalize a venda atual antes de abrir o rascunho."); pdv.recover(id); show("sale"); }} onClose={close} onDone={(m) => { pdv.say("success", m); void pdv.refresh(); }}
           onEdit={(order, s) => { ret.current = null; setDlg(null); setView("sale"); setEditError(null); setEditing({ order, sale: s }); }} />
         <KitchenDialog open={dlg === "kitchen"} onClose={close} />
         <ReportDialog open={dlg === "report"} onClose={close} />
@@ -712,10 +713,10 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
         <FiscalDialog open={dlg === "fiscal"} onClose={close} onSaved={(m) => pdv.say("success", m)} />
         <HardwareDialog open={dlg === "hardware"} link={link} canManage={session.canManageDevices === true} onClose={close}
           onSaved={(s) => { pdv.setBarcode(s.barcode); pdv.say("success", "Equipamentos salvos."); }} />
-        {dlg === "cash" && <CashPage cash={pdv.cash} operator={session.name} isAdmin={session.isAdmin} needPassword={session.cashPassword} saleInProgress={t.count > 0} onClose={close} onReport={() => go("report")}
+        {dlg === "cash" && <CashPage cash={pdv.cash} operator={session.name} isAdmin={session.isAdmin} needPassword={session.cashPassword} managerOnly={!session.cashPassword && !session.canDiscount} saleInProgress={t.count > 0} onClose={close} onReport={() => go("report")}
           onDone={(message, ok) => { pdv.say(ok === false ? "warning" : "success", message); void pdv.refresh(); }} />}
         {dlg === "customers" && <CustomersPage onClose={close} onUse={(c) => { pdv.apply((s) => S.setService(s, S.customerService("counter", c, c.addresses.find((a) => a.isDefault))), `Cliente ${c.name} na venda.`); show("sale"); }} />}
-        <CashOpDialog op={dlg === "openCash" ? "open" : null} saleInProgress={t.count > 0} needPassword={session.cashPassword} isAdmin={session.isAdmin} onClose={close} onDone={(message) => { pdv.say("success", message); void pdv.refresh(); }} />
+        <CashOpDialog op={dlg === "openCash" ? "open" : null} saleInProgress={t.count > 0} needPassword={session.cashPassword} isAdmin={session.isAdmin} managerOnly={!session.cashPassword && !session.canDiscount} onClose={close} onDone={(message) => { pdv.say("success", message); void pdv.refresh(); }} />
         {(dlg === "pay" || behindPay) && <Checkout sale={sale} operator={session.name} onClose={close} onUndo={() => pdv.undo("pay")}
           onAdd={(m, cents, ref, tefId, nonCash) => pdv.apply((s) => S.addPayment(s, m, cents, crypto.randomUUID(), ref, tefId, nonCash), undefined, paymentUndo)}
           onCoupon={(c, silent) => pdv.apply((s) => S.setCoupon(s, c), silent ? (c ? `Cupom ${c.code} conferido de novo: − ${brl(c.cents)}.` : "A venda mudou e o cupom saiu.") : c ? `Cupom ${c.code} aplicado: − ${brl(c.cents)}.` : "Cupom retirado.", silent ? undefined : couponUndo)}
@@ -731,12 +732,10 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
           }); } }} />}
         <MoreDialog open={dlg === "more"} onClose={close} onPick={setDlg} onCatalog={() => void pdv.refresh()} />
         <UpdateDialog open={dlg === "update"} onClose={close} />
-        {!isPage && !behindPay && !editing && view === "sale" && <SummaryPanel sale={sale} totals={t} parked={pdv.parked.length}
-          items={restaurant ? <ItemsPanel sale={sale} selectedId={target?.id} onSelect={(i) => pdv.setSelected(i.id)}
-            onQty={(i, q) => pdv.apply((s) => S.setQuantity(s, i.id, q))} onDiscount={(i) => { pdv.setSelected(i.id); discount(); }} onOptions={(i) => editOptions(i)} onCancel={(i) => cancelItem(i)} /> : undefined}
-          onTableBack={() => void pdv.backToTable()} onCustomer={() => setDlg("service")} onDocument={() => setDlg("document")} onCancel={cancelSale}
-          toSectors={toSectors} sending={sending} onSectors={() => void sendSectors()}
-          onDiscount={discount} onQty={() => needItem("qty")} onSurcharge={() => needItem("surcharge")} onRecover={() => setDlg("recover")} onPark={() => pdv.park()} onPay={pay} />}
+        {!isPage && !behindPay && !editing && view === "sale" && <SummaryPanel sale={sale} totals={t} parked={pdv.parked.length} items={itemsPanel}
+          onTableBack={panel.tableBack} onCustomer={panel.customer} onDocument={panel.document} onCancel={panel.cancel}
+          toSectors={toSectors} sending={sending} onSectors={panel.sectors}
+          onDiscount={panel.discount} onQty={panel.qty} onSurcharge={panel.surcharge} onRecover={panel.recover} onPark={panel.park} onPay={panel.pay} />}
         </div>
       </div>
 

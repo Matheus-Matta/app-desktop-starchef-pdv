@@ -179,7 +179,7 @@ export function QuickScalePage({ open, onClose, say }: { open: boolean; onClose:
             <strong className="text-[13px] text-strong">Últimos pratos</strong>
             {history.length === 0 && <p className="text-[12.5px] text-muted">Nenhum ainda.</p>}
             {history.map((x) => (
-              <div key={x.id} className="rounded-lg border border-line px-3 py-2 text-[12.5px]">
+              <div key={x.id} data-weighed={x.command} data-weighing={x.id} className="rounded-lg border border-line px-3 py-2 text-[12.5px]">
                 <div className="flex justify-between font-bold"><span>Comanda {x.command}</span><span className="num">{brl(x.totalCents)}</span></div>
                 <div className="flex justify-between text-muted"><span className="num">{formatQty(x.grams, "KG")} kg</span><span>{x.at}</span></div>
                 {x.printError && <p className="text-warning-text">Etiqueta não saiu</p>}

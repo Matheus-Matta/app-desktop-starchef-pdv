@@ -156,3 +156,18 @@ test("loja com comprovante de cancelamento: o texto do StarChef volta para ESTE 
   s.b.reply = { cancellation_print: { print_job_id: "j", payload: { text_content: "COMPROVANTE DE CANCELAMENTO\nTOTAL CANCELADO 6,50" } } };
   assert.match((await s.go())!, /COMPROVANTE DE CANCELAMENTO/);
 });
+
+test("venda daqui cancelada direto no StarChef: fica cancelada aqui e o dinheiro sai da gaveta esperada", async () => {
+  const { settleCancelled } = await import("../src/main/services/orders.ts");
+  const h = open(":memory:"), id = "0b6f2a4e-1c3d-4e5f-8a9b-0c1d2e3f4a5b";
+  openCash(h, { openingCents: 10000, stationId: "s", operatorId: "u" });
+  completeSale(h, addPayment(addItem(newSale(id), { productId: "p", code: "1", description: "Cola", unit: "UN", unitCents: 650 }, "i"), "cash", 650, "pg"), "u");
+  assert.equal(currentCash(h.db)!.expectedCents, 10650);
+  const order = (status: string) => ({ id, status, cancelledAt: "2026-12-23T10:00:00Z", cancelReason: "cliente desistiu" }) as never;
+  assert.deepEqual(settleCancelled({ h, operatorId: "u" }, [order("closed")]), [], "pedido de pé não muda nada");
+  assert.deepEqual(settleCancelled({ h, operatorId: "u" }, [order("cancelled")]), [id]);
+  assert.equal(currentCash(h.db)!.expectedCents, 10000);
+  assert.equal(recentSales(h)[0]!.cancelled, true);
+  assert.match((h.raw.prepare("SELECT cancel_reason r FROM sales").get() as { r: string }).r, /cancelada no StarChef: cliente desistiu/);
+  assert.deepEqual(settleCancelled({ h, operatorId: "u" }, [order("cancelled")]), [], "de novo: nada a fazer");
+});

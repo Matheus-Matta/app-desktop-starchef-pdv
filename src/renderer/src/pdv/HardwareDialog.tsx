@@ -253,7 +253,7 @@ export function HardwareDialog({ open, link, canManage = false, onSaved, onClose
           </>}
           <div className="col-span-2 flex gap-2">
             <Button size="sm" variant="secondary" disabled={!p.target || busy} onClick={() => void testPrinter("test")}>Imprimir teste</Button>
-            <Button size="sm" variant="secondary" disabled={!p.target || busy} onClick={() => void testPrinter("drawer")}>Abrir gaveta</Button>
+            <Button size="sm" variant="secondary" disabled={!p.target || busy || !canManage} title={canManage ? undefined : "Só gerente ou administrador abre a gaveta sem venda"} onClick={() => void testPrinter("drawer")}>Abrir gaveta</Button>
           </div>
           <p className="col-span-2 text-[12px] text-muted">A impressora precisa aceitar ESC/POS. Impressora comum (jato, laser, PDF) não serve para cupom.</p>
         </div>

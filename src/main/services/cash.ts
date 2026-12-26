@@ -135,7 +135,7 @@ export type CashDocData =
   | { doc: "opening"; at: string; station: string; operator: string; openingCents: number; approval: string | null }
   | { doc: "withdrawal" | "supply"; at: string; station: string; operator: string; amountCents: number; reason: string; approval: string | null }
   | { doc: "closing"; openedAt: string; at: string; station: string; operator: string; summary: CashSummary; countedCents: number; differenceCents: number; approval: string | null;
-      methods: { method: string; cents: number }[]; sales: number; cancelled: number };
+      methods: { method: string; cents: number }[]; sales: number; cancelled: number; /** diferença dentro da margem da loja: não pede autorização */ withinTolerance: boolean };
 
 /** Dados do comprovante (sem id: o último deste terminal). Tudo daqui: sai e reimprime sem rede. */
 export function cashDocument(h: Handle, doc: "opening" | "withdrawal" | "supply" | "closing", id?: string, stationName: (id: string | null) => string = () => ""): CashDocData {
@@ -158,6 +158,7 @@ export function cashDocument(h: Handle, doc: "opening" | "withdrawal" | "supply"
   const count = h.raw.prepare("SELECT sum(status='completed') ok, sum(status='cancelled') no FROM sales WHERE cash_session_id=?").get(s.id) as { ok: number | null; no: number | null };
   return { doc, openedAt: String(s.opened_at), at: String(s.closed_at), ...base, summary: summarize(h.db, row), countedCents: Number(s.counted_cents), differenceCents: Number(s.difference_cents),
     approval: (s.close_approval as string | null) ?? null, sales: count.ok ?? 0, cancelled: count.no ?? 0,
+    withinTolerance: Math.abs(Number(s.difference_cents)) <= (loadReference(h).closingToleranceCents ?? 0),
     methods: cashNetOfChange(methods.map((m) => ({ method: m.method, total: m.c })), change).map((m) => ({ method: m.method, cents: m.total })) };
 }
 

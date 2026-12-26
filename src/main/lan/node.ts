@@ -25,7 +25,11 @@ const BEACON_MS = 15_000, DIAL_MS = 5_000, CAPTURE_MS = 2_000, PING_MS = 15_000;
 export const SILENT_MS = 45_000;
 
 export type PeerStatus = { id: string; name: string; connected: boolean; address: string | null; lastSeen: string | null; reportedAt?: string | null };
-type Link = { ch: Channel; outgoing: boolean; seen: number };
+/**
+ * `pull`: a sequência de lotes em andamento — até onde cada origem já veio NELA e quais tiveram evento recusado. O cursor
+ * seguro pode não andar (lacuna, assinatura recusada); pedir de novo só por ele repetia o mesmo lote sem parar.
+ */
+type Link = { ch: Channel; outgoing: boolean; seen: number; pull: { at: Record<string, number>; rejected: Set<string>; since: number } | null };
 
 /** Os IPv4 privados deste PC, com o broadcast de cada rede (para o aviso). */
 export function localNetworks(): { address: string; broadcast: string }[] {
@@ -45,11 +49,15 @@ export type NodeOptions = {
   h: Handle;
   /** A lista de colegas (relida a cada uso: pode ter sido baixada de novo). */
   peers: () => Peer[];
+  /** Nome do operador, para o aviso nos colegas ("lançado por Maria"). */
+  nameOf?: (operator: string) => string;
   port?: number;
   /** Testes: escuta e liga só em 127.0.0.1, sem aviso na rede. */
   loopbackOnly?: boolean;
   onChange?: () => void;
   log?: (m: string) => void;
+  /** Um caixa fora da lista bateu na porta (ligou depois da última baixa da lista): quem baixa a lista pode ir já. */
+  unknown?: (id: string) => void;
 };
 
 export class LanNode {
@@ -57,7 +65,7 @@ export class LanNode {
   private udp: Udp | null = null;
   private timers: NodeJS.Timeout[] = [];
   private readonly links = new Map<string, Link>();
-  private readonly addresses = new Map<string, { address: string; port: number; at: number }>();
+  private readonly addresses = new Map<string, { address: string; port: number; at: number; ts: number }>();
   private readonly lastSeen = new Map<string, number>();
   private readonly dialing = new Set<string>();
   private boundPort: number | null = null;
@@ -86,6 +94,7 @@ export class LanNode {
 
   private keyOf = (id: string) => {
     const p = this.o.peers().find((x) => x.id === id);
+    if (!p && id !== this.o.me.id) this.o.unknown?.(id);
     try { return p ? edPublic(p.key) : null; } catch { return null; }
   };
 
@@ -157,17 +166,19 @@ export class LanNode {
    */
   heartbeat(now = Date.now()) {
     const pull = ++this.beats % 4 === 0; // a cada minuto, pede de novo o que falta (fecha lacunas do que veio empurrado)
+    const members = new Set(this.o.peers().map((p) => p.id));
     for (const [id, l] of this.links) {
+      if (!members.has(id)) { l.ch.close(); continue; } // revogado no StarChef com o canal aberto: sai da rede da loja já
       if (now - (this.lastSeen.get(id) ?? l.seen) > SILENT_MS) { l.ch.close(); continue; }
       l.ch.send({ t: "ping" });
-      if (pull) l.ch.send({ t: "want", cursors: cursors(this.o.h) });
+      if (pull && (!l.pull || now - l.pull.since > 60_000)) this.want(l, now);
     }
   }
 
   /** As operações novas deste caixa vão já a todos os conectados. */
   capture() {
     if (this.stopped) return;
-    const fresh = [...captureOwn(this.o.h, this.o.me), ...publishCloudClosed(this.o.h, this.o.me)];
+    const fresh = [...captureOwn(this.o.h, this.o.me, Date.now(), this.o.nameOf), ...publishCloudClosed(this.o.h, this.o.me)];
     if (fresh.length) { this.broadcast(fresh); this.eventsHook?.(fresh); }
     else this.eventsHook?.([]);
   }
@@ -225,14 +236,23 @@ export class LanNode {
       if (!keepNew) return ch.close();
       had.ch.close();
     }
-    const link: Link = { ch, outgoing, seen: Date.now() };
+    const link: Link = { ch, outgoing, seen: Date.now(), pull: null };
     this.links.set(ch.peer, link);
     this.lastSeen.set(ch.peer, Date.now());
     this.o.log?.(`[rede] conectado a ${ch.peer.slice(0, 8)}`);
     this.o.onChange?.();
-    ch.send({ t: "want", cursors: cursors(this.o.h) });
+    this.want(link);
     this.attachHook?.(ch.peer);
     void this.loop(link);
+  }
+
+  /** Pede ao colega o que falta: do começo (cursores seguros) ou, com lote em andamento, do ponto em que ele parou. */
+  private want(link: Link, now = Date.now(), next = false) {
+    const safe = cursors(this.o.h);
+    if (!next || !link.pull) link.pull = { at: {}, rejected: new Set(), since: now };
+    link.pull.since = now;
+    for (const [o, v] of Object.entries(link.pull.at)) if (v > (safe[o] ?? 0)) safe[o] = v;
+    link.ch.send({ t: "want", cursors: safe, known: this.members() });
   }
 
   private async loop(link: Link) {
@@ -255,15 +275,22 @@ export class LanNode {
       this.lastSeen.set(ch.peer, Date.now());
       if (m.t === "want") {
         const theirs = (m.cursors && typeof m.cursors === "object" ? m.cursors : {}) as Record<string, number>;
-        const r = eventsSince(this.o.h, theirs, 200);
+        const r = eventsSince(this.o.h, theirs, 200, Array.isArray(m.known) ? new Set(m.known.map(String)) : undefined);
         ch.send({ t: "events", events: r.events, safe: r.safe, more: r.more });
       } else if (m.t === "events") {
-        const rejected = new Set<string>();
+        const answer = m.safe && typeof m.safe === "object" ? link.pull : null; // resposta a um pedido (o empurrado não traz `safe`)
+        const rejected = answer?.rejected ?? new Set<string>();
         const accepted = acceptRemote(this.o.h, m.events, this.keyOf, rejected);
         if (accepted.length) { this.broadcast(accepted, ch.peer); this.eventsHook?.(accepted); this.o.onChange?.(); }
         // resposta a um pedido: o colega garante ter tudo até `safe` de cada origem (sem evento recusado no meio)
         if (m.safe && typeof m.safe === "object") for (const [o, v] of Object.entries(m.safe as Record<string, unknown>)) if (!rejected.has(o) && typeof v === "number") advance(this.o.h, o, v);
-        if (m.more === true) ch.send({ t: "want", cursors: cursors(this.o.h) });
+        if (answer) {
+          let moved = false;
+          for (const e of (Array.isArray(m.events) ? m.events : []) as { origin?: unknown; rev?: unknown }[]) {
+            if (typeof e?.origin === "string" && typeof e.rev === "number" && e.rev > (answer.at[e.origin] ?? 0)) { answer.at[e.origin] = e.rev; moved = true; }
+          }
+          if (m.more === true && moved) this.want(link, Date.now(), true); else link.pull = null;
+        }
       } else if (m.t === "ping") ch.send({ t: "pong" });
       else if (m.t === "req" && typeof m.id === "string" && m.body && typeof m.body === "object") {
         const id = m.id;
@@ -287,7 +314,11 @@ export class LanNode {
         if (Math.abs(Date.now() - m.ts) > 86_400_000) return;
         const key = this.keyOf(m.id);
         if (!key || !verifyObject({ t: "beacon", id: m.id, port: m.port, ts: m.ts }, m.sig, key)) return;
-        this.addresses.set(m.id, { address: rinfo.address, port: m.port!, at: Date.now() });
+        // Só um aviso mais novo que o último muda o endereço: o antigo, repetido de outro PC, não desvia o colega.
+        const was = this.addresses.get(m.id);
+        // (Sem aviso aceito há 10 min, vale de novo: o relógio do colega pode ter sido atrasado.)
+        if (was && Date.now() - was.at < 600_000 && (m.ts < was.ts || (m.ts === was.ts && (was.address !== rinfo.address || was.port !== m.port)))) return;
+        this.addresses.set(m.id, { address: rinfo.address, port: m.port!, at: Date.now(), ts: m.ts });
       } catch { /* não é nosso */ }
     });
     udp.bind(LAN_PORT, () => {

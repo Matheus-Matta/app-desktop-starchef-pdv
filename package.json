@@ -20,6 +20,8 @@
     "test:e2e:acbr": "node --no-warnings tests/e2e/fiscal-acbr.e2e.mjs",
     "test:e2e:gerenciado": "node --no-warnings tests/e2e/gerenciado.e2e.mjs",
     "test:e2e:bandeja": "electron-vite build && node tests/e2e/bandeja.e2e.mjs",
+    "test:e2e:3pdv": "electron-vite build && node --no-warnings tests/e2e/operacao-3pdv.e2e.mjs",
+    "test:e2e:sync": "electron-vite build && node --no-warnings tests/e2e/sync-offline.e2e.mjs",
     "comunicador": "node scripts/comunicador.mjs",
     "dist": "npm run build && node scripts/instalador.mjs"
   },
@@ -28,12 +30,8 @@
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0",
-    "drizzle-orm": "^0.45.4",
     "electron-updater": "^6.8.11",
     "koffi": "^3.3.8",
-    "primeicons": "^8.0.2",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1",
     "serialport": "^13.0.0"
   },
   "devDependencies": {
@@ -44,9 +42,13 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
     "drizzle-kit": "^0.31.11",
+    "drizzle-orm": "^0.45.4",
     "electron": "^45.3.1",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
+    "primeicons": "^8.0.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"

@@ -21,9 +21,10 @@ import { exportXml } from "./export.ts";
 import { folderState, setFolder, syncFolder } from "./folder.ts";
 import { documentsPage, getDoc } from "./documents.ts";
 import { answerRedo } from "./redo.ts";
+import { cancelOrphans } from "./orphans.ts";
 import { managedExe, ManagedCommunicator, versionAt } from "./managed.ts";
 import { CommunicatorUpdater, extractArchive } from "../update/communicator.ts";
-import { certificateState, provisionCertificate } from "./provision.ts";
+import { certificateState, forgetCertificate, provisionCertificate } from "./provision.ts";
 import { FiscalService } from "./service.ts";
 import { CommercialSync } from "../sync/commercial.ts";
 
@@ -58,14 +59,22 @@ export function startFiscal(handle: Register, session: SessionService, window: (
         managed.useExe(exe);
         await managed.start();
         // subiu, responde com o token e é a versão nova (o /health diz a do pacote desde a 1.3.3)
-        const h = await transport.health();
-        const ok = h.ok && managed.state.state === "running" && managed.version === version && (h.version === undefined || h.version === version);
+        // PC lento, ou o antivírus conferindo o programa novo: passa dos 30 s. Espera mais um pouco antes de voltar, porque
+        // a versão que "não subiu" não é tentada de novo.
+        let ok = false;
+        for (let i = 0; i < 12 && !ok; i++) {
+          if (i) await new Promise((r) => setTimeout(r, 3_000));
+          const h = await transport.health();
+          if (h.ok) managed.answered();
+          ok = h.ok && managed.state.state === "running" && managed.version === version && (h.version === undefined || h.version === version);
+          if (h.ok && !ok) break; // responde, mas não é a versão nova
+        }
         if (!ok) { await managed.stop(); managed.useExe(old); await managed.start(); }
         return ok;
       } finally {
         service.resume();
         up = null;
-        void watch();
+        void watch().catch(() => undefined);
         kick();
       }
     }),
@@ -76,7 +85,14 @@ export function startFiscal(handle: Register, session: SessionService, window: (
   });
   let mode: "managed" | "external" = "external";
   let connection: Connection | null = dev("STARCHEF_E2E_FISCAL_URL") ? { url: dev("STARCHEF_E2E_FISCAL_URL")!, token: dev("STARCHEF_E2E_FISCAL_TOKEN") ?? "" } : null;
-  const loaded = connection ? Promise.resolve() : sealed.get(SECRET).then((v) => {
+  // Cofre do sistema ainda travado ao abrir (Linux): espera até 1 min antes de cair no padrão, senão o PDV subia o
+  // comunicador embutido no lugar do escolhido nesta loja.
+  const secret = async () => {
+    for (let i = 0; ; i++) {
+      try { return await sealed.get(SECRET); } catch (e) { if (i >= 20) throw e; await new Promise((r) => setTimeout(r, 3_000)); }
+    }
+  };
+  const loaded = connection ? Promise.resolve() : secret().then((v) => {
     const c = v ? (JSON.parse(v) as Partial<Connection> & { mode?: unknown }) : {};
     connection = { url: typeof c.url === "string" ? c.url : DEFAULT_URL, token: typeof c.token === "string" ? c.token : "" };
     // Sem nada guardado (instalação nova) vale o embutido; quem já tinha endereço e token continua no dele.
@@ -90,7 +106,8 @@ export function startFiscal(handle: Register, session: SessionService, window: (
   const service = new FiscalService({ transport, get allowProduction() { return app.isPackaged && !simulated; }, onChange: notify,
     // CSC do cadastro fiscal do StarChef, baixado no login (cifrado neste PC): vai em cada pedido ao comunicador.
     csc: async () => {
-      const r = session.info()?.restaurantId, v = r ? await sealed.get(`fiscal.csc:${r}`) : null;
+      // cofre ainda travado: sem o CSC daqui nesta chamada (o comunicador usa o que tiver guardado), como antes
+      const r = session.info()?.restaurantId, v = r ? await sealed.get(`fiscal.csc:${r}`).catch(() => null) : null;
       return v ? (JSON.parse(v) as { id: string; token: string }) : null;
     } });
 
@@ -114,15 +131,18 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     await loaded;
     const health = await transport.health();
     const ok = health.ok;
-    if (ok) { simulated = health.engine === "simulador"; seenVersion = health.version ?? null; okAt = new Date().toISOString(); }
+    if (ok) { simulated = health.engine === "simulador"; seenVersion = health.version ?? null; okAt = new Date().toISOString(); if (mode === "managed") managed.answered(); }
     if (ok === up) return;
     up = ok;
     notify();
     // O comunicador voltou (reinstalado, pasta apagada?): confere o A1 já, sem esperar o intervalo de 15 min.
     if (ok) { kick(); sefaz(); lastCheck = { at: 0, user: "" }; void provision(); }
   };
-  void watch();
-  const watchTimer = setInterval(() => void watch().catch((e: unknown) => console.error("[fiscal] conferência do comunicador", e instanceof Error ? e.message : "erro")), 10_000);
+  void watch().catch(() => undefined);
+  // Uma de cada vez: o comunicador anterior à v1.3.0 confere o token numa segunda chamada (até 75 s), e duas conferências
+  // cruzadas faziam o estado "no ar" / "fora do ar" alternar.
+  let watching = false;
+  const watchTimer = setInterval(() => { if (watching) return; watching = true; void watch().catch((e: unknown) => console.error("[fiscal] conferência do comunicador", e instanceof Error ? e.message : "erro")).finally(() => { watching = false; }); }, 10_000);
   const sefaz = () => {
     if (!session.info()) return;
     void service.checkSefaz(session.handle()).catch((e: unknown) => console.error("[fiscal]", e instanceof Error ? e.message : "erro"));
@@ -138,6 +158,9 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     asking = true;
     try { if (await answerRedo(c.h, c.api, c.restaurantId, service, () => session.refreshCatalog()) > 0) { kick(); notify(); } }
     catch (e) { console.error("[fiscal] refazer pedido pela retaguarda", e instanceof Error ? e.message : "erro"); }
+    // Nota autorizada depois de o pedido ser cancelado no StarChef: cancela na SEFAZ (`orphans.ts`).
+    try { if (await cancelOrphans(c.h, c.api, service) > 0) notify(); }
+    catch (e) { console.error("[fiscal] nota de venda cancelada no StarChef", e instanceof Error ? e.message : "erro"); }
     finally { asking = false; }
   };
   const redoTimer = setInterval(() => { void redo(); void provision(); }, 60_000);
@@ -146,7 +169,9 @@ export function startFiscal(handle: Register, session: SessionService, window: (
   // que emite, ou quando pedido na F8 (`force`).
   const provision = (force = false): Promise<unknown> => {
     const c = session.context(), info = session.info();
-    if (!c || info?.mode !== "online" || provisioning) return provisioning ?? Promise.resolve();
+    // Pedido na F8 com a conferência automática em andamento: espera ela e baixa mesmo assim.
+    if (provisioning) return force ? provisioning.then(() => provision(true)) : provisioning;
+    if (!c || info?.mode !== "online") return Promise.resolve();
     if (!force && !service.terminal(c.h).enabled) return Promise.resolve();
     if (!force && lastCheck.user === info.userId && Date.now() - lastCheck.at < 15 * 60_000) return Promise.resolve();
     lastCheck = { at: Date.now(), user: info.userId };
@@ -177,10 +202,15 @@ export function startFiscal(handle: Register, session: SessionService, window: (
   }));
   // `deep` = a F8 aberta: lê também o certificado no comunicador e a situação das notas da nuvem (uma consulta cada).
   // O status do PDV (sem `deep`) não faz chamada nenhuma além da conferência periódica do comunicador.
+  // A F8 se atualiza a cada 2 s: a situação das notas da nuvem é consultada no máximo a cada 30 s.
+  let notesAt = 0;
   handle("fiscal:info", (deep: unknown) => resultAsync(async () => {
     await loaded;
     const h = session.handle(), c = deep === true ? session.context() : null;
-    if (c && session.info()?.mode === "online") await CommercialSync.cloudNotes(h, c.api).catch(() => undefined);
+    if (c && session.info()?.mode === "online" && Date.now() - notesAt >= 30_000) {
+      notesAt = Date.now();
+      await CommercialSync.cloudNotes(h, c.api, c.restaurantId).catch(() => undefined);
+    }
     const base = await service.info(h, deep === true);
     // Embutido fora do ar: o motivo é o dele (abrindo, caiu), não "abra o Comunicador Fiscal".
     if (mode === "managed" && !base.emitter.ok && managed.state.state !== "running") {
@@ -197,13 +227,14 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     await loaded;
     if (next !== "managed" && next !== "external") throw new DomainError("Escolha o comunicador do StarChef ou outro.");
     if (next === "managed" && !managed.installed) throw new DomainError("O Comunicador Fiscal não veio nesta instalação. Reinstale o StarChef Desktop.");
+    if (mode !== next) forgetCertificate(session.handle());
     await serial(async () => {
       mode = next;
       await remember();
       if (mode === "managed") await managed.start(); else await managed.stop();
     });
     up = null;
-    void watch();
+    void watch().catch(() => undefined);
     return transport.health();
   }));
   /**
@@ -246,7 +277,7 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     if (mode !== "managed") throw new DomainError("Este PC usa outro comunicador: reabra-o por fora.");
     await serial(() => managed.restart());
     up = null;
-    void watch();
+    void watch().catch(() => undefined);
     return transport.health();
   }));
   /** Baixa (de novo) o A1 do StarChef para o comunicador. Só gerente ou administrador. */
@@ -281,6 +312,7 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     let url: string;
     try { url = normalizeUrl(typeof input?.url === "string" ? input.url : ""); } catch (e) { throw new DomainError(e instanceof Error ? e.message : "Endereço inválido."); }
     const typed = typeof input?.token === "string" ? input.token.trim().slice(0, 300) : "";
+    if (mode !== "external" || connection?.url !== url) forgetCertificate(session.handle());
     connection = { url, token: typed || connection?.token || "" };
     await serial(async () => {
       mode = "external";
@@ -289,7 +321,7 @@ export function startFiscal(handle: Register, session: SessionService, window: (
     });
     const h = await transport.health();
     up = null;
-    void watch();
+    void watch().catch(() => undefined);
     return h;
   }));
   handle("fiscal:save", (input: FiscalSetup) => resultAsync(async () => {

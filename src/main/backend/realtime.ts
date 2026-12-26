@@ -13,7 +13,9 @@ export const CATALOG_RESOURCES = new Set([
 /** Perfil fiscal, cadastro fiscal ou opções da loja: relê tudo (kit da nota, série, /pdv/config/), não só os produtos. */
 export const STORE_RESOURCES = new Set(["invoices.fiscalprofile", "invoices.fiscalconfig", "restaurants.restaurant"]);
 /** Pedido, comanda e mesa mudaram (outro PDV, o StarChef, o garçom): as telas abertas relêem. Nada é baixado aqui. */
-export const ORDER_RESOURCES = new Set(["orders.order", "orders.orderitem", "restaurants.command", "restaurants.commanditem", "restaurants.table"]);
+export const ORDER_RESOURCES = new Set(["orders.order", "orders.orderitem", "orders.commanditem", "restaurants.command", "restaurants.table"]);
+/** Cupom criado, alterado ou usado: a cópia dos cupons entra na próxima carga. */
+export const COUPON_RESOURCES = new Set(["promotions.coupon"]);
 
 /** https://host/api/v1 → wss://host/ws/pdv/<loja>/ (o canal fica na origem da API). */
 export function pdvSocketUrl(apiUrl: string, restaurantId: string): string {
@@ -36,8 +38,8 @@ export type LiveDeps = {
   refresh: () => Promise<unknown>;
   /** Releitura completa (kit fiscal, opções da loja). Sem ela, vale `refresh`. */
   refreshAll?: () => Promise<unknown>;
-  /** Pedidos ou comandas mudaram: só avisa as telas. */
-  orders?: () => void;
+  /** Pedidos, comandas ou (`coupons`) cupons mudaram: só avisa; quem baixa é quem chama. */
+  orders?: (coupons: boolean) => void;
   /** Relógio (teste). */
   now?: () => number;
   /** O canal abriu (true) ou caiu (false). */
@@ -67,6 +69,7 @@ export class CatalogLive {
   private full = false;
   private ordersTimer: NodeJS.Timeout | null = null;
   private connectedOnce = false;
+  private coupons = false;
   private readonly d: LiveDeps;
 
   constructor(d: LiveDeps) { this.d = d; }
@@ -98,18 +101,43 @@ export class CatalogLive {
     let ws: Socket;
     try { ws = (this.d.socket ?? nativeSocket)(this.d.url(), { Authorization: `Bearer ${token}` }); } catch { return this.later(); }
     this.ws = ws;
-    let opened = false;
+    let opened = false, unanswered = 0, openedAt = 0;
+    const closed = (code: number) => {
+      if (this.ping) clearInterval(this.ping);
+      this.ping = null;
+      if (this.ws !== ws) return;
+      this.ws = null;
+      if (opened) this.d.state?.(false);
+      // Ficou de pé um tempo: volta a tentar logo. Aceito e derrubado em seguida: a espera continua crescendo (até 1 min).
+      if (opened && this.now() - openedAt >= 10_000) this.tries = 0;
+      // Token vencido: renova antes de tentar de novo. O StarChef recusa ANTES de aceitar (o Channels responde 403 no
+      // aperto de mão), então o 4401 não chega: o cliente só vê 1006. Caiu sem nunca abrir = renova também — senão o
+      // canal tentaria para sempre com o token velho (o PDV não faz outra chamada que o renovasse).
+      if (code === 4401 || (!opened && this.now() - this.renewedAt >= 120_000)) this.renew = true;
+      this.later();
+    };
     ws.onopen = () => {
       opened = true;
-      // Voltou depois de cair: o que mudou enquanto isso não chegou por aqui.
-      if (this.connectedOnce) { this.changed(); this.ordersChanged(); }
+      // Voltou depois de cair: o que mudou enquanto isso (cadastro fiscal e opções da loja também) não chegou por aqui.
+      if (this.connectedOnce) { this.changed(true); this.ordersChanged(true); }
       this.d.state?.(true);
       this.connectedOnce = true;
-      this.tries = 0;
-      this.ping = setInterval(() => { try { ws.send(JSON.stringify({ event: "ping" })); } catch { /* o onclose cuida */ } }, this.d.pingMs ?? 25_000);
+      openedAt = this.now();
+      this.ping = setInterval(() => {
+        // O StarChef responde todo ping. Dois sem resposta: a internet caiu sem fechar a conexão (cabo, roteador), e o
+        // sistema pode levar minutos para perceber; enquanto isso o caixa se acharia ao vivo com a cópia parada.
+        if (unanswered >= 2) {
+          ws.onclose = ws.onmessage = null;
+          try { ws.close(); } catch { /* já caiu */ }
+          return closed(1006);
+        }
+        unanswered++;
+        try { ws.send(JSON.stringify({ event: "ping" })); } catch { /* o onclose cuida */ }
+      }, this.d.pingMs ?? 25_000);
       this.ping.unref?.();
     };
     ws.onmessage = (e) => {
+      unanswered = 0;
       let m: { event?: unknown; payload?: { resource?: unknown } };
       try { m = JSON.parse(String(e.data)) as typeof m; } catch { return; }
       if (typeof m.event !== "string" || !m.event.startsWith("model.")) return;
@@ -117,20 +145,10 @@ export class CatalogLive {
       if (CATALOG_RESOURCES.has(resource)) this.changed();
       else if (STORE_RESOURCES.has(resource)) this.changed(true);
       else if (ORDER_RESOURCES.has(resource)) this.ordersChanged();
+      else if (COUPON_RESOURCES.has(resource)) this.ordersChanged(true);
     };
     ws.onerror = () => undefined; // o onclose vem logo depois
-    ws.onclose = (e) => {
-      if (this.ping) clearInterval(this.ping);
-      this.ping = null;
-      if (this.ws !== ws) return;
-      this.ws = null;
-      if (opened) this.d.state?.(false);
-      // Token vencido: renova antes de tentar de novo. O StarChef recusa ANTES de aceitar (o Channels responde 403 no
-      // aperto de mão), então o 4401 não chega: o cliente só vê 1006. Caiu sem nunca abrir = renova também — senão o
-      // canal tentaria para sempre com o token velho (o PDV não faz outra chamada que o renovasse).
-      if (e.code === 4401 || (!opened && this.now() - this.renewedAt >= 120_000)) this.renew = true;
-      this.later();
-    };
+    ws.onclose = (e) => closed(e.code);
   }
 
   /** 1 s, 2 s, 4 s... até 1 min. Recusa de loja (4403) também tenta de novo, devagar. */
@@ -142,9 +160,10 @@ export class CatalogLive {
   }
 
   /** Rajada de pedidos (uma venda salva o pedido várias vezes) vira um aviso só, logo. */
-  private ordersChanged() {
+  private ordersChanged(coupons = false) {
+    if (coupons) this.coupons = true;
     if (this.stopped || !this.d.orders || this.ordersTimer) return;
-    this.ordersTimer = setTimeout(() => { this.ordersTimer = null; this.d.orders?.(); }, 300);
+    this.ordersTimer = setTimeout(() => { this.ordersTimer = null; const c = this.coupons; this.coupons = false; this.d.orders?.(c); }, 300);
     this.ordersTimer.unref?.();
   }
 

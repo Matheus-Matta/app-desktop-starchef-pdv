@@ -34,10 +34,16 @@ Até a 0.1.16 a troca do instalador era um roteiro PowerShell escondido que fech
 
 **Se a versão nova não abrir** três vezes, a anterior é reinstalada sozinha (o instalador dela, guardado em `updates/`, roda direto, sem roteiro) e a ruim não é tentada de novo. Só no Windows com instalador, quando o instalador anterior está guardado (veio por atualização automática) e a nova não chegou a mudar o banco; fora disso, publique uma versão corrigida.
 
-## Assinatura (opcional)
+## Assinatura
 Sem nada configurado, a confiança vem do https do GitHub e do hash de cada arquivo (SHA-512 no `latest.yml`, SHA-256 no `latest.json`). Assinar o código do instalador (certificado de assinatura de código) é o que mais reduz alerta de antivírus e do SmartScreen; com ele, preencha `win.signtoolOptions.publisherName` no `electron-builder.yml` para o electron-updater conferir o assinante.
 
-Para exigir assinatura também no `latest.json` (portátil e Linux):
+**O `latest.json` é assinado (Ed25519) a partir da versão seguinte à 0.1.17.** A chave pública está em `PUBLIC_KEY` (`src/main/update/index.ts`); a privada fica fora do repositório e no segredo `UPDATE_PRIVATE_KEY` do workflow. Todas as versões lançadas (0.1.0 em diante) já leem o manifesto assinado; as que têm a chave recusam o que não tiver a assinatura dela.
+
+- `scripts/manifesto.mjs` não publica se o app tem `PUBLIC_KEY` e o segredo está vazio, ou se o segredo não é o par dela: a release sairia e nenhum portátil ou Linux conseguiria atualizar.
+- Perder a privada, ou trocar a chave, deixa os terminais com a chave antiga sem atualização automática (só reinstalando). Guarde cópia.
+- O instalador do Windows lê o `latest.yml` do electron-updater: a assinatura dele é a de código, não esta.
+
+Como foi feito (para refazer com outra chave, só num app novo):
 1. `node scripts/assinar-versao.mjs chave <pasta fora do projeto>`: cria o par. Guarde a privada com cópia; perdê-la impede os terminais de atualizar.
 2. No GitHub: Settings › Secrets › Actions, segredo `UPDATE_PRIVATE_KEY` com o conteúdo do `.pem`.
 3. Em `src/main/update/index.ts`, preencha `PUBLIC_KEY` e publique uma versão. A partir dela, manifesto sem assinatura é recusado.

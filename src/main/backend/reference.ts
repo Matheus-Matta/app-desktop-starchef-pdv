@@ -34,9 +34,10 @@ function busyOf(s: Record<string, unknown>, installationId: string): StationBusy
 
 export async function fetchReference(api: ApiClient, restaurantId: string, userId: string, installationId = ""): Promise<Reference> {
   const here = (r: Record<string, unknown>) => r.restaurant === restaurantId && text(r.id) !== "";
-  // Impressoras e balanças: só as do restaurante vinculado ao login, já no pedido (o StarChef filtra) e conferidas aqui.
+  // Só os do restaurante vinculado ao login, já no pedido (o StarChef filtra) e conferidos aqui. Os caixas também: o
+  // administrador de uma conta com várias lojas via os de todas, e só a primeira página (100) — os desta podiam ficar fora.
   const only = `?restaurant=${encodeURIComponent(restaurantId)}`;
-  const [stations, methods, printers, scales] = await Promise.all(["/cash-stations/", `/payments/methods/${only}`, `/printers/${only}`, `/scales/${only}`].map((p) => list(api, p)));
+  const [stations, methods, printers, scales] = await Promise.all([`/cash-stations/${only}`, `/payments/methods/${only}`, `/printers/${only}`, `/scales/${only}`].map((p) => list(api, p)));
   const store = (await api.request("GET", `/restaurants/${restaurantId}/`).catch((e: unknown) => {
     if (e instanceof ApiError) return {}; // perfil sem acesso ao cadastro: sem taxa automática
     throw e;

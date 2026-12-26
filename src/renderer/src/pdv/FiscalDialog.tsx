@@ -4,7 +4,7 @@
  * o Comunicador Fiscal) e a série própria do terminal.
  * A nota sai pelo Comunicador Fiscal aberto à parte neste PC: o endereço e o token dele também ficam aqui.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { FiscalDoc, FiscalDocPage, FiscalStatusInfo } from "../../../shared/ipc.ts";
 import { brl } from "../../../shared/money.ts";
@@ -46,6 +46,7 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
   const [password, setPassword] = useState("");
   const [series, setSeries] = useState("");
   const [next, setNext] = useState("");
+  const nextTouched = useRef(false);
   const [enabled, setEnabled] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -53,14 +54,20 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
   const [token, setToken] = useState("");
   const [conn, setConn] = useState<{ busy: boolean; message: string | null; ok: boolean }>({ busy: false, message: null, ok: false });
 
-  const load = useCallback(async (fill: boolean) => {
-    const r = await window.starchef.fiscal.info(true).catch(() => null);
+  // Comunicador lento: a releitura de 2 s não empilha consultas (só a de abrir e a depois de uma ação passam na frente).
+  const reading = useRef(false);
+  const load = useCallback(async (fill: boolean, tick = false) => {
+    if (tick && reading.current) return;
+    reading.current = true;
+    const r = await window.starchef.fiscal.info(true).catch(() => null).finally(() => { reading.current = false; });
     if (!r?.ok) return setError(r ? r.error : "Processo principal sem resposta.");
     setInfo(r.data);
+    // Notas saindo com a F8 aberta: o próximo número acompanha, a não ser que o operador o esteja trocando.
+    if (fill) nextTouched.current = false;
+    if (!nextTouched.current) setNext(String(r.data.nextNumber));
     if (!fill) return;
     setUrl(r.data.communicator?.url ?? "http://127.0.0.1:8030");
     setSeries(r.data.series ? String(r.data.series) : "");
-    setNext(String(r.data.nextNumber));
     setEnabled(r.data.enabled);
   }, []);
   useEffect(() => {
@@ -71,12 +78,12 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
     setConn({ busy: false, message: null, ok: false });
     setError(null);
     void load(true);
-    const timer = setInterval(() => void load(false), 2000);
+    const timer = setInterval(() => void load(false, true), 2000);
     return () => clearInterval(timer);
   }, [open, load]);
 
   const pick = async () => {
-    const r = await window.starchef.fiscal.pickCertificate();
+    const r = await window.starchef.fiscal.pickCertificate().catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
     if (!r.ok) return setError(r.error);
     if (r.data) setCert(r.data);
   };
@@ -176,7 +183,7 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
   }, [open, loadDocs]);
   useEffect(() => { if (open) { setPageNo(1); setSearch(""); setNote(null); setConfirming(false); } }, [open]);
   const retry = async (id: string) => {
-    const r = await window.starchef.fiscal.retry(id);
+    const r = await window.starchef.fiscal.retry(id).catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
     if (!r.ok) return setError(r.error);
     await Promise.all([load(false), loadDocs()]);
   };
@@ -193,7 +200,7 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
 
   const [month, setMonth] = useState(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; });
   const exportXml = async () => {
-    const r = await window.starchef.fiscal.exportXml(month);
+    const r = await window.starchef.fiscal.exportXml(month).catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
     if (!r.ok) return setError(r.error);
     if (r.data) onSaved(`${r.data.files} XML(s) exportado(s)${r.data.missing ? `; ${r.data.missing} nota(s) sem XML aqui` : ""}.`);
   };
@@ -286,7 +293,7 @@ export function FiscalDialog({ open, onSaved, onClose }: { open: boolean; onSave
             </div>
             <p className="col-span-2 text-[12px] text-muted">Sem o A1 no StarChef, escolha o arquivo aqui. O certificado e a senha vão para o Comunicador Fiscal e ficam só nele. O CSC{kit.cscId ? ` (ID ${kit.cscId})` : ""} vem do cadastro fiscal do StarChef e vai junto em cada nota.</p>
             <label>Série deste terminal<Input aria-label="Série" value={series} inputMode="numeric" disabled={info?.seriesFromServer} title={info?.seriesFromServer ? "Dada pelo StarChef: só deste PDV" : undefined} onChange={(e) => setSeries(e.target.value)} /></label>
-            <label>Próximo número<Input aria-label="Próximo número" value={next} inputMode="numeric" onChange={(e) => setNext(e.target.value)} /></label>
+            <label>Próximo número<Input aria-label="Próximo número" value={next} inputMode="numeric" onChange={(e) => { nextTouched.current = true; setNext(e.target.value); }} /></label>
             <p className="col-span-2 text-[12px] text-muted">{info?.seriesFromServer
               ? "Série dada pelo StarChef: só este PDV a usa, então dois terminais nunca repetem número."
               : `A série precisa ser só deste terminal. O StarChef já usa: ${kit.backendSeries.join(", ")}.`}</p>

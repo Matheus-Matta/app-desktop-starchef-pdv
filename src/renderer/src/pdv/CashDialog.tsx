@@ -3,7 +3,7 @@
  * Como no pdv_desktop: sangria, suprimento e divergência de abertura ou fechamento são autorizados com a SENHA DO RESTAURANTE
  * (conferida aqui, sem rede) e o comprovante sai na impressora. Reimpressão: o último de cada tipo e os de turnos anteriores.
  */
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
 import { busyMessage, type CashClosing, type CashDetail, type CashDoc, type CashSummary, type Reference } from "../../../shared/ipc.ts";
 import { brl, parseMoney } from "../../../shared/money.ts";
@@ -24,8 +24,8 @@ export async function printCash(doc: CashDoc, id?: string): Promise<{ ok: boolea
 }
 
 /** Uma operação de caixa. Fechar com diferença pede a autorização antes do comprovante. */
-export function CashOpDialog({ op, saleInProgress, needPassword, isAdmin, onDone, onClose }: {
-  op: CashOp | null; saleInProgress: boolean; needPassword: boolean; isAdmin: boolean; onDone: (message: string) => void; onClose: () => void;
+export function CashOpDialog({ op, saleInProgress, needPassword, isAdmin, managerOnly = false, onDone, onClose }: {
+  op: CashOp | null; saleInProgress: boolean; needPassword: boolean; isAdmin: boolean; /** loja sem senha do restaurante e operador sem cargo de gerente: a divergência fica para o gerente */ managerOnly?: boolean; onDone: (message: string) => void; onClose: () => void;
 }) {
   const [value, setValue] = useState("");
   const [reason, setReason] = useState("");
@@ -40,8 +40,18 @@ export function CashOpDialog({ op, saleInProgress, needPassword, isAdmin, onDone
   /** Os caixas chegam do processo principal, que espera a sincronização do login: até lá o Enter não abre. */
   const [loadingStations, setLoadingStations] = useState(false);
   const [printed, setPrinted] = useState<string | null>(null);
+  /** Sangrias e suprimentos deste turno sem a senha do restaurante: o gerente aprova no StarChef (daqui não se sabe se já aprovou). */
+  const [unapproved, setUnapproved] = useState(0);
+  useEffect(() => {
+    if (op !== "close" || needPassword) return setUnapproved(0);
+    let alive = true;
+    void window.starchef.cash.detail().then((r) => { if (alive && r.ok) setUnapproved(r.data.movements.filter((m) => !m.approved).length); }, () => undefined);
+    return () => { alive = false; };
+  }, [op, needPassword]);
+  /** Liberação conferida e ainda não usada: o processo principal só a gasta quando a operação dá certo. */
+  const kept = useRef<string | null>(null);
   const NO_STATION = "Você não está vinculado a nenhum caixa no StarChef. Peça ao gerente e entre de novo.";
-  useEffect(() => { if (op) { setValue(""); setReason(""); setWhy(""); setPassword(""); setError(null); setClosing(null); setStep("form"); setPrinted(null); } }, [op]);
+  useEffect(() => { if (op) { setValue(""); setReason(""); setWhy(""); setPassword(""); setError(null); setClosing(null); setStep("form"); setPrinted(null); kept.current = null; } }, [op]);
   useEffect(() => {
     if (op !== "open") return;
     let alive = true;
@@ -65,10 +75,12 @@ export function CashOpDialog({ op, saleInProgress, needPassword, isAdmin, onDone
   const grant = async (): Promise<string | null> => {
     if (why.replace(/\s+/g, " ").trim().length < 3) { setError("Escreva a justificativa."); return null; }
     if (!needPassword) return ""; // loja sem senha do restaurante: vale a observação (o StarChef confere o login)
+    if (!password && kept.current) return kept.current; // a senha já conferida: só a operação foi recusada (valor, por exemplo)
     if (!password) { setError("Digite a senha do restaurante."); return null; }
     const r = await window.starchef.approval.verify(password, "cash", TITLE[op ?? "close"]).catch(() => fail);
     setPassword("");
     if (!r.ok) { setError(r.error); return null; }
+    kept.current = r.data;
     return r.data;
   };
   const finishClosing = async (c: CashClosing & { sessionId: string }, approve: boolean) => {
@@ -77,10 +89,11 @@ export function CashOpDialog({ op, saleInProgress, needPassword, isAdmin, onDone
       if (g === null) return;
       const r = await window.starchef.cash.approve("closing", c.sessionId, g, why).catch(() => fail);
       if (!r.ok) return setError(r.error);
-      setPrinted("Divergência autorizada. O relatório de fechamento saiu na impressora.");
+      kept.current = null;
+      setPrinted("Divergência autorizada. Se o relatório de fechamento não sair na impressora, reimprima no Caixa (F6).");
     } else {
       const p = await printCash("closing", c.sessionId);
-      setPrinted(p.ok ? "O relatório de fechamento saiu na impressora." : `Relatório não impresso: ${p.text}`);
+      setPrinted(p.ok ? "Relatório de fechamento enviado à impressora." : `Relatório não impresso: ${p.text}`);
     }
     setStep("done");
   };
@@ -91,7 +104,8 @@ export function CashOpDialog({ op, saleInProgress, needPassword, isAdmin, onDone
     setBusy(true);
     setError(null);
     try {
-      if (step === "divergence" && closing) return await finishClosing(closing, true);
+      // sem poder autorizar (só gerente, e a loja sem senha): o relatório sai e a divergência fica para o gerente
+      if (step === "divergence" && closing) return await finishClosing(closing, !managerOnly);
       const cents = parseMoney(value);
       if (cents === null) return setError("Informe um valor válido.");
       if (op === "close" && saleInProgress) return setError("Finalize, guarde ou cancele a venda atual antes de fechar o caixa.");
@@ -109,13 +123,14 @@ export function CashOpDialog({ op, saleInProgress, needPassword, isAdmin, onDone
         setClosing(r.data);
         onDone("Caixa fechado.");
         if (r.data.divergent) setStep("divergence"); // com diferença: só sai daqui autorizado (o comprovante sai depois)
-        else { setPrinted("O relatório de fechamento saiu na impressora."); setStep("done"); }
+        else { setPrinted("Se o relatório de fechamento não sair na impressora, reimprima no Caixa (F6)."); setStep("done"); }
       } else {
         const approval = needPassword ? await grant() : null;
         if (needPassword && !approval) return;
         const r = await window.starchef.cash.movementApproved(op, cents, reason, { grant: approval ?? undefined, justification: why });
         if (!r.ok) return setError(r.error);
-        onDone(`${TITLE[op]} de ${brl(cents)} registrado${needPassword ? " e autorizado com a senha do restaurante" : ": o gerente aprova no StarChef"}. O comprovante saiu na impressora.`);
+        kept.current = null;
+        onDone(`${TITLE[op]} de ${brl(cents)} registrado${needPassword ? " e autorizado com a senha do restaurante" : ": o gerente aprova no StarChef"}. Se o comprovante não sair na impressora, reimprima no Caixa (F6).`);
         onClose();
       }
     } catch {
@@ -136,10 +151,10 @@ export function CashOpDialog({ op, saleInProgress, needPassword, isAdmin, onDone
     </>
   );
   const title = step === "divergence" ? "Divergência no fechamento" : step === "done" ? "Caixa fechado" : op ? TITLE[op] : "";
-  const main = step === "done" ? "Concluir" : step === "divergence" ? "Autorizar divergência" : op ? TITLE[op] : "";
+  const main = step === "done" ? "Concluir" : step === "divergence" ? (managerOnly ? "Deixar para o gerente" : "Autorizar divergência") : op ? TITLE[op] : "";
 
   return (
-    <Dialog open={op !== null} title={title} onClose={step === "divergence" ? () => setError("Autorize a divergência para concluir o fechamento.") : onClose} width={440}
+    <Dialog open={op !== null} title={title} onClose={step === "divergence" ? () => setError(managerOnly ? "Toque em Deixar para o gerente para concluir o fechamento." : "Autorize a divergência para concluir o fechamento.") : onClose} width={440}
       footer={<>
         {step !== "done" && step !== "divergence" && <Button variant="secondary" onClick={onClose}>Voltar <Kbd>Esc</Kbd></Button>}
         <Button variant={op === "close" && step === "form" ? "danger" : "primary"} icon={step === "divergence" ? "pi pi-lock-open" : undefined} loading={busy || (op === "open" && loadingStations)} disabled={!!blocked} onClick={() => void submit()}>{main} <Kbd>Enter</Kbd></Button>
@@ -161,9 +176,9 @@ export function CashOpDialog({ op, saleInProgress, needPassword, isAdmin, onDone
       ) : step === "divergence" ? (
         <div className="flex flex-col gap-3" data-divergence>
           <p className="rounded-lg bg-warning-subtle px-3 py-2 text-[13px] font-semibold text-warning-text">
-            O dinheiro contado não confere com o esperado{closing?.differenceCents != null ? ` (diferença de ${closing.differenceCents > 0 ? "+" : ""}${brl(closing.differenceCents)}: ${closing.differenceCents > 0 ? "sobra" : "falta"})` : ""}. {needPassword ? "Escreva a justificativa e digite a senha do restaurante para autorizar." : "Escreva a justificativa para autorizar."} O relatório de fechamento sai na impressora em seguida.
+            O dinheiro contado não confere com o esperado{closing?.differenceCents != null ? ` (diferença de ${closing.differenceCents > 0 ? "+" : ""}${brl(closing.differenceCents)}: ${closing.differenceCents > 0 ? "sobra" : "falta"})` : ""}. {managerOnly ? "A loja não tem senha do restaurante: só um gerente autoriza (neste PDV ou no StarChef)." : needPassword ? "Escreva a justificativa e digite a senha do restaurante para autorizar." : "Escreva a justificativa para autorizar."} O relatório de fechamento sai na impressora em seguida.
           </p>
-          {auth}
+          {!managerOnly && auth}
           {error && <p role="alert" className="text-[12.5px] font-semibold text-danger-text">{error}</p>}
         </div>
       ) : (
@@ -184,6 +199,8 @@ export function CashOpDialog({ op, saleInProgress, needPassword, isAdmin, onDone
             <Input autoFocus aria-label={op ? LABEL[op] : ""} value={value} inputMode="decimal" autoComplete="off" invalid={!!error} placeholder="0,00" className="h-12 text-[18px] font-bold"
               onChange={(e) => { setValue(e.target.value); setError(null); }} onKeyDown={onEnter} />
             {op === "close" && <small className="text-[12px] text-muted">Conte o dinheiro antes. Com diferença, pede a autorização{needPassword ? " com a senha do restaurante" : ""}.</small>}
+            {op === "close" && unapproved > 0 && <p data-unapproved={unapproved} className="mt-1 rounded-lg bg-warning-subtle px-3 py-2 text-[12.5px] font-semibold text-warning-text"><i className="pi pi-exclamation-triangle mr-1.5" />
+              {unapproved === 1 ? "Este turno tem 1 sangria ou suprimento feito" : `Este turno tem ${unapproved} sangrias ou suprimentos feitos`} sem a senha do restaurante: o gerente aprova no StarChef, e o fechamento lá só conta os aprovados. Confira com ele antes de fechar, senão a diferença do StarChef sai errada.</p>}
           </label>
           {movement && (
             <label className="flex flex-col gap-1"><span className="label">Motivo</span>
@@ -198,8 +215,8 @@ export function CashOpDialog({ op, saleInProgress, needPassword, isAdmin, onDone
   );
 }
 
-export function CashPage({ cash, operator, isAdmin, needPassword, saleInProgress, onDone, onReport, onClose }: {
-  cash: CashSummary | null; operator: string; isAdmin: boolean; needPassword: boolean; saleInProgress: boolean; onDone: (message: string, ok?: boolean) => void; onReport: () => void; onClose: () => void;
+export function CashPage({ cash, operator, isAdmin, needPassword, managerOnly = false, saleInProgress, onDone, onReport, onClose }: {
+  cash: CashSummary | null; operator: string; isAdmin: boolean; needPassword: boolean; managerOnly?: boolean; saleInProgress: boolean; onDone: (message: string, ok?: boolean) => void; onReport: () => void; onClose: () => void;
 }) {
   // Caixa fechado: já abre a abertura. Aberto o caixa, volta para a venda.
   const [op, setOp] = useState<CashOp | null>(cash ? null : "open");
@@ -238,7 +255,7 @@ export function CashPage({ cash, operator, isAdmin, needPassword, saleInProgress
           <span className="min-w-0 flex-1">{s.closingPending
             ? <><strong>Fechamento com diferença</strong> no turno aberto em {when(s.openedAt)}: o StarChef só libera o caixa (e as vendas dos turnos seguintes) depois da autorização.</>
             : <><strong>Abertura com diferença</strong> {s.id === cash?.id ? "neste turno" : `no turno aberto em ${when(s.openedAt)}`}, em relação ao último fechamento: o StarChef só recebe as vendas dele depois da autorização.</>}</span>
-          <Authorize s={s} onClick={setApproving} />
+          {managerOnly ? <span className="shrink-0 text-[12px] font-semibold">Só um gerente autoriza (aqui ou no StarChef)</span> : <Authorize s={s} onClick={setApproving} />}
         </div>
       ))}
 
@@ -308,20 +325,20 @@ export function CashPage({ cash, operator, isAdmin, needPassword, saleInProgress
                 <td className="!py-1 text-right whitespace-nowrap">
                   <Button size="sm" variant="ghost" icon="pi pi-print" onClick={() => void reprint("opening", s.id)}>Abertura</Button>
                   {s.status !== "open" && <Button size="sm" variant="ghost" icon="pi pi-print" onClick={() => void reprint("closing", s.id)}>Fechamento</Button>}
-                  {(s.openingPending || s.closingPending) && <Authorize s={s} onClick={setApproving} />}
+                  {(s.openingPending || s.closingPending) && !managerOnly && <Authorize s={s} onClick={setApproving} />}
                 </td>
               </tr>
             ))}
           </Table></div>
         </Box>
       )}
-      <CashOpDialog op={op} saleInProgress={saleInProgress} needPassword={needPassword} isAdmin={isAdmin} onClose={() => setOp(null)} onDone={(m) => { onDone(m); load(); if (op === "open") onClose(); }} />
+      <CashOpDialog op={op} saleInProgress={saleInProgress} needPassword={needPassword} isAdmin={isAdmin} managerOnly={managerOnly} onClose={() => setOp(null)} onDone={(m) => { onDone(m); load(); if (op === "open") onClose(); }} />
       <ApprovalDialog open={approving !== null} title={approving?.kind === "closing" ? "Autorizar fechamento com diferença" : "Autorizar abertura com diferença"} purpose="cash" reason password={needPassword} confirmLabel="Autorizar" onClose={() => setApproving(null)}
         message={`${approving?.kind === "closing" ? "O valor contado no fechamento não confere com o esperado" : "O fundo de troco contado não confere com o último fechamento deste caixa"}${gap(approving)}. ${needPassword ? "Escreva a justificativa e digite a senha do restaurante." : "Escreva a observação para autorizar."}`}
         onApproved={async (grant, reason) => {
           const r = await window.starchef.cash.approve(approving!.kind, approving!.id, grant ?? "", reason).catch(() => fail);
           if (!r.ok) return r.error;
-          onDone(`${approving?.kind === "closing" ? "Fechamento autorizado" : "Abertura autorizada"}. O comprovante saiu na impressora.`);
+          onDone(`${approving?.kind === "closing" ? "Fechamento autorizado" : "Abertura autorizada"}. Se o comprovante não sair na impressora, reimprima abaixo.`);
           load();
           return null;
         }} />

@@ -5,11 +5,14 @@ import { ApiError, OfflineError, type ApiClient } from "../src/main/backend/api.
 import { loadReference, saveReference } from "../src/main/backend/reference.ts";
 import { open } from "../src/main/database/index.ts";
 import { enqueue, type Q } from "../src/main/services/common.ts";
+import { openCash } from "../src/main/services/cash.ts";
+import { local } from "../src/main/services/commands.ts";
+import { completeSale } from "../src/main/services/sales.ts";
 import { KitchenService } from "../src/main/services/kitchen.ts";
 import * as T from "../src/main/services/tableOrders.ts";
 import { saleBody } from "../src/main/sync/body.ts";
 import { CommercialSync } from "../src/main/sync/commercial.ts";
-import { cancelItem, setQuantity, totals } from "../src/shared/sale.ts";
+import { addPayment, cancelItem, setQuantity, totals } from "../src/shared/sale.ts";
 
 const T5 = "aaaaaaaa-0000-4000-8000-000000000005", T6 = "aaaaaaaa-0000-4000-8000-000000000006", T7 = "aaaaaaaa-0000-4000-8000-000000000007";
 const O6 = "bbbbbbbb-0000-4000-8000-000000000006", I6 = "cccccccc-0000-4000-8000-000000000006";
@@ -126,7 +129,7 @@ test("cobrar: a conta vai ao PDV, volta se desistir; a venda vai pelo mesmo UUID
   assert.deepEqual([sale.id, sale.table], [view.sale.id, { id: T5, number: "5", guests: 2 }]);
   assert.equal((await T.openTable(r.c, T5)).charging, true);
   await assert.rejects(T.launchTable(r.c, T5, cola), /está no pagamento/);
-  T.giveBackTable(r.h, sale);
+  T.giveBackTable(r.c, sale, r.print);
   assert.equal((await T.openTable(r.c, T5)).charging, false, "voltou para a mesa");
   const again = await T.takeTable(r.c, T5);
   const body = saleBody({ id: again.id, document: null, totals: totals(again), items: again.items, payments: [], completedAt: "", table: again.table }, "R", "", loadReference(r.h));
@@ -179,4 +182,55 @@ test("cópia das mesas: traz também o pedido aberto AQUI (o garçom lança nele
   assert.deepEqual(again.sale.items.map((i) => i.id), [I6, "cccccccc-0000-4000-8000-000000000007"], "o item do garçom entra na conta daqui");
   r.b.gone = true;
   await T.refreshTableOrders(r.c); // 404 de um pedido: os outros seguem, sem erro
+});
+
+test("mesa aberta em outro terminal e cobrada aqui: fica livre já, mesmo com a cópia velha ou a venda ainda na fila; o próximo cliente abre pedido novo", async () => {
+  const r = rig(), c = local(r.c);
+  await T.refreshTableOrders(r.c); // a cópia traz a mesa 6 com o pedido O6
+  openCash(r.h, { openingCents: 0, stationId: "x", operatorId: "u" });
+  assert.equal((await T.openTable(c, T6)).sale.id, O6);
+  completeSale(r.h, addPayment(await T.takeTable(c, T6), "cash", 1300, "pg"), "u");
+  const six = async (x: typeof c) => { const t = (await T.tablesMap(x)).find((y) => y.id === T6)!; return [t.status, t.order]; };
+  assert.deepEqual(await six(c), ["free", null], "pela cópia");
+  assert.deepEqual(await six(r.c), ["free", null], "o StarChef ainda a mostra aberta (a venda está na fila)");
+  const next = await T.openTable(c, T6);
+  assert.notEqual(next.sale.id, O6, "pedido novo, não a conta já paga");
+  assert.deepEqual([next.saved, next.sale.items.length], [false, 0]);
+});
+
+test("dia sem internet, mesa usada por dois clientes: o pedido do segundo espera a venda do primeiro liberar a mesa no StarChef", async () => {
+  const h = open(":memory:"), log: string[] = [], server = { cash: false, table: null as string | null };
+  saveReference(h, { stations: [], scales: [], methods: [{ id: "m", name: "Dinheiro", type: "cash", reference: false }], printers: [P1] } as never);
+  h.raw.prepare("INSERT INTO products (id,code,ean,name,search,unit,unit_cents,category,requires_variation,counter,synced_at,options,sector_id,sector_name) VALUES ('p','1','','Cola','cola','UN',650,'',0,1,'t','{\"variations\":[],\"addons\":[],\"notes\":true}','sec','Cozinha')").run();
+  h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('tables.cache',?,'t')").run(JSON.stringify([{ id: T5, number: "5", sector: "Salão", status: "free", capacity: 4, commands: [], order: null }]));
+  const api = { request: async (m: string, path: string, body: Record<string, unknown>) => {
+    if (path.startsWith("/cash-register") || path.startsWith("/cash")) {
+      await new Promise((r) => setTimeout(r, 30)); // a outra pista demora mais que a venda
+      if (m === "POST") server.cash = true;
+      return { id: "cx", status: "open", results: [] };
+    }
+    if (path === "/orders/submit/") {
+      const paid = (body.payments as unknown[]).length > 0;
+      if (server.table && server.table !== body.id) { log.push("409"); throw new ApiError(409, "A mesa já tem um pedido aberto."); }
+      server.table = paid ? null : String(body.id);
+      log.push(paid ? "venda" : "pedido");
+      return { order: { id: body.id, status: paid ? "paid" : "open", payment_status: paid ? "paid" : "pending", total: "6.50", order_number: "1" } };
+    }
+    return {};
+  } } as unknown as ApiClient;
+  const c = { h, api, operatorId: "u", restaurantId: "R" }, off = local(c);
+  openCash(h, { openingCents: 0, stationId: "st", operatorId: "u" });
+  const print: T.TablePrint = () => 1;
+  await T.launchTable(off, T5, cola);
+  await T.tableKitchen(off, T5, print);
+  const first = await T.takeTable(off, T5);
+  completeSale(h, addPayment(first, "cash", 650, "pg1"), "u");
+  await T.launchTable(off, T5, cola);
+  await T.tableKitchen(off, T5, print);
+  const sync = new CommercialSync({ current: () => c, onChange: () => {} });
+  for (let i = 0; i < 4; i++) { h.raw.prepare("UPDATE sync_outbox SET next_attempt_at=NULL").run(); await sync.run(); }
+  const rows = h.raw.prepare("SELECT event_type t, status s, failure_reason f FROM sync_outbox ORDER BY seq").all() as { t: string; s: string; f: string | null }[];
+  assert.ok(!log.includes("409"), `${log.join(", ")} | ${JSON.stringify(rows)}`);
+  assert.ok(rows.every((x) => x.s === "sent"), JSON.stringify(rows));
+  assert.equal(log.indexOf("venda") > 0 && log.lastIndexOf("pedido") > log.indexOf("venda"), true, log.join(", "));
 });

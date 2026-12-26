@@ -41,6 +41,11 @@ function save(h: Handle, s: CertificateState): CertificateState {
   return s;
 }
 
+/** Trocou de comunicador: a impressão digital guardada é do A1 que estava no outro. Sem ela, a próxima conferência baixa. */
+export function forgetCertificate(h: Handle) {
+  const now = certificateState(h);
+  if (now.sha256) save(h, { ...now, sha256: null });
+}
 
 /** O comunicador já tem o A1 deste emitente? (não volta segredo: só se existe e a validade) */
 async function stored(transport: FiscalTransport, cnpj: string): Promise<{ present: boolean; until: string | null } | null> {
@@ -102,8 +107,8 @@ async function activateEnvelope(o: ProvisionInput, envelope: object, sha256: str
     if (a.status === 200 && sha256 && a.data.sha256 !== sha256) return { status: 409, data: { mensagem: "o comunicador ativou outro certificado" }, trusted: true, notSent: false };
     return a;
   } finally {
-    writeJournal(h, null);
-    o.resume?.();
+    o.resume?.(); // antes de tudo: com a loja fechada no meio, gravar falha, e a fila fiscal ficaria parada
+    if (h.raw.open) writeJournal(h, null);
   }
 }
 

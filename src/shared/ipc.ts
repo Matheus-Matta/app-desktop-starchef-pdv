@@ -7,7 +7,8 @@ import type { ScaleLink, ScaleSettings, WeighEvent } from "./scale.ts";
 
 export type Theme = "light" | "dark";
 export type AppConfig = { theme: Theme; apiUrl: string; /** Servidor da loja que o StarChef informou. */ localServer?: string;
-  /** Fechar a janela deixa o PDV na bandeja, enviando (e ele abre com o sistema). Ausente: ligado. */ background?: boolean };
+  /** Fechar a janela deixa o PDV na bandeja, enviando (e ele abre com o sistema). Ausente: ligado. */ background?: boolean;
+  /** Aceleração de vídeo (placa de vídeo). Ausente: desligada, o PDV usa bem menos memória e processador; vale ao reabrir. */ gpu?: boolean };
 export const DEFAULT_CONFIG: AppConfig = { theme: "light", apiUrl: "https://api.starchef.com.br/api/v1" };
 
 export type Product = { id: string; code: string; ean: string; description: string; unit: Unit; unitCents: number; category: string; requiresVariation: boolean;
@@ -195,7 +196,7 @@ export type OrderDetail = OrderSummary & { subtotalCents: number; discountCents:
   items: { description: string; quantity: string; unitCents: number; totalCents: number; cancelled: boolean; note: string }[]; payments: { method: string; amountCents: number; changeCents: number; reference: string; status: string }[] };
 /** savedAt: sem conexão, são os guardados neste terminal naquela hora. */
 export type OrderList = { items: OrderSummary[]; savedAt: string | null };
-export type VoidCandidate = { series: number; number: number; kind: "gap" | "note"; saleNumber: number | null; message: string };
+export type VoidCandidate = { series: number; number: number; kind: "gap" | "note"; saleNumber: number | null; message: string; /** a inutilização é por ano: a faixa não atravessa dois */ year: number };
 export type FiscalVoid = { series: number; first: number; last: number; status: "sending" | "done" | "rejected"; protocol: string; message: string; at: string };
 /** Como este app foi instalado, e qual arquivo da release o atualiza. */
 export type UpdateKind = "win-setup" | "win-zip" | "linux-zip" | "linux-deb";

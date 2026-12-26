@@ -19,9 +19,12 @@ export function page(h: Handle, events: string, q: SyncQuery = {}): SyncPage {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const p = Math.min(pages, Math.max(1, Math.trunc(Number(q.page) || 1)));
   const dir = q.order === "oldest" ? "ASC" : "DESC";
+  // Enviadas e todas são quase a fila inteira (300 mil num ano): pela data, que já vem na ordem, e para nas 50 da página.
+  // Ordenar tudo para mostrar 50 levava 1,4 s, a cada 5 s com a F9 aberta. Pendentes são poucas: pela situação.
+  const index = filter === FILTER.open ? "" : "INDEXED BY ix_outbox_created";
   const rows = h.raw.prepare(`SELECT o.id, o.event_type, o.status, o.attempts, o.failure_reason, o.created_at, o.operator_id, o.last_attempt_at, o.priority,
       s.number AS sale_number, s.total_cents, c.status AS cash_status
-    FROM sync_outbox o LEFT JOIN sales s ON s.id = o.entity_id AND o.event_type = 'sale.completed'
+    FROM sync_outbox o ${index} LEFT JOIN sales s ON s.id = o.entity_id AND o.event_type = 'sale.completed'
       LEFT JOIN cash_sessions c ON o.event_type = 'sale.completed' AND c.id = json_extract(o.payload, '$.cashSessionId')
     WHERE o.event_type IN (${events}) AND ${filter} ORDER BY o.created_at ${dir}, o.seq ${dir} LIMIT ? OFFSET ?`).all(pageSize, (p - 1) * pageSize) as Record<string, unknown>[];
   const open = currentCash(h.db as unknown as Q);

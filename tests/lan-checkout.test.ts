@@ -151,7 +151,7 @@ test("'Liberar comanda' logo depois de cobrar (o 'paga' ainda a caminho do grupo
   s.launch("pdv01", "prato", "kilo", "KG", 650, 7990);
   const net = s.net("pdv03");
   const fake = { self: "pdv03", members: () => net.members(), connected: () => true, request: (m: string, body: Record<string, unknown>) => net.ask(m, body), tell: (b: Record<string, unknown>) => net.tell(b),
-    onRequest: () => undefined, onAttach: () => undefined, onEvents: () => undefined, acceptSigned: (ev: unknown) => { s.deliver("pdv03", ev as LanEvent[]); return []; } };
+    onRequest: () => undefined, onAttach: () => undefined, onEvents: () => undefined, capture: () => undefined, acceptSigned: (ev: unknown) => { s.deliver("pdv03", ev as LanEvent[]); return []; } };
   const g = new StoreGroup(fake as never, s.h);
   try {
     assert.ok((await g.reserve(ID)).ok);
@@ -171,7 +171,7 @@ test("loja movimentada: as decisões vão ao colega que conecta em lotes (nunca 
   let attach: ((peer: string) => void) | null = null;
   const sent: { list: unknown[] }[] = [];
   const fake = { self: "pdv03", members: () => ["pdv03"], connected: () => true, request: async (_m: string, body: { list: unknown[] }) => { sent.push(body); return null; }, tell: () => undefined,
-    onRequest: () => undefined, onAttach: (f: (p: string) => void) => { attach = f; }, onEvents: () => undefined, acceptSigned: () => [] };
+    onRequest: () => undefined, onAttach: (f: (p: string) => void) => { attach = f; }, onEvents: () => undefined, capture: () => undefined, acceptSigned: () => [] };
   const g = new StoreGroup(fake as never, s.h);
   try {
     attach!("pdv01");
@@ -188,7 +188,7 @@ test("conflito: o gerente liberou a comanda num caixa enquanto o outro já tinha
   s.launch("pdv01", "prato", "kilo", "KG", 650, 7990);
   const net = s.net("pdv03");
   const fake = { self: "pdv03", members: () => net.members(), connected: () => true, request: (m: string, body: Record<string, unknown>) => net.ask(m, body), tell: (b: Record<string, unknown>) => net.tell(b),
-    onRequest: () => undefined, onAttach: () => undefined, onEvents: () => undefined, acceptSigned: (ev: unknown) => { s.deliver("pdv03", ev as LanEvent[]); return []; } };
+    onRequest: () => undefined, onAttach: () => undefined, onEvents: () => undefined, capture: () => undefined, acceptSigned: (ev: unknown) => { s.deliver("pdv03", ev as LanEvent[]); return []; } };
   const g = new StoreGroup(fake as never, s.h);
   try {
     const r = await g.reserve(ID);

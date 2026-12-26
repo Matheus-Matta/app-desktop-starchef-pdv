@@ -33,7 +33,8 @@ export function CustomersPage({ onUse, onClose }: { onUse: (c: CustomerDetail) =
     return () => { clearTimeout(t); seq.current++; };
   }, [load, open]);
 
-  if (open) return <CustomerView id={open === "new" ? null : open} onUse={onUse} onBack={() => setOpen(null)} onCreated={(id) => setOpen(id)} />;
+  // `key`: salvo o cliente novo, abre a página dele (sem isso o formulário seguia aberto, como se não tivesse salvado)
+  if (open) return <CustomerView key={open} id={open === "new" ? null : open} onUse={onUse} onBack={() => setOpen(null)} onCreated={(id) => setOpen(id)} />;
   return (
     <Page label="Clientes" onClose={onClose} className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-3">
       <Head title="Clientes" hint="Cadastro da loja no StarChef. Clique para ver os detalhes e editar." onBack={onClose} />

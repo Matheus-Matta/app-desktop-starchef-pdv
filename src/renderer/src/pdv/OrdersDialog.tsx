@@ -20,8 +20,8 @@ const localDay = (iso: string) => { const d = new Date(iso); return `${d.getFull
 /** `sale`: feita neste terminal (o pedido no StarChef tem o mesmo id). `local`: ainda não veio na lista do StarChef. */
 type Row = OrderSummary & { sale?: SaleSummary; local?: boolean; draft?: Sale };
 
-export function OrdersDialog({ open, needPassword = true, drafts = [], onDraft, onDone, onEdit, onClose }: {
-  open: boolean; needPassword?: boolean;
+export function OrdersDialog({ open, needPassword = true, noPassword = false, drafts = [], onDraft, onDone, onEdit, onClose }: {
+  open: boolean; needPassword?: boolean; /** a loja não tem senha do restaurante cadastrada */ noPassword?: boolean;
   /** Vendas guardadas neste terminal (rascunhos). */
   drafts?: Sale[]; onDraft?: (id: string) => void;
   onDone: (message: string) => void; onEdit: (order: OrderDetail, sale: SaleSummary | undefined) => void; onClose: () => void;
@@ -71,7 +71,7 @@ export function OrdersDialog({ open, needPassword = true, drafts = [], onDraft, 
     const extra: Row[] = pending ? [] : sales.filter((s) => !known.has(s.id) && (!day || localDay(s.at) === day) && (!text.trim() || fold(`venda ${s.number}`).includes(fold(text.trim()))))
       .map((s) => ({ id: s.id, number: `Venda ${s.number}`, type: "counter", status: "", payment: s.cancelled ? "cancelled" : "paid", totalCents: s.totalCents, customer: "", command: "", table: "", at: s.at, note: "", sale: s, local: true }));
     const words = fold(text.trim()).split(/\s+/).filter(Boolean);
-    const open: Row[] = drafts.map((d) => ({ id: d.id, number: "Rascunho", type: d.service?.kind === "delivery" ? "delivery" : "counter", status: "draft", payment: "pending", totalCents: totals(d).total,
+    const open: Row[] = drafts.map((d) => ({ id: d.id, number: "Rascunho", type: d.service?.kind ?? "counter", status: "draft", payment: "pending", totalCents: totals(d).total,
       customer: d.service?.customerName ?? d.customerName ?? "", command: "", table: "", at: d.parkedAt ?? "", note: "", draft: d }))
       .filter((r) => (!day || (r.at && localDay(r.at) === day)) && words.every((w) => fold(`rascunho ${r.customer} ${r.draft!.items.map((i) => i.description).join(" ")}`).includes(w)));
     // Rascunhos em cima: são o que está em andamento agora.
@@ -98,7 +98,7 @@ export function OrdersDialog({ open, needPassword = true, drafts = [], onDraft, 
   };
   const back = useCallback(() => { setDetail(null); setError(null); }, []);
   const cancelled = (m: string) => { onDone(m); setDetail(null); void load(); };
-  const cancelDialog = <CancelOrderDialog sale={target} needPassword={needPassword} onDone={cancelled} onClose={() => setTarget(null)} />;
+  const cancelDialog = <CancelOrderDialog sale={target} needPassword={needPassword} noPassword={noPassword} onDone={cancelled} onClose={() => setTarget(null)} />;
   if (open && detail) return (
     <>
       <OrderView order={detail} sale={mine} error={error} onReceipt={() => mine && void print("receipt", mine.id)} onNote={async () => { if (!mine) return; const r = await printNote(mine); setError(r.ok ? null : r.error); if (r.ok) onDone(r.data); }}

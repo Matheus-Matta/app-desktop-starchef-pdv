@@ -34,12 +34,14 @@ export type SessionDeps = {
   onCsc?: (restaurantId: string, csc: Csc | null) => Promise<void>;
   now?: () => number; fetch?: Fetch; syncEveryMs?: number;
   /** Pedidos ou comandas mudaram no StarChef (aviso do canal ao vivo). */
-  onOrders?: () => void;
+  onOrders?: (coupons: boolean) => void;
   /** Catálogo ao vivo pelo canal do PDV. Desligado nos testes que não o pedem. */
   live?: boolean | SocketFactory;
 };
 
 export const OFFLINE_DAYS = 7;
+/** De quanto em quanto tempo o PDV ligado renova o prazo do acesso offline (com o StarChef respondendo). */
+const TOUCH_MS = 12 * 3_600_000;
 const OFFLINE_MS = OFFLINE_DAYS * 86_400_000, CLOCK_SLACK_MS = 10 * 60_000, MAX_TRIES = 5, LOCK_MS = 60_000;
 
 const derive = (password: string, salt: string) =>
@@ -58,11 +60,20 @@ export class SessionService {
   private timer: NodeJS.Timeout | null = null;
   private liveUp = false;
   private syncing: Promise<CatalogState> | null = null;
+  /** De quem é a sincronização em curso: quem entrou depois (outra loja, outro operador) não aproveita a do anterior. */
+  private syncingFor: Identity | null = null;
   private products: Promise<void> | null = null;
+  private productsFor: Identity | null = null;
   private live: CatalogLive | null = null;
+  private probing: NodeJS.Timeout | null = null;
+  private asking: Promise<void> | null = null;
+  /** A última sincronização completa chegou ao fim (nada cortado por falta de rede). Aberto sem internet: ainda não. */
+  private complete = false;
+  private fullAt = 0;
   private tries = { n: 0, until: 0 };
   private approvalTries = { n: 0, until: 0 };
   readonly grants: Grants;
+  private grantsOwner = "";
 
   constructor(d: SessionDeps) {
     this.d = d;
@@ -97,6 +108,8 @@ export class SessionService {
     const hash = this.identity && this.vault.cashAuth?.[this.identity.restaurantId];
     return hash ? cashProof(hash, remoteCashId, nonce) : null;
   }
+  /** A loja tem senha do restaurante (o hash baixado do StarChef). */
+  get hasCashPassword(): boolean { return !!this.identity && !!this.vault.cashAuth?.[this.identity.restaurantId]; }
   get operatorName(): string { return this.identity ? this.identity.name || this.identity.username : ""; }
   /** Cancelar item ou venda em andamento: quem não é gerente digita a senha, se a loja tiver uma. */
   get needsPassword(): boolean { return !this.canDiscount && !!this.identity && !!this.vault.cashAuth?.[this.identity.restaurantId]; }
@@ -141,8 +154,14 @@ export class SessionService {
   private enter(identity: Identity, mode: SessionInfo["mode"]) {
     if (this.store && this.identity?.restaurantId !== identity.restaurantId) this.closeStore();
     this.store ??= this.d.openStore(identity);
+    // Outra pessoa (ou outra loja) no caixa: as liberações da senha do restaurante eram de quem estava. O mesmo operador
+    // entrando de novo (sessão vencida) segue com as dele: o desconto já liberado na venda aberta continua valendo.
+    const owner = `${identity.userId}:${identity.restaurantId}`;
+    if (this.grantsOwner !== owner) { this.grants.clear(); this.grantsOwner = owner; }
     this.identity = identity;
     this.mode = mode;
+    this.complete = false;
+    this.fullAt = 0;
     audit(this.store.db, `session.${mode}`, "user", identity.userId, "", identity.userId);
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
@@ -159,6 +178,8 @@ export class SessionService {
   private startLive(identity: Identity) {
     this.live?.stop();
     this.live = null;
+    if (this.probing) clearInterval(this.probing);
+    this.probing = null;
     this.liveUp = false;
     if (!this.d.live) return;
     this.live = new CatalogLive({
@@ -166,24 +187,80 @@ export class SessionService {
       token: async (renew) => (this.identity === identity && this.sameServer() ? this.api.accessToken(renew) : null),
       refresh: () => this.refreshProducts(),
       refreshAll: () => this.refreshCatalog(),
-      orders: () => this.d.onOrders?.(),
-      state: (up) => { if (this.liveUp !== up) { this.liveUp = up; this.d.onChange(this.info()); } },
+      orders: (coupons) => this.d.onOrders?.(coupons),
+      state: (up) => { if (this.liveUp !== up) { this.liveUp = up; this.d.onChange(this.info()); if (!up) void this.probe(); } },
       ...(typeof this.d.live === "function" ? { socket: this.d.live } : {}),
     });
     this.live.start();
+    this.probing = setInterval(() => { if (!this.liveUp || this.mode === "offline" || this.due() || this.oweFull()) void this.probe(); }, 20_000);
+    this.probing.unref?.();
+  }
+
+  /**
+   * A internet caiu (ou voltou)? Só com o canal ao vivo fora ou o caixa já sem rede: uma pergunta leve ao StarChef. Sem
+   * ela o caixa ficava "online" a queda inteira, até alguém apertar Sincronizar, e a comanda não podia ser reservada
+   * entre os caixas (lan/). Duas falhas seguidas valem como queda; qualquer resposta do servidor vale como rede.
+   */
+  private probe(): Promise<void> {
+    return (this.asking ??= (async () => {
+      const id = this.identity;
+      const alive = async () => {
+        try { await this.api.request("GET", "/pdv/config/"); if (this.identity === id) await this.touch(); return true; } catch (e) {
+          // O StarChef recusou renovar a sessão: o caminho de sempre a marca como vencida (senão a tela seguia "online").
+          if (e instanceof SessionExpired && this.api.tokens && this.identity === id) await this.refreshCatalog().catch(() => undefined);
+          return !(e instanceof OfflineError);
+        }
+      };
+      if (!id || this.mode === "expired") return;
+      if (await alive()) {
+        if (this.identity === id && (this.mode === "offline" || this.oweFull())) await this.refreshProducts().catch(() => undefined); // voltou: atualiza e fica online
+        return;
+      }
+      if (this.mode === "offline") return;
+      await new Promise((r) => setTimeout(r, 5_000));
+      if (this.identity !== id || (await alive())) return;
+      if (this.identity === id && this.mode === "online") this.setMode("offline");
+    })().finally(() => { this.asking = null; }));
+  }
+
+  private credential() { const id = this.identity; return id ? this.vault.offline.find((c) => c.userId === id.userId && c.restaurantId === id.restaurantId) : undefined; }
+  private due() { const c = this.credential(); return !!c && Math.abs(this.now() - c.lastOnlineAt) > TOUCH_MS; }
+  /**
+   * O StarChef respondeu a ESTE operador: os 7 dias do acesso offline contam de agora. Só o login e a sincronização
+   * completa renovavam: o PDV ligado há mais de uma semana, sempre online, perdia o acesso offline ao reiniciar sem rede.
+   */
+  private async touch() {
+    const c = this.credential();
+    if (!c || !this.due()) return;
+    await this.persist({ ...this.vault, offline: this.vault.offline.map((x) => (x === c ? { ...x, lastOnlineAt: this.now() } : x)) }).catch(() => undefined);
+  }
+
+  /**
+   * Falta a sincronização completa: o PDV abriu sem internet, ou ela caiu no meio. Sem isto o kit fiscal, o CSC, a senha
+   * do restaurante e as opções da loja ficavam os de antes até alguém apertar Sincronizar. Com rede, uma a cada 5 min.
+   * Completa, ela é refeita a cada hora com o caixa online: a senha cadastrada, ou o "cancelar sem senha" ligado, no meio
+   * do dia chega sem ninguém sair do sistema.
+   */
+  private oweFull() {
+    const age = Math.abs(this.now() - this.fullAt);
+    return !this.complete ? this.mode === "offline" || age > 5 * 60_000 : this.mode === "online" && age > 3_600_000;
   }
 
   /** Só o catálogo, sem kit fiscal nem cadastros: é o que o aviso do canal muda. Espera a sincronização completa em curso. */
   refreshProducts(): Promise<void> {
+    if (this.products && this.productsFor !== this.identity) return this.products.catch(() => undefined).then(() => this.refreshProducts());
+    if (!this.products) this.productsFor = this.identity;
     return (this.products ??= (async () => {
       await this.syncing?.catch(() => undefined);
       const id = this.identity, store = this.store;
       if (!id || !store) return;
+      if (this.oweFull()) { await this.refreshCatalog(); return; }
       try {
         await syncCatalog(this.api, store, id.restaurantId);
         if (this.identity === id && this.store === store) {
           this.mode = "online";
           this.d.onChange(this.info());
+          await this.touch();
         }
       } catch (e) {
         if (this.identity === id && e instanceof OfflineError) this.setMode("offline");
@@ -295,10 +372,11 @@ export class SessionService {
 
   /** Baixa o hash da senha do restaurante. Sem permissão ou sem rede: fica o guardado. */
   /** true: o StarChef respondeu (com ou sem senha cadastrada). */
-  async refreshCashAuth(): Promise<boolean> {
+  async refreshCashAuth(onCut?: () => void): Promise<boolean> {
     const id = this.identity;
     if (!id) return false;
     const d = (await this.api.request("GET", `/restaurants/${id.restaurantId}/cash-auth/`).catch((e: unknown) => {
+      if (e instanceof OfflineError) onCut?.();
       if (e instanceof ApiError || e instanceof OfflineError || e instanceof SessionExpired) return null;
       throw e;
     })) as Record<string, unknown> | null;
@@ -351,15 +429,22 @@ export class SessionService {
 
   /** Uma sincronização por vez. Também é o termômetro da conexão. */
   refreshCatalog(): Promise<CatalogState> {
+    // A do operador (ou da loja) anterior ainda corre: espera e faz a deste, senão ele entraria sem catálogo.
+    if (this.syncing && this.syncingFor !== this.identity) return this.syncing.then(() => undefined, () => undefined).then(() => this.refreshCatalog());
+    if (!this.syncing) this.syncingFor = this.identity;
     return (this.syncing ??= (async () => {
       const id = this.identity, store = this.store;
       if (!id || !store) throw new DomainError("Entre no sistema para continuar.");
       const current = () => this.identity === id && this.store === store;
+      // A rede caiu no meio: o que faltou vem na próxima (`oweFull`). Recusa do StarChef (sem permissão) não é falta.
+      let cut = false;
+      const lost = (e: unknown) => { if (e instanceof OfflineError) cut = true; return e instanceof ApiError || e instanceof OfflineError; };
+      this.fullAt = this.now();
       try {
         const state = await syncCatalog(this.api, store, id.restaurantId);
         // Sem permissão ou sem resposta: vale o kit guardado. Só um retrato completo substitui o anterior.
         const kit = await fetchKit(this.api, id.restaurantId).catch((e: unknown) => {
-          if (e instanceof ApiError || e instanceof OfflineError) return undefined;
+          if (lost(e)) return undefined;
           throw e;
         });
         if (kit !== undefined && current()) saveKit(store, kit);
@@ -367,45 +452,49 @@ export class SessionService {
         // A série deste terminal vem no mesmo pedido (o StarChef distribui): adotada aqui, a numeração segue nela.
         const mine = Number((JSON.parse((store.raw.prepare("SELECT value FROM settings WHERE key='fiscal.terminal'").get() as { value: string } | undefined)?.value ?? "{}") as { series?: unknown }).series) || 0;
         const terminal = kit?.configId ? await fetchTerminalFiscal(this.api, kit.configId, mine).catch((e: unknown) => {
-          if (e instanceof ApiError || e instanceof OfflineError) return undefined;
+          if (lost(e)) return undefined;
           throw e;
         }) : undefined;
         const csc = terminal?.csc;
         if (terminal !== undefined && current()) await this.d.onCsc?.(id.restaurantId, terminal.csc).catch(() => undefined);
         if (terminal?.series && kit && current()) adoptSeries(store, kit.environment, terminal.series);
         // Notas deste terminal canceladas no StarChef (web, outro PDV): uma consulta, só havendo nota autorizada aqui.
-        if (current()) await syncCancelled(this.api, store).catch(() => undefined);
+        if (current()) await syncCancelled(this.api, store, Date.now(), id.restaurantId).catch((e: unknown) => void lost(e));
         // Sem rede não se sabe nada; com resposta, guarda se o StarChef entregou o CSC (a F8 diz o porquê quando não).
         if (kit?.configId && this.mode === "online" && current()) {
           store.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('fiscal.csc.route',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at")
             .run(csc === undefined ? "missing" : "ok", new Date().toISOString());
         }
         const reference = await fetchReference(this.api, id.restaurantId, id.userId, this.d.installationId).catch((e: unknown) => {
-          if (e instanceof ApiError || e instanceof OfflineError) return undefined;
+          if (lost(e)) return undefined;
           throw e;
         });
         if (reference && current()) saveReference(store, reference);
-        if (current()) await this.refreshCashAuth();
+        if (current()) await this.refreshCashAuth(() => { cut = true; });
         const pdv = (await this.api.request("GET", "/pdv/config/").catch((e: unknown) => {
-          if (e instanceof ApiError || e instanceof OfflineError) return null;
+          if (lost(e)) return null;
           throw e;
         })) as Record<string, unknown> | null;
         // administrador sem loja no perfil recebe restaurant nulo: não diz nada sobre esta
-        if (pdv?.restaurant === id.restaurantId && current()) {
-          this.d.onLocalServer?.(str(pdv.ip_server_local));
+        if (pdv?.restaurant === id.restaurantId && current()) this.d.onLocalServer?.(str(pdv.ip_server_local));
+        // "Cancelar sem senha" da loja escolhida: o administrador sem loja fixa lê do cadastro dela (o mesmo campo), senão
+        // a opção da loja nunca valia no caixa dele.
+        const shop = pdv?.restaurant === id.restaurantId ? pdv : pdv ? ((await this.api.request("GET", `/restaurants/${id.restaurantId}/`).catch((e: unknown) => { lost(e); return null; })) as Record<string, unknown> | null) : null;
+        if (shop && current()) {
           // StarChef anterior (sem o campo): pede senha, como sempre.
           store.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('store.cancel_without_password',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at")
-            .run(pdv.cancel_without_password === true ? "1" : "0", new Date().toISOString());
+            .run(shop.cancel_without_password === true ? "1" : "0", new Date().toISOString());
         }
         if (current()) {
           await this.persist({ ...this.vault, offline: this.vault.offline.map((c) => (c.userId === id.userId && c.restaurantId === id.restaurantId ? { ...c, lastOnlineAt: this.now() } : c)) });
           this.mode = "online";
+          this.complete = !cut;
           this.d.onChange(this.info());
         }
         return state;
       } catch (e) {
         if (current()) {
-          if (e instanceof OfflineError) this.setMode("offline");
+          if (e instanceof OfflineError) { this.complete = false; this.setMode("offline"); }
           else if (e instanceof SessionExpired) {
             // Recusado pelo servidor (revogado ou vencido): a venda aberta continua, mas o próximo acesso exige login online.
             if (this.api.tokens) await this.revoke((c) => c.userId === id.userId);
@@ -432,6 +521,8 @@ export class SessionService {
   closeStore() {
     this.live?.stop();
     this.live = null;
+    if (this.probing) clearInterval(this.probing);
+    this.probing = null;
     this.liveUp = false;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;

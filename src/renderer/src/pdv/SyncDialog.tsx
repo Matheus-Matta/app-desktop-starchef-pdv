@@ -120,18 +120,18 @@ export function SyncDialog({ open, operatorId, onClose }: { open: boolean; opera
                 <td className="font-semibold text-strong">{TYPE[i.type] ?? i.type}{i.saleNumber ? ` ${i.saleNumber}` : ""}</td>
                 <td className="whitespace-nowrap"><Tag tone={STATUS[i.status][1]}>{STATUS[i.status][0]}</Tag>{i.priority && <Tag spaced tone="brand">Prioridade</Tag>}</td>
                 <td className="text-muted">{i.move ? <>{i.reason ? `${i.reason} ` : ""}O caixa desta venda já foi fechado: envie no caixa aberto.</>
-                  : i.status !== "sent" && i.operatorId !== operatorId && !i.late && !i.type.startsWith("command.") && !i.type.startsWith("table.") ? "Será enviada quando o operador que a fez entrar." : i.reason ?? ""}</td>
+                  : i.status !== "sent" && i.operatorId !== operatorId && !i.late && !i.type.startsWith("command.") && !i.type.startsWith("table.") && i.type !== "fiscal_document.updated" ? "Será enviada quando o operador que a fez entrar." : i.reason ?? ""}</td>
                 <td className="num text-right font-semibold whitespace-nowrap text-strong">{i.totalCents !== null && brl(i.totalCents)}</td>
                 <td className="text-right whitespace-nowrap">
                   {i.move && (confirming === i.id
                     ? <Button variant="danger" size="sm" data-action="move-cash-confirm" title="O valor entra no turno aberto no StarChef; a venda e o fechamento do turno dela aqui não mudam" onClick={() => void act(window.starchef.sync.moveToOpenCash(i.id))}>Confirmar</Button>
                     : <Button variant="ghost" size="sm" data-action="move-cash" icon="pi pi-arrow-right" title="O caixa desta venda já foi fechado: ela vai no caixa aberto agora, em seu nome" onClick={() => setConfirming(i.id)}>Enviar no caixa aberto</Button>)}
-                  {i.status === "blocked" && (i.type.startsWith("command.") && i.type !== "command.kitchen" || i.type.startsWith("cash.")) && <Button variant="ghost" size="sm" title={i.type.startsWith("cash.") ? "Caixa que nunca abriu no StarChef e já foi fechado aqui" : i.type === "command.items" ? "O StarChef recusou: este item não existe na comanda" : "O StarChef recusou: descartar deixa a comanda como está lá"} onClick={() => void act(window.starchef.sync.discard(i.id))}>Descartar</Button>}
+                  {i.status === "blocked" && (i.type.startsWith("command.") || i.type.startsWith("table.") || i.type.startsWith("cash.")) && <Button variant="ghost" size="sm" title={i.type.startsWith("cash.") ? "Caixa que nunca abriu no StarChef e já foi fechado aqui" : i.type === "command.items" ? "O StarChef recusou: este item não existe na comanda" : i.type.startsWith("table.") ? "O StarChef recusou: descartar deixa a mesa como está lá" : "O StarChef recusou: descartar deixa a comanda como está lá"} onClick={() => void act(window.starchef.sync.discard(i.id))}>Descartar</Button>}
                   {i.status === "blocked" && i.type === "sale.completed" && (i.operatorId === operatorId || i.late) && !i.move && (
                     <Button variant="ghost" size="sm" title="Produto mudou no StarChef: refaz com o cadastro de agora, mantendo o valor cobrado (a diferença vira desconto ou acréscimo)" onClick={() => void act(window.starchef.sync.redo(i.id))}>Refazer</Button>
                   )}
                   {(i.status === "blocked" || i.status === "failed") && <Button variant="ghost" size="sm" onClick={() => void act(window.starchef.sync.retry(i.id))}>Reenviar</Button>}
-                  {i.status !== "sent" && i.status !== "sending" && (i.operatorId === operatorId || i.late || i.type.startsWith("command.") || i.type.startsWith("table.")) && (
+                  {i.status !== "sent" && i.status !== "sending" && (i.operatorId === operatorId || i.late || i.type.startsWith("command.") || i.type.startsWith("table.") || i.type === "fiscal_document.updated") && (
                     <Button variant="ghost" size="sm" icon="pi pi-angle-double-up" title="Fura a vez: vai antes das outras da mesma fila, já" onClick={() => void act(window.starchef.sync.prioritize(i.id))}>Enviar agora</Button>
                   )}
                 </td>

@@ -31,10 +31,15 @@ export function splitPart(remaining: Cents, people: number): Cents {
   return Number.isSafeInteger(people) && people > 1 ? Math.ceil(remaining / people) : remaining;
 }
 
-/** "12,50" | "12.5" | "12" → 1250. Retorna null se inválido ou negativo. */
+/**
+ * "12,50" | "12.50" | "1.234,50" | "1.234" → centavos. Com vírgula, o ponto é de milhar; sem vírgula, um ponto só com 1
+ * ou 2 casas depois é decimal (o teclado numérico digita ponto: "12.50" virava R$ 1.250,00). null se inválido ou negativo.
+ */
 export function parseMoney(text: string): Cents | null {
-  const t = text.trim().replace(/^R\$\s*/, "").replace(/\./g, "").replace(",", ".");
-  if (!/^\d+(\.\d{1,2})?$/.test(t)) return null;
+  const raw = text.trim().replace(/^R\$\s*/, "");
+  // Ponto fora do lugar (".50", "1.2.3", "12.3456") não é valor nenhum: tirar os pontos fazia de ".50" R$ 50,00.
+  if (!/^(\d+([.,]\d{1,2})?|\d{1,3}(\.\d{3})+(,\d{1,2})?)$/.test(raw)) return null;
+  const t = /^\d+\.\d{1,2}$/.test(raw) ? raw : raw.replace(/\./g, "").replace(",", ".");
   const [int = "0", frac = ""] = t.split(".");
   return Number(int) * 100 + Number(frac.padEnd(2, "0"));
 }

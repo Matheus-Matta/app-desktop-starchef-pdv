@@ -63,7 +63,7 @@ try {
     await C.launch(ctx, card.id, { productId: P["BP-AGUA"].id, qtyMilli: 1000, options: null });
     const extra = (await C.commandItems(ctx, card.id)).items.find((i) => i.productId === P["BP-AGUA"].id);
     await C.voidItem(ctx, card.id, extra.id, { reason: "lançado errado", cashPassword: "" });
-    await C.sendToKitchen(ctx, card.id);
+    await C.sendToKitchen(ctx, card.id, () => false); await push(); // sem impressora neste teste: o StarChef imprime
     const d = await C.commandItems(ctx, card.id);
     assert.ok(!d.items.some((i) => i.id === extra.id) && d.items.every((i) => i.sent), JSON.stringify(d.items));
   });
@@ -152,7 +152,7 @@ try {
     });
     await step("rodada da comanda: este terminal reserva, imprime uma vez e confirma", async () => {
       await C.launch(ctx, card.id, { productId: prod, qtyMilli: 1000, options: null });
-      await C.sendToKitchen(ctx, card.id);
+      await C.sendToKitchen(ctx, card.id, () => false); await push(); // sem impressora neste teste: o StarChef imprime
       for (let i = 0; i < 30 && papers.length < 2; i++) { await run(); if (papers.length < 2) await new Promise((r) => setTimeout(r, 1000)); }
       await run();
       assert.equal(papers.length, 2, JSON.stringify((await jobsOf("scheduled,pending,rendered,claimed,printed")).map((j) => [j.status, j.available_at])));

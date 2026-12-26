@@ -46,10 +46,11 @@ export async function resultAsync<T>(fn: () => Promise<T>): Promise<Result<T>> {
   }
 }
 
-export function registerBusinessIpc(handle: Register, session: SessionService, hooks: { lan?: { beforeSale(h: Handle, sale: unknown, online: boolean): Promise<string[]>; undo(h: Handle, commands: string[]): void; cancelled?(h: Handle, sale: string): void }; quickScale?: { scaleId: () => string | null; print: (text: string) => Promise<void> }; cashPaper?: { auto(d: cash.CashDocData): void; print(d: cash.CashDocData): Promise<void> }; seal?: (saleId: string, secret: string) => Promise<void>; onSale: (h: Handle, sale: Sale) => void; afterSale: (saleId: string) => void; cancelNote: NoteCanceller; printText?: (text: string) => void; printCommand: commands.OfflineTicket; printTable: tables.TablePrint; sync: CommercialSync }) {
+export function registerBusinessIpc(handle: Register, session: SessionService, hooks: { lan?: { beforeSale(h: Handle, sale: unknown, online: boolean): Promise<string[]>; undo(h: Handle, commands: string[]): void; cancelled?(h: Handle, sale: string): void; paid?(): void; capture?(): void }; quickScale?: { scaleId: () => string | null; print: (text: string) => Promise<void> }; cashPaper?: { auto(d: cash.CashDocData): void; print(d: cash.CashDocData): Promise<void> }; seal?: (saleId: string, secret: string) => Promise<void>; onSale: (h: Handle, sale: Sale) => void; afterSale: (saleId: string) => void; cancelNote: NoteCanceller; printText?: (text: string) => void; printCommand: commands.OfflineTicket; printTable: tables.TablePrint; sync: CommercialSync }) {
   const db = () => session.handle();
   const who = () => session.operatorId;
-  const push = () => void hooks.sync.run().catch((e: unknown) => console.error("[sync]", e));
+  // A fila do StarChef e a rede da loja: o lançado aqui vai já aos colegas (sem esperar o ciclo de 2 s da captura).
+  const push = () => { hooks.lan?.capture?.(); void hooks.sync.run().catch((e: unknown) => console.error("[sync]", e)); };
   /** Grava e já pede o envio, sem esperar por ele. */
   const thenPush = <T>(r: Result<T>) => { if (r.ok) push(); return r; };
   handle("session:current", () => result(() => session.info()));
@@ -74,7 +75,7 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
     const c = editing();
     return updateProduct(c.api, c.h, c.restaurantId, String(id ?? ""), input ?? {}).catch(offline);
   }));
-  handle("sales:load-drafts", () => result(() => sales.loadDrafts(db())));
+  handle("sales:load-drafts", () => result(() => { const d = sales.loadDrafts(db()); tables.freeStuckTables(db(), d); return d; }));
   handle("sales:save-drafts", (drafts: { current: unknown; suspended: unknown[] }) =>
     result(() => { sales.saveDrafts(db(), { current: drafts?.current ?? null, suspended: drafts?.suspended }); return null; }));
   /** Com o StarChef: só o Sincronizar, a administração (impressoras) e o cadastro de cliente. */
@@ -89,22 +90,31 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
     const before = db();
     session.need("receber pagamentos", "payments.manage");
     await commands.verifyCommands(ctx(), sale);
-    // Com internet e colegas ao alcance, a comanda também é reservada no grupo da loja (lan/): o "paga" chega a eles.
+    // Com colegas ao alcance (com ou sem internet), a comanda é reservada no grupo da loja (lan/): o "paga" chega a eles.
     const reserved = (await hooks.lan?.beforeSale(before, sale, session.info()?.mode === "online")) ?? [];
-    const h = db();
-    if (h !== before) throw new DomainError("A sessão mudou durante a venda.");
-    // Desconto de quem não é gerente: vale a liberação da senha do restaurante, que vai junto no envio.
-    const grant = (sale as { approval?: unknown } | null)?.approval, id = String((sale as { id?: unknown } | null)?.id ?? "");
-    const approved = !session.canDiscount && session.grants.has(grant, "discount");
-    if (approved) {
-      if (!hooks.seal) throw new DomainError("Este terminal não consegue guardar a aprovação do desconto.");
-      await hooks.seal(id, session.grants.take(grant, "discount")!);
+    let h: Handle, done: ReturnType<typeof sales.completeSale>;
+    try {
+      h = db();
+      if (h !== before) throw new DomainError("A sessão mudou durante a venda.");
+      // Desconto de quem não é gerente: vale a liberação da senha do restaurante, que vai junto no envio.
+      const grant = (sale as { approval?: unknown } | null)?.approval, id = String((sale as { id?: unknown } | null)?.id ?? "");
+      const approved = !session.canDiscount && session.grants.has(grant, "discount");
+      if (approved) {
+        if (!hooks.seal) throw new DomainError("Este terminal não consegue guardar a aprovação do desconto.");
+        await hooks.seal(id, session.grants.peek(grant, "discount")!);
+      }
+      done = sales.completeSale(h, sale, who(), (s) => hooks.onSale(h, s), session.canDiscount, approved);
+      // Só agora: venda recusada (comanda segurada, por exemplo) é tentada de novo sem pedir outra vez a senha do desconto.
+      if (approved) session.grants.take(grant, "discount");
+    } catch (e) {
+      if (reserved.length) hooks.lan?.undo(before, reserved); // venda não gravou: a reserva automática sai
+      throw e;
     }
-    let done: ReturnType<typeof sales.completeSale>;
-    try { done = sales.completeSale(h, sale, who(), (s) => hooks.onSale(h, s), session.canDiscount, approved); }
-    catch (e) { if (reserved.length) hooks.lan?.undo(h, reserved); throw e; } // venda não gravou: a reserva automática sai
+    // Venda que já estava gravada (repetida depois de uma resposta perdida): a reserva feita agora não cobra nada.
+    if (done.duplicate && reserved.length) hooks.lan?.undo(h, reserved);
     // depois do commit, sem esperar: a venda não depende da nota, da impressora nem da rede
     if (!done.duplicate) hooks.afterSale(done.id);
+    hooks.lan?.paid?.();
     push();
     return done;
   }));
@@ -136,8 +146,10 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
     // trocada lá não pode cancelar a nota aqui e ser recusada depois.
     const cashPassword = session.cancelFree ? "" : text(input?.cashPassword, 200);
     if (!session.cancelFree) {
-      if (!cashPassword) throw new DomainError("Informe a senha do restaurante.");
       if (!(await session.refreshCashAuth())) throw new DomainError("Não deu para conferir a senha do restaurante no StarChef agora. Tente de novo.");
+      // Aprovação só pela senha do restaurante (decidido em 25/11/2026): sem ela cadastrada, o caminho é o StarChef.
+      if (!session.hasCashPassword) throw new DomainError("Esta loja não tem senha do restaurante cadastrada no StarChef: cancele esta venda pelo StarChef, ou peça ao gerente para cadastrar a senha (ou ligar \"Cancelar item e pedido sem senha\") e sincronize este caixa (Ctrl + R).");
+      if (!cashPassword) throw new DomainError("Informe a senha do restaurante.");
       session.grants.take(await session.approve(cashPassword, "cancel-order", text(input?.saleId, 64)), "cancel-order");
     }
     const paper = await cancelSale({ ...c, simulated: hooks.sync.simulated }, { saleId: text(input?.saleId, 64), reason: text(input?.reason, 300), cashPassword }, hooks.cancelNote);
@@ -149,7 +161,13 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
   const later = async <T>(p: Promise<T>) => { const r = await p; push(); return r; };
   handle("commands:list", (i: { text?: unknown; occupied?: unknown }) => resultAsync(() => commands.listCommands(ctx(), i ?? {})));
   handle("commands:find", (code: unknown) => resultAsync(() => commands.findCommand(ctx(), code)));
-  handle("commands:items", (id: unknown) => resultAsync(() => commands.commandItems(ctx(), id)));
+  handle("commands:items", (id: unknown) => resultAsync(async () => {
+    const r = await commands.commandItems(ctx(), id);
+    // A lista mudou há pouco (outro caixa lançou) e os itens desta comanda ainda não foram relidos: com internet, lê esta
+    // agora mesmo, em vez de pedir ao operador que sincronize. Sem internet, a resposta continua sendo a da cópia.
+    if (commands.missingItems(r) && session.info()?.mode === "online") return commands.commandItems(remote(), id).catch(() => r);
+    return r;
+  }));
   handle("commands:launch", (id: unknown, i: { productId?: unknown; qtyMilli?: unknown; options?: unknown }) => resultAsync(() => later(commands.launch(ctx(), id, { productId: i?.productId, qtyMilli: i?.qtyMilli, options: i?.options == null ? null : parseOptions(i.options) }))));
   // Balança Rápida: lança a pesagem na comanda e imprime a etiqueta. Papel que não saiu não desfaz o lançamento.
   handle("quick-scale:info", () => resultAsync(async () => quickScaleInfo(db(), hooks.quickScale?.scaleId() ?? null)));
@@ -164,7 +182,7 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
   }));
   handle("commands:kitchen", (id: unknown) => resultAsync(() => later(commands.sendToKitchen(ctx(), id, hooks.printCommand))));
   handle("commands:note", (id: unknown, item: unknown, note: unknown) => resultAsync(() => later(commands.editNote(ctx(), id, item, note))));
-  handle("commands:void", (id: unknown, item: unknown, i: { reason?: unknown; cashPassword?: unknown }) => resultAsync(() => later(none(commands.voidItem(ctx(), id, item, { reason: i?.reason, cashPassword: i?.cashPassword })))));
+  handle("commands:void", (id: unknown, item: unknown, i: { reason?: unknown; cashPassword?: unknown }) => resultAsync(() => later(none(commands.voidItem(ctx(), id, item, { reason: i?.reason, cashPassword: i?.cashPassword }, hooks.printCommand)))));
   handle("commands:tables", () => resultAsync(() => tables.tablesMap(ctx())));
   // Pedido de mesa (sem comanda): tudo grava aqui primeiro e vai pela fila; por isso cada passo já pede o envio.
   handle("tables:open", (id: unknown) => resultAsync(() => tables.openTable(ctx(), id)));
@@ -174,7 +192,7 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
   handle("tables:void", (id: unknown, item: unknown, i: { reason?: unknown; cashPassword?: unknown }) => resultAsync(() => later(tables.voidTableItem(ctx(), id, item, { reason: i?.reason, cashPassword: i?.cashPassword }, hooks.printTable))));
   handle("tables:kitchen", (id: unknown) => resultAsync(() => later(tables.tableKitchen(ctx(), id, hooks.printTable))));
   handle("tables:take", (id: unknown) => resultAsync(() => later(tables.takeTable(ctx(), id))));
-  handle("tables:give-back", (sale: unknown) => result(() => tables.giveBackTable(db(), sale)));
+  handle("tables:give-back", (sale: unknown) => resultAsync(() => later(Promise.resolve().then(() => tables.giveBackTable(ctx(), sale, hooks.printTable)))));
   handle("tables:release", (id: unknown) => resultAsync(() => later(tables.releaseTable(ctx(), id))));
   handle("commands:link-table", (id: unknown, table: unknown) => resultAsync(() => later(none(commands.linkTable(ctx(), id, table)))));
   handle("commands:transfer-table", (from: unknown, to: unknown) => resultAsync(() => later(none(commands.transferTable(ctx(), from, to)))));
@@ -184,7 +202,7 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
   handle("customers:create", (i: unknown) => resultAsync(() => commands.createCustomer(remote(), i)));
   handle("customers:get", (id: unknown) => resultAsync(() => commands.getCustomer(ctx(), id)));
   handle("customers:update", (id: unknown, i: unknown) => resultAsync(() => commands.updateCustomer(remote(), id, i)));
-  handle("orders:list", (i: { text?: unknown; day?: unknown; pending?: unknown; saved?: unknown }) => resultAsync(async () => { session.need("consultar pedidos", "orders.view", "orders.view.own", "orders.manage"); return listOrders(ctx(), i ?? {}); }));
+  handle("orders:list", (i: { text?: unknown; day?: unknown; pending?: unknown; saved?: unknown }) => resultAsync(async () => { session.need("consultar pedidos", "orders.view", "orders.view.own", "orders.manage"); const c = ctx(); return listOrders(c, i ?? {}, (id) => hooks.lan?.cancelled?.(c.h, id)); }));
   handle("orders:get", (id: unknown) => resultAsync(async () => { session.need("consultar pedidos", "orders.view", "orders.view.own", "orders.manage"); return getOrder(ctx(), id); }));
   handle("reports:get", (i: { from?: unknown; to?: unknown }) => result(() => report(db(), i ?? {})));
   handle("cash:current", () => result(() => {
@@ -204,17 +222,23 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
     if (why.length < 3) throw new DomainError("Escreva a justificativa da autorização.");
     return why;
   };
+  /** Confere a liberação sem gastá-la: quem chama gasta (`spend`) só depois que a operação deu certo (valor recusado não pede a senha de novo). */
   const authorized = (approval: { grant?: unknown; justification?: unknown } | undefined) => {
     const why = note(approval?.justification);
-    if (!session.grants.take(approval?.grant, "cash")) throw new DomainError("Digite a senha do restaurante para autorizar.");
+    if (!session.grants.has(approval?.grant, "cash")) throw new DomainError("Digite a senha do restaurante para autorizar.");
     return why;
   };
+  const spend = (approval: { grant?: unknown } | undefined) => { session.grants.take(approval?.grant, "cash"); };
   handle("cash:approve", (kind: unknown, sessionId: unknown, grant: unknown, justification: unknown) => thenPush(result(() => {
     if (kind !== "opening" && kind !== "closing") throw new DomainError("Operação inválida.");
     // Loja sem senha do restaurante: vale a observação, e o StarChef confere que quem está logado pode aprovar.
     const noPassword = session.info()?.cashPassword !== true;
+    // Sem a senha, quem aprova é o cargo de quem está logado, e o StarChef só aceita de gerente para cima: autorizar aqui
+    // como caixa destravava o PDV e deixava as vendas do turno presas na fila ("exige um gerente ou supervisor").
+    if (noPassword && !session.canDiscount) throw new DomainError("A loja não tem senha do restaurante: só um gerente autoriza. Um gerente entra neste PDV e autoriza aqui, ou aprova no StarChef (o PDV libera sozinho em seguida).");
     const why = noPassword ? note(justification) : authorized({ grant, justification });
     cash.approveSession(db(), { kind, sessionId: String(sessionId ?? ""), reason: why, operatorId: who(), manager: noPassword });
+    if (!noPassword) spend({ grant });
     paper(kind, String(sessionId));
     return null;
   })));
@@ -252,6 +276,7 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
       // Loja sem senha do restaurante: a movimentação espera o gerente no StarChef, como antes.
       const why = session.info()?.cashPassword ? authorized(approval) : undefined;
       const r = cash.addMovement(db(), { kind, amountCents, reason, operatorId: who(), approval: why });
+      if (why !== undefined) spend(approval);
       paper(kind === "withdrawal" ? "withdrawal" : "supply");
       return r;
     })));
@@ -300,7 +325,7 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
         ["Comandas", () => commands.refreshCommands(c)],
         ["Mesas", () => tables.refreshTableOrders(c)],
         ["Cupons", () => refreshCoupons(c)],
-        ["Pedidos", () => refreshOrders(c)],
+        ["Pedidos", () => refreshOrders(c, (id) => hooks.lan?.cancelled?.(c.h, id))],
         ["Clientes", () => commands.refreshCustomers(c)],
       ],
       products: () => (db().raw.prepare("SELECT count(*) n FROM products").get() as { n: number }).n,

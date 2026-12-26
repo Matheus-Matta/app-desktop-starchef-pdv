@@ -46,7 +46,7 @@ const signed = (e: Omit<LanEvent, "sig">) => ({ origin: e.origin, seq: e.seq, re
 const toEvent = (r: Row): LanEvent => ({ ...r, payload: JSON.parse(r.payload) as Record<string, unknown> });
 
 /** O que vai aos colegas de cada operação da fila (sem nada além do que a comanda mostra). */
-function payloadOf(type: string, raw: string, operator: string | null): { type: "items" | "void"; item: string; payload: Record<string, unknown> } | null {
+function payloadOf(type: string, raw: string, operator: string | null, by: string): { type: "items" | "void"; item: string; payload: Record<string, unknown> } | null {
   let p: Record<string, unknown>;
   try { p = JSON.parse(raw) as Record<string, unknown>; } catch { return null; }
   if (type === "command.items") {
@@ -54,7 +54,7 @@ function payloadOf(type: string, raw: string, operator: string | null): { type: 
     if (!i || typeof i.id !== "string") return null;
     // operador e opções: quem cobrar num caixa sem internet repassa ao StarChef igual ao original (`closing.ts`)
     return { type: "items", item: i.id, payload: { id: i.id, productId: i.productId, description: i.description, unit: i.unit, qtyMilli: i.qtyMilli, unitCents: i.unitCents, note: i.note ?? "",
-      options: i.options ?? null, operator: operator ?? null, ...(w ? { weighing: { grams: w.grams } } : {}) } };
+      options: i.options ?? null, operator: operator ?? null, ...(by ? { by: by.slice(0, 60) } : {}), ...(w ? { weighing: { grams: w.grams } } : {}) } };
   }
   if (type === "command.void" && typeof p.itemId === "string") return { type: "void", item: p.itemId, payload: { itemId: p.itemId } };
   return null;
@@ -64,19 +64,21 @@ function payloadOf(type: string, raw: string, operator: string | null): { type: 
  * Transforma as operações novas (e as que mudaram de estado) da fila deste caixa em eventos assinados. Devolve os
  * eventos novos ou mudados, para mandar já aos colegas conectados.
  */
-export function captureOwn(h: Handle, me: { id: string; key: KeyObject }, now = Date.now()): LanEvent[] {
+export function captureOwn(h: Handle, me: { id: string; key: KeyObject }, now = Date.now(), nameOf: (operator: string) => string = () => ""): LanEvent[] {
   if (!h.raw.open) return [];
   if (selfOf(h) !== me.id) put(h, "lan.self", me.id);
   const out: LanEvent[] = [];
   h.raw.transaction(() => {
     const since = new Date(now - WINDOW_MS).toISOString();
-    const fresh = h.raw.prepare(`SELECT o.id, o.event_type t, o.entity_id c, o.payload p, o.status s, coalesce(o.failure_reason,'') f, o.created_at at, o.operator_id op FROM sync_outbox o
-      WHERE o.event_type IN ('command.items','command.void') AND o.created_at >= ? AND NOT EXISTS (SELECT 1 FROM lan_events e WHERE e.ref = o.id)
-      AND json_extract(o.payload,'$.delegated') IS NULL
+    // A cada 2 s: pelo tipo e pela data (índice da migração 24), e o corpo só é lido de quem ainda não virou evento. Pelo
+    // tipo sozinho vinham todos os lançamentos de comanda já feitos (550 mil num restaurante de um ano): 170 ms a cada 2 s.
+    const fresh = h.raw.prepare(`SELECT o.id, o.event_type t, o.entity_id c, o.payload p, o.status s, coalesce(o.failure_reason,'') f, o.created_at at, o.operator_id op FROM sync_outbox o INDEXED BY ix_outbox_type_created
+      WHERE o.event_type IN ('command.items','command.void') AND o.created_at >= ?
+      AND CASE WHEN EXISTS (SELECT 1 FROM lan_events e WHERE e.ref = o.id) THEN 0 ELSE json_extract(o.payload,'$.delegated') IS NULL END
       ORDER BY o.seq LIMIT 500`).all(since) as { id: string; t: string; c: string; p: string; s: string; f: string; at: string; op: string | null }[];
     const insert = h.raw.prepare("INSERT INTO lan_events (origin,seq,rev,type,command,item,payload,state,at,sig,received_at,ref) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
     for (const r of fresh) {
-      const p = payloadOf(r.t, r.p, r.op);
+      const p = payloadOf(r.t, r.p, r.op, r.op ? nameOf(r.op) : "");
       if (!p) continue;
       const n = next(h), state: LanState = r.s === "sent" ? (r.f.startsWith("Descartado:") ? "removed" : "cloud") : "local";
       const e = { origin: me.id, seq: n, rev: n, type: p.type, command: r.c, item: p.item, payload: p.payload, state, at: r.at };
@@ -129,12 +131,13 @@ export function advance(h: Handle, origin: string, to: number) {
  * garante completude para cada origem enviada (`safe`): esgotou o que há depois do cursor, vale o cursor seguro deste
  * caixa; parou no limite, vale a última rev mandada (se dentro do cursor seguro deste caixa).
  */
-export function eventsSince(h: Handle, theirs: Record<string, number>, limit = 200): { events: LanEvent[]; safe: Record<string, number>; more: boolean } {
+export function eventsSince(h: Handle, theirs: Record<string, number>, limit = 200, known?: Set<string>): { events: LanEvent[]; safe: Record<string, number>; more: boolean } {
   const out: LanEvent[] = [], safe: Record<string, number> = {}, mine = cursors(h);
   let more = false;
   const q = h.raw.prepare("SELECT origin, seq, rev, type, command, item, payload, state, at, sig FROM lan_events WHERE origin=? AND rev>? ORDER BY rev LIMIT ?");
   const origins = new Set([...(h.raw.prepare("SELECT DISTINCT origin o FROM lan_events").all() as { o: string }[]).map((r) => r.o), ...Object.keys(mine)]);
   for (const o of [...origins].sort()) {
+    if (known && !known.has(o)) continue; // caixa que o colega não conhece (revogado, trocado): ele recusaria tudo
     const room = limit - out.length;
     if (room <= 0) { more = true; break; }
     const after = Number.isSafeInteger(theirs[o]) ? theirs[o]! : 0, mineSafe = mine[o] ?? 0;
@@ -172,7 +175,7 @@ export function acceptRemote(h: Handle, events: unknown, keyOf: (origin: string)
   return out;
 }
 
-export type PeerItem = { id: string; productId: string; description: string; unit: "UN" | "KG"; qtyMilli: number; unitCents: number; note: string; origin: string; state: "local" | "cloud"; at: string };
+export type PeerItem = { id: string; productId: string; description: string; unit: "UN" | "KG"; qtyMilli: number; unitCents: number; note: string; origin: string; state: "local" | "cloud"; at: string; /** Nome de quem lançou ("" se o caixa não mandou). */ by: string };
 
 /** Os itens que OUTROS caixas lançaram nesta comanda (e não foram cancelados em caixa nenhum). */
 export function peerItems(h: Handle, command: string): PeerItem[] {
@@ -183,7 +186,7 @@ export function peerItems(h: Handle, command: string): PeerItem[] {
   return rows.filter((r) => r.type === "items" && r.origin !== self && !voided.has(r.item)).map((r) => {
     const p = JSON.parse(r.payload) as Record<string, unknown>;
     return { id: r.item, productId: String(p.productId ?? ""), description: String(p.description ?? ""), unit: p.unit === "KG" ? "KG" : "UN", qtyMilli: Number(p.qtyMilli) || 0,
-      unitCents: Number(p.unitCents) || 0, note: String(p.note ?? ""), origin: r.origin, state: r.state, at: r.at };
+      unitCents: Number(p.unitCents) || 0, note: String(p.note ?? ""), origin: r.origin, state: r.state, at: r.at, by: typeof p.by === "string" ? p.by.slice(0, 60) : "" };
   });
 }
 
@@ -199,12 +202,59 @@ export function voidedByPeers(h: Handle, command: string): Set<string> {
     AND coalesce(json_extract(payload,'$.reason'),'') <> 'fechado no StarChef'`).all(command, self) as { item: string }[]).map((r) => r.item));
 }
 
+/**
+ * As vezes de cada comanda que a limpeza tirou deste caixa, em faixas [de, até]. Ele não as pede de novo aos colegas:
+ * sem isto cada reserva trazia de volta o que foi limpo, um caixa reensinava o outro e o histórico nunca saía.
+ */
+export function prunedSlots(h: Handle, command: string): [number, number][] {
+  try {
+    const v = JSON.parse(setting(h, `lan.pruned:${command}`) ?? "[]") as unknown;
+    return Array.isArray(v) ? (v.filter((r) => Array.isArray(r) && Number.isSafeInteger(r[0]) && Number.isSafeInteger(r[1])) as [number, number][]) : [];
+  } catch { return []; }
+}
+function addRanges(list: [number, number][], ks: number[]): [number, number][] {
+  const out: [number, number][] = [];
+  for (const [a, b] of [...list, ...ks.map((k) => [k, k] as [number, number])].sort((x, y) => x[0] - y[0])) {
+    const last = out.at(-1);
+    if (last && a <= last[1] + 1) last[1] = Math.max(last[1], b); else out.push([a, b]);
+  }
+  return out;
+}
+
+/**
+ * As vezes de comanda terminadas há mais de 30 dias. Sai a vez INTEIRA (reserva, desfecho e reabertura juntos: só a
+ * reserva fora faria a mesma vez ser reusada já "paga"); fica a última de cada comanda (o número da vez nunca volta) e
+ * a que ainda tem um lançamento aqui — o do PC que quebrou fica `local` para sempre e, sem a vez que o cobrou, voltaria
+ * a aparecer em aberto para o próximo cliente do cartão.
+ */
+function pruneSlots(h: Handle, before: string) {
+  const old = h.raw.prepare("SELECT DISTINCT command c FROM lan_paxos WHERE updated_at < ?").all(before) as { c: string }[];
+  const has = h.raw.prepare("SELECT 1 FROM lan_events WHERE command=? AND item=? LIMIT 1"), del = h.raw.prepare("DELETE FROM lan_paxos WHERE key=?");
+  h.raw.transaction(() => {
+    for (const { c } of old) {
+      const by = new Map<number, { key: string; decided: string | null; updated_at: string }[]>();
+      for (const r of h.raw.prepare("SELECT key, decided, updated_at FROM lan_paxos WHERE command=?").all(c) as { key: string; decided: string | null; updated_at: string }[]) {
+        const k = Number(r.key.split(":").at(-1));
+        by.set(k, [...(by.get(k) ?? []), r]);
+      }
+      const top = Math.max(...by.keys()), gone: number[] = [];
+      for (const [k, rows] of by) {
+        const res = rows.find((r) => r.key.startsWith("res:") && r.decided), out = rows.find((r) => r.key.startsWith("out:") && r.decided);
+        if (k === top || !res || !out || rows.some((r) => r.updated_at >= before)) continue;
+        let items: { item: string }[] = [];
+        try { items = (JSON.parse(res.decided!) as { items: { item: string }[] }).items ?? []; } catch { continue; }
+        if (!items.some((i) => has.get(c, i.item))) { for (const r of rows) del.run(r.key); gone.push(k); }
+      }
+      if (gone.length) put(h, `lan.pruned:${c}`, JSON.stringify(addRanges(prunedSlots(h, c), gone)));
+    }
+  })();
+}
+
 /** Limpa o que passou da janela (o StarChef já tem, ou a operação morreu). */
 export function prune(h: Handle, now = Date.now()) {
   if (!h.raw.open) return;
   h.raw.prepare("DELETE FROM lan_events WHERE at < ? AND state <> 'local'").run(new Date(now - KEEP_MS).toISOString());
-  // decisões do fechamento já terminadas há mais de 30 dias (os eventos dos itens delas saíram antes, em 8 dias)
-  h.raw.prepare("DELETE FROM lan_paxos WHERE decided IS NOT NULL AND updated_at < ?").run(new Date(now - 30 * 86_400_000).toISOString());
+  pruneSlots(h, new Date(now - 30 * 86_400_000).toISOString());
   h.raw.prepare("DELETE FROM lan_acks WHERE NOT EXISTS (SELECT 1 FROM lan_events e WHERE e.origin = lan_acks.origin AND e.seq = lan_acks.seq)").run();
 }
 

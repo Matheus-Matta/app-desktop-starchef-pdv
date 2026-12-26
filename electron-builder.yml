@@ -44,7 +44,11 @@ win:
   icon: build/icon.ico
   # nome do zip portátil (o instalador tem o próprio)
   artifactName: "StarChef-Desktop-${version}-${os}-${arch}-portatil.${ext}"
+  # Repete os arquivos do app: uma lista só com exclusões vale como "**/*" e levava o projeto inteiro para o pacote
+  # (fontes, testes, documentos e uma segunda cópia do Comunicador Fiscal, 55 MB, dentro do app.asar).
   files:
+    - out/**/*
+    - package.json
     - "!node_modules/better-sqlite3/prebuilds/linux*"
   # o Comunicador Fiscal deste sistema (scripts/comunicador.mjs): o PDV o abre de resources/comunicador
   extraResources:
@@ -73,7 +77,9 @@ linux:
   category: Office
   maintainer: StarChef
   synopsis: PDV offline do StarChef
-  files:
+  files: # ver a mesma lista no win
+    - out/**/*
+    - package.json
     - "!node_modules/better-sqlite3/prebuilds/win32*"
   extraResources:
     - from: resources/comunicador/linux

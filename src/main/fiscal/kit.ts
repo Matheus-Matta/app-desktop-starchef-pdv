@@ -59,7 +59,10 @@ const rows = (d: unknown) => {
 
 /** Busca o kit. null = a loja não tem configuração fiscal de NFC-e ativa no backend. */
 export async function fetchKit(api: ApiClient, restaurantId: string): Promise<FiscalKit | null> {
-  const configs = rows(await api.request("GET", "/fiscal/config/?is_active=true&page_size=100"));
+  // `restaurant`: o administrador de uma conta com várias lojas recebia as de todas (e só as 100 primeiras). Os perfis
+  // continuam da conta inteira: filtrados, viriam só os vinculados a esta loja, e um produto antigo podia usar outro.
+  const only = `restaurant=${encodeURIComponent(restaurantId)}`;
+  const configs = rows(await api.request("GET", `/fiscal/config/?${only}&is_active=true&page_size=100`));
   const c = configs.find((x) => x.restaurant === restaurantId && x.document_model === "65");
   if (!c) return null;
   if (c.environment !== "1" && c.environment !== "2") throw new ApiError(0, "Configuração fiscal sem ambiente.");

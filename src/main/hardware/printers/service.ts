@@ -45,7 +45,7 @@ export function fit(text: string, columns: number): string {
     // centralizado lá (começa com espaço): centraliza de novo nesta largura
     if (/^\s/.test(line) && body.length <= columns) return [" ".repeat(Math.floor((columns - body.length) / 2)) + body];
     if (line.length <= columns) return [line];
-    const pair = /^(\S.*?)\s{2,}(\S+)$/.exec(line);
+    const pair = /^(\S.*?)\s{2,}((?:R\$ ?)?\S+)$/.exec(line); // "R$ 10.00" é um valor só
     if (pair) {
       const [, left, value] = pair as unknown as [string, string, string];
       const room = columns - value.length - 1;
@@ -145,10 +145,16 @@ export class PrintService {
     const ask = this.asking(h);
     // Pediram o DANFE e a nota não saiu: avisa uma vez (o cliente está esperando o papel).
     for (const [id, yes] of this.wanted) {
-      const d = h.raw.prepare("SELECT number, status, message FROM fiscal_documents WHERE id=?").get(id) as { number: number; status: string; message: string } | undefined;
-      if (!d || !UNPRINTABLE.has(d.status)) continue;
-      this.wanted.delete(id);
-      if (yes) this.d.onError(`NFC-e nº ${d.number} não saiu${d.message ? `: ${d.message}` : "."} O DANFE não foi impresso.`);
+      const d = h.raw.prepare("SELECT number, status, message, created_at, printed_at FROM fiscal_documents WHERE id=?").get(id) as { number: number; status: string; message: string; created_at: string; printed_at: string | null } | undefined;
+      if (!d || d.printed_at) { this.wanted.delete(id); continue; }
+      if (UNPRINTABLE.has(d.status)) {
+        this.wanted.delete(id);
+        if (yes) this.d.onError(`NFC-e nº ${d.number} não saiu${d.message ? `: ${d.message}` : "."} O DANFE não foi impresso.`);
+      } else if ((d.status === "authorized" || d.status === "contingency") && Date.parse(d.created_at) < now - FRESH_MS) {
+        // Ficou pronta tarde demais para sair sozinha (o cliente pode já ter ido): quem pediu fica sabendo.
+        this.wanted.delete(id);
+        if (yes) this.d.onError(`NFC-e nº ${d.number} demorou mais de 10 minutos e o DANFE não saiu sozinho. Se o cliente ainda quiser, imprima pela tela Pedidos.`);
+      }
     }
     const rows = h.raw.prepare("SELECT * FROM fiscal_documents WHERE status IN ('authorized','contingency') AND printed_at IS NULL AND created_at >= ? ORDER BY created_at").all(new Date(now - FRESH_MS).toISOString()) as DocRow[];
     for (const doc of rows) {

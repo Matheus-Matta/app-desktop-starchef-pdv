@@ -3,7 +3,7 @@
  * ficam no centro; no restaurante (`items`) eles entram AQUI, entre o cliente e os valores, e as operações viram uma grade
  * compacta: uma barra lateral só, como o painel da venda do STARRP.
  */
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 
 import { brl } from "../../../shared/money.ts";
 import type * as S from "../../../shared/sale.ts";
@@ -26,7 +26,10 @@ const KIND = { delivery: "Entrega: ", takeaway: "Retirada: ", counter: "" } as c
 const line = "flex h-[38px] shrink-0 items-center gap-2 rounded-lg border px-3 text-[13px] font-semibold short:h-8";
 const lineTone = (set: boolean) => (set ? "border-line-strong bg-sunken text-strong" : "border-dashed border-line-strong text-body hover:border-brand hover:text-strong");
 
-export default function SummaryPanel(p: Props) {
+// memorizado: as funções vêm fixas do PdvPage, então a cada tecla do campo de leitura o resumo não redesenha
+export default memo(SummaryPanel);
+
+function SummaryPanel(p: Props) {
   const { sale, totals: t } = p;
   const empty = t.count === 0;
   const service = sale.service;
@@ -61,7 +64,7 @@ export default function SummaryPanel(p: Props) {
           {t.discounts > 0 && <Row label="Desconto" value={`− ${brl(t.discounts)}`} tone="text-danger-text" />}
           {t.coupon > 0 && <Row label={`Cupom ${sale.coupon?.code ?? ""}`} value={`− ${brl(t.coupon)}`} tone="text-danger-text" />}
           {extra > 0 && <Row label="Acréscimo" value={`+ ${brl(extra)}`} />}
-          {sale.fee && <Row label="Taxa de serviço" value={`+ ${brl(t.fee)}`} />}
+          {sale.fee && <Row label="Taxa de serviço" value={sale.fee.on ? `+ ${brl(t.fee)}` : "retirada"} tone={sale.fee.on ? undefined : "text-muted"} />}
           {t.paid > 0 && <Row label="Recebido" value={brl(t.paid)} />}
           {t.change > 0 && <Row label="Troco" value={brl(t.change)} tone="text-success-text" />}
         </dl>

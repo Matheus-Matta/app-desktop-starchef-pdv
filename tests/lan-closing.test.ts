@@ -154,6 +154,53 @@ test("caixa que estava fora quando a vez anterior foi paga NÃO cobra de novo os
   assert.deepEqual((again as { items: LanEvent[] }).items, [], "o prato já foi pago no 02");
 });
 
+test("buraco nas vezes: o caixa que conhece a vez 2 e nunca soube da 1 NÃO cobra de novo os itens da 1", async () => {
+  const s = store();
+  s.launch("pdv01", "prato", 5194, ["pdv02", "pdv03"]); // o 03 recebeu e aceitou o prato
+  s.down.add("pdv03");
+  const one = await s.reserve("pdv01", "t1");
+  await C.finish(s.boxes.pdv01.h, s.net("pdv01"), CMD, (one as { slot: number }).slot, { paid: "v1" });
+  const two = await s.reserve("pdv02", "t2");
+  await C.finish(s.boxes.pdv02.h, s.net("pdv02"), CMD, (two as { slot: number }).slot, { paid: "v2" });
+  s.down.delete("pdv03");
+  // só a vez 2 chega ao 03 (a mensagem da 1 se perdeu)
+  for (const t of ["res", "out"]) C.onLearn(s.boxes.pdv03.h, `${t}:${CMD}:2`, JSON.parse((s.boxes.pdv02.h.raw.prepare("SELECT decided d FROM lan_paxos WHERE key=?").get(`${t}:${CMD}:2`) as { d: string }).d));
+  const r = await s.reserve("pdv03", "t3");
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal((r as { slot: number }).slot, 3);
+  assert.deepEqual((r as { items: LanEvent[] }).items, [], "o prato já foi pago na vez 1");
+});
+
+test("cartão com 900 vezes: quem esteve fora se atualiza em partes (nenhuma resposta grande) e depois só pede o que falta", async () => {
+  const s = store();
+  const res = (k: number) => ({ holder: "pdv01", attempt: `a${k}`, at: "2026-12-20T10:00:00.000Z", items: [{ origin: "pdv01", seq: k, item: `i${k}` }] });
+  for (const id of ["pdv01", "pdv02"] as const) s.boxes[id].h.raw.transaction(() => {
+    for (let k = 1; k <= 900; k++) { C.onLearn(s.boxes[id].h, `res:${CMD}:${k}`, res(k)); C.onLearn(s.boxes[id].h, `out:${CMD}:${k}`, { paid: `v${k}` }); }
+  })();
+  let biggest = 0, total = 0;
+  const net = s.net("pdv03"), counted: C.Net = { ...net, ask: async (m, b) => { const r = await net.ask(m, b); const n = JSON.stringify(r ?? null).length; biggest = Math.max(biggest, n); total += n; return r; } };
+  const r = await C.reserve(s.boxes.pdv03.h, counted, CMD, "t", () => {});
+  assert.ok(r.ok && r.slot === 901, JSON.stringify(r));
+  assert.equal(C.paidItems(s.boxes.pdv03.h, CMD).size, 900);
+  assert.ok(biggest < 100_000, `maior resposta: ${biggest}`);
+  await C.finish(s.boxes.pdv03.h, counted, CMD, 901, { paid: "v901" });
+  total = 0;
+  assert.ok((await C.reserve(s.boxes.pdv03.h, counted, CMD, "t2", () => {})).ok);
+  assert.ok(total < 10_000, `em dia, quase nada trafega: ${total}`);
+});
+
+test("colega sem energia (ainda 'conectado', mas mudo): com a maioria respondendo, a cobrança não espera por ele", async () => {
+  const s = store();
+  s.launch("pdv01", "prato", 5194, ["pdv02", "pdv03"]);
+  const net = s.net("pdv01");
+  const mute: C.Net = { ...net, ask: (m, b) => (m === "pdv03" ? new Promise((r) => setTimeout(() => r(null), 3_000)) : net.ask(m, b)) };
+  const t = Date.now();
+  const r = await C.reserve(s.boxes.pdv01.h, mute, CMD, "t", () => {});
+  assert.ok(r.ok && r.items.length === 1);
+  assert.ok(await C.finish(s.boxes.pdv01.h, mute, CMD, 1, { paid: "v" }));
+  assert.ok(Date.now() - t < 3_000, `reserva e desfecho em ${Date.now() - t} ms`);
+});
+
 test("'paga' aceito pela maioria mas ninguém aprendeu (quem pagou caiu na hora): quem reserva recupera e não cobra de novo", async () => {
   const s = store();
   s.launch("pdv01", "prato", 5194, ["pdv02", "pdv03"]);

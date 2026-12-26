@@ -5,12 +5,12 @@ import type { FiscalVoid, VoidCandidate } from "../../../shared/ipc.ts";
 import { Button, Input, Table, Tag } from "../ui";
 
 type Range = { series: number; first: number; last: number; items: VoidCandidate[] };
-/** Faixas seguidas da mesma série, no máximo 1000 por pedido. */
+/** Faixas seguidas da mesma série e do mesmo ano (a SEFAZ inutiliza por ano), no máximo 1000 por pedido. */
 function ranges(list: VoidCandidate[]): Range[] {
   const out: Range[] = [];
   for (const c of list) {
     const r = out.at(-1);
-    if (r && r.series === c.series && r.last + 1 === c.number && r.items.length < 1000) { r.last = c.number; r.items.push(c); }
+    if (r && r.series === c.series && r.items[0]!.year === c.year && r.last + 1 === c.number && r.items.length < 1000) { r.last = c.number; r.items.push(c); }
     else out.push({ series: c.series, first: c.number, last: c.number, items: [c] });
   }
   return out;

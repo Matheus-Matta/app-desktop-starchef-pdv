@@ -216,6 +216,8 @@ try {
   });
   await step("mesmo produto bipado em sequência e quantidade*código", async () => {
     for (const c of ["7891000100103", "7891000100103", "2*102"]) await app.scan(c);
+    // a leitura vai ao processo principal e volta: espera o total (leitura perdida continua falhando aqui, por tempo)
+    await app.until("document.querySelector('[aria-live=polite]').textContent.includes('26,50')", "total 26,50");
     assert.equal(await app.total(), "R$ 26,50");
     assert.deepEqual(await app.js("[...document.querySelectorAll('[aria-label=\"Mais um\"]')].map((b) => b.previousElementSibling.textContent)"), ["3", "2"], "o mesmo produto soma na linha, não cria outra");
   });

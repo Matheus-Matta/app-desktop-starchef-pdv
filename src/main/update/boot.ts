@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { app, dialog } from "electron";
 
+import { getConfig } from "../config.ts";
 import { LOCK, updateRunning } from "./apply.ts";
 import { UpdateGuard } from "./guard.ts";
 
@@ -27,6 +28,10 @@ function rollingBack(): boolean {
   app.exit(0);
   return true;
 }
+
+// Sem aceleração de vídeo por padrão (antes do app ficar pronto: depois não vale). Medido na tela do PDV, a memória
+// privada cai de ~340 MB para ~160 MB e o processador em uso de ~7% para ~2%. Quem precisa liga em F8 › Atualização.
+try { if (getConfig().gpu !== true) app.disableHardwareAcceleration(); } catch { /* sem a preferência: fica o padrão do Electron */ }
 
 let back = false;
 try {

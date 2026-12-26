@@ -55,6 +55,8 @@ export function TableOrderPage({ view, stamp, onView, onPay, onBack }: Props) {
   const [weighing, setWeighing] = useState<{ product: Product; options: ItemOptions | null } | null>(null);
   const weighed = useMemo(() => (weighing?.options ? { ...weighing.product, ...configure(weighing.product, weighing.options) } : weighing?.product ?? null), [weighing]);
   const [noting, setNoting] = useState<{ item: SaleItem; text: string } | null>(null);
+  // A balança não respondeu e o operador vai digitar o peso: o produto (e a variação) escolhido espera o Enter.
+  const [manual, setManual] = useState<{ product: Product; options: ItemOptions | null } | null>(null);
   const [voiding, setVoiding] = useState<SaleItem | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -68,7 +70,15 @@ export function TableOrderPage({ view, stamp, onView, onPay, onBack }: Props) {
   const pickRef = useRef<(p: Product) => void>(() => undefined); // a grade chama o de agora (definido depois do retorno antecipado)
   useGridKeys({ on: !!view && !view.charging && !voiding && !noting && !choosing && !weighing, grid, input: productInput, pick: (p) => pickRef.current(p), say: setNote });
 
-  useEffect(() => { setProduct(""); setQty(""); setError(null); setNote(null); setVoiding(null); setNoting(null); }, [view?.table.id]);
+  useEffect(() => { setProduct(""); setQty(""); setError(null); setNote(null); setVoiding(null); setNoting(null); setChoosing(null); setWeighing(null); setManual(null); }, [view?.table.id]);
+  // O garçom lançou ou cancelou nesta mesa (ou outro caixa a cobrou): a conta na tela acompanha.
+  const shown = useRef(view);
+  shown.current = view;
+  const follow = !!view?.saved && !view.charging && !busy && !voiding && !noting && !choosing && !weighing;
+  useEffect(() => (follow ? window.starchef.orders.onChange(() => {
+    const id = shown.current?.table.id;
+    if (id) void window.starchef.tables.open(id).then((r) => { if (r.ok && shown.current?.table.id === id) onView(r.data); }, () => undefined);
+  }) : undefined), [follow, onView]);
 
   const run = async <T,>(p: Promise<Answer<T>>, done?: (d: T) => string | null): Promise<T | null> => {
     setBusy(true); setError(null);
@@ -81,6 +91,14 @@ export function TableOrderPage({ view, stamp, onView, onPay, onBack }: Props) {
   };
   const act = async (p: Promise<Answer<TableOrderView>>, done?: string) => { const v = await run(p, () => done ?? null); if (v) onView(v); return v; };
 
+  // Enter dado com a busca anterior ainda andando: fica guardado e roda em seguida, com o texto novo (antes era descartado).
+  const pendingEnter = useRef(false);
+  const [queued, setQueued] = useState(0);
+  const submitLatest = useRef<() => Promise<void>>(async () => {});
+  useEffect(() => { if (queued) void submitLatest.current(); }, [queued]);
+  /** O texto do campo agora (a busca de um nome espera os cartões: o operador pode ter digitado outro no meio). */
+  const typed = useRef(product);
+  typed.current = product;
   if (!view) return <Dialog open={false} title="Mesa" onClose={onBack}>{null}</Dialog>;
   const id = view.table.id, sale = view.sale, items = sale.items.filter((i) => !i.cancelled);
   const sentQty = (i: SaleItem) => sale.kitchen?.[i.id] ?? 0;
@@ -101,14 +119,31 @@ export function TableOrderPage({ view, stamp, onView, onPay, onBack }: Props) {
     working.current = true;
     try { await fn(); } finally { working.current = false; }
   };
+  const submitProduct = async () => {
+    if (choosing || weighing || locked) return;
+    if (working.current) { pendingEnter.current = true; return; }
+    await once(findAndLaunch);
+    // depois de redesenhar (efeito abaixo): o campo já limpo pelo lançamento não lança de novo
+    if (pendingEnter.current) { pendingEnter.current = false; setQueued((n) => n + 1); }
+  };
+  submitLatest.current = submitProduct;
   const findAndLaunch = async () => {
+    if (manual && qty.trim()) {
+      const g = parseQty(qty);
+      if (!g) return setError("Peso inválido.");
+      setManual(null);
+      return launch(manual.product, manual.options, g);
+    }
     const code = product.trim();
     if (!code) return;
-    const shown = HAS_LETTER.test(code) ? grid.current?.current(true) : null;
+    const shown = HAS_LETTER.test(code) ? await grid.current?.firstFor(code) : null;
+    if (typed.current.trim() !== code) return; // trocou o texto no meio: esta busca não vale mais (nem o "não encontrado")
     if (shown) return choose(shown);
     let p = await run(window.starchef.catalog.find(code));
     if (!p) {
+      if (typed.current.trim() !== code) return;
       const found = (await run(window.starchef.catalog.search(code))) ?? [];
+      if (typed.current.trim() !== code) return;
       if (found.length !== 1) return setError(found.length ? "Mais de um produto: digite o código." : "Produto não encontrado.");
       p = found[0]!;
     }
@@ -124,7 +159,7 @@ export function TableOrderPage({ view, stamp, onView, onPay, onBack }: Props) {
   const enter = (e: React.KeyboardEvent) => {
     if (e.key !== "Enter") return;
     e.preventDefault();
-    if (product.trim() || qty.trim()) return void once(findAndLaunch);
+    if (product.trim() || qty.trim()) return void submitProduct();
     if (e.repeat || working.current || Date.now() - launchedAt.current < 700) return;
     void pay();
   };
@@ -151,9 +186,9 @@ export function TableOrderPage({ view, stamp, onView, onPay, onBack }: Props) {
         <div className="flex min-h-0 flex-1" data-table-order={view.table.number}>
           <div className="flex min-w-0 flex-1 flex-col gap-2 p-3">
             <div className="grid shrink-0 grid-cols-[1fr_90px_auto] gap-2">
-              <Input ref={productInput} autoFocus data-search aria-label="Produto da mesa" disabled={locked} placeholder="Código, nome ou leitor — filtra os cartões" value={product} autoComplete="off" onChange={(e) => setProduct(e.target.value)} onKeyDown={enter} />
+              <Input ref={productInput} autoFocus data-search aria-label="Produto da mesa" disabled={locked} placeholder="Código, nome ou leitor — filtra os cartões" value={product} autoComplete="off" onChange={(e) => { setProduct(e.target.value); setManual(null); }} onKeyDown={enter} />
               <Input ref={qtyInput} aria-label="Quantidade da mesa" disabled={locked} placeholder="Qtd / kg" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} onKeyDown={enter} />
-              <Button loading={busy} disabled={locked} onClick={() => void once(findAndLaunch)}>Lançar</Button>
+              <Button loading={busy} disabled={locked} onClick={() => void submitProduct()}>Lançar</Button>
             </div>
             <ProductGrid ref={grid} text={product.trim()} step={NO_STEP} stamp={stamp} onPick={(p) => void once(() => choose(p))} />
           </div>
@@ -230,7 +265,7 @@ export function TableOrderPage({ view, stamp, onView, onPay, onBack }: Props) {
         }} />
       <OptionsDialog product={choosing} initial={null} onClose={() => setChoosing(null)} onConfirm={(o) => { const p = choosing!; setChoosing(null); void launch(p, o); }} />
       <WeighDialog product={weighed} base={weighing?.product ?? null} onClose={() => setWeighing(null)} onWeight={(p, grams) => void launch(p, weighing?.options ?? null, grams)}
-        onManual={() => { setWeighing(null); setNote("Digite o peso em kg e tecle Enter."); setTimeout(() => qtyInput.current?.focus()); }} />
+        onManual={() => { if (weighing) setManual(weighing); setWeighing(null); setNote(`Digite o peso de ${weighing?.product.description ?? "produto"} em kg e tecle Enter.`); setTimeout(() => qtyInput.current?.focus()); }} />
     </>
   );
 }

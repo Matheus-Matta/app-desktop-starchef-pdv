@@ -162,11 +162,23 @@ test("limpeza da rede: evento antigo já no StarChef, decisão terminada há mai
   captureOwn(a.h, a.me);
   const old = "2026-11-01T00:00:00.000Z";
   a.h.raw.prepare("UPDATE lan_events SET at=?, state=CASE item WHEN 'velho' THEN 'cloud' ELSE 'local' END").run(old);
-  a.h.raw.prepare("INSERT INTO lan_paxos (key,command,decided,updated_at) VALUES ('out:c:1','c','{}',?), ('out:c:2','c',NULL,?)").run(old, old);
+  const res = (item: string) => JSON.stringify({ holder: "b", attempt: "t", at: old, items: [{ origin: "b", seq: 1, item }] });
+  const slot = (c: string, k: number, item: string, outAt: string | null) => {
+    a.h.raw.prepare("INSERT INTO lan_paxos (key,command,decided,updated_at) VALUES (?,?,?,?)").run(`res:${c}:${k}`, c, res(item), old);
+    a.h.raw.prepare("INSERT INTO lan_paxos (key,command,decided,updated_at) VALUES (?,?,?,?)").run(`out:${c}:${k}`, c, outAt ? '{"paid":"v"}' : null, outAt ?? old);
+  };
+  const cmd = (a.h.raw.prepare("SELECT command c FROM lan_events WHERE item='pendente'").get() as { c: string }).c;
+  slot("c", 1, "x1", old); // terminada: sai inteira
+  slot("c", 2, "x2", null); // sem desfecho: fica
+  slot("c", 3, "x3", "2026-12-18T00:00:00.000Z"); // o desfecho é recente: a reserva fica junto dele
+  slot("c", 4, "x4", old); // a última da comanda: o número da vez nunca volta
+  slot(cmd, 1, "pendente", old); // cobrou o lançamento que ainda está aqui: sem ela, ele voltaria a ficar em aberto
+  slot(cmd, 2, "x5", old);
   a.h.raw.prepare("INSERT INTO lan_acks VALUES ('x', 1, 'b')").run();
   prune(a.h, Date.parse("2026-12-19T00:00:00Z"));
   assert.deepEqual((a.h.raw.prepare("SELECT item FROM lan_events").all() as { item: string }[]).map((r) => r.item), ["pendente"]);
-  assert.deepEqual((a.h.raw.prepare("SELECT key FROM lan_paxos").all() as { key: string }[]).map((r) => r.key), ["out:c:2"], "a sem desfecho fica");
+  assert.deepEqual((a.h.raw.prepare("SELECT key FROM lan_paxos WHERE key LIKE 'res:%' ORDER BY key").all() as { key: string }[]).map((r) => r.key), ["res:c:2", "res:c:3", "res:c:4", `res:${cmd}:1`, `res:${cmd}:2`]);
+  assert.equal((a.h.raw.prepare("SELECT count(*) n FROM lan_paxos").get() as { n: number }).n, 10, "reserva e desfecho saem ou ficam juntos");
   assert.equal((a.h.raw.prepare("SELECT count(*) n FROM lan_acks").get() as { n: number }).n, 0);
 });
 

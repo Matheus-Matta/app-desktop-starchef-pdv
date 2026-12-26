@@ -51,7 +51,14 @@ function messageOf(data: unknown, status: number): { message: string; code: stri
   const root = obj(data), error = obj(root.error), inner = obj(error.message);
   const flat = (x: unknown) => (Array.isArray(x) ? x.filter((y) => typeof y === "string").join(" ") : x);
   const first = (...xs: unknown[]) => xs.map(flat).find((x): x is string => typeof x === "string" && x !== "");
-  return { message: (first(inner.detail, error.message, root.detail, ...Object.values(inner), ...(root.error ? [] : Object.values(root))) ?? `O servidor recusou a operação (${status}).`).slice(0, 300),
+  // Erro dentro de um item ({"items":[{"product":["…"]}]}): o primeiro texto que houver, em vez de só o número do status.
+  const deep = (x: unknown, level = 0): string | undefined => {
+    if (typeof x === "string") return x.trim() || undefined;
+    if (typeof x !== "object" || x === null || level > 6) return undefined;
+    for (const [k, v] of Object.entries(x)) { const t = k === "code" || k === "status" ? undefined : deep(v, level + 1); if (t) return t; }
+    return undefined;
+  };
+  return { message: (first(inner.detail, error.message, root.detail, ...Object.values(inner), ...(root.error ? [] : Object.values(root))) ?? deep(data) ?? `O servidor recusou a operação (${status}).`).slice(0, 300),
     code: first(inner.code, error.code, root.code) ?? "" };
 }
 

@@ -29,8 +29,18 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
   const [error, setError] = useState<string | null>(null);
   // Fechar a janela deixa o PDV na bandeja (e ele abre com o sistema): preferência deste computador.
   const [background, setBackground] = useState<boolean | null>(null);
-  useEffect(() => { if (open) void window.starchef.config.get().then((c) => setBackground(c.background !== false)); }, [open]);
-  const toggleBackground = (on: boolean) => { setBackground(on); void window.starchef.config.set({ background: on }).then((c) => setBackground(c.background !== false)); };
+  // Aceleração de vídeo: desligada deixa o PDV mais leve; a troca vale ao reabrir o app.
+  const [gpu, setGpu] = useState<{ on: boolean; changed: boolean } | null>(null);
+  useEffect(() => { if (open) void window.starchef.config.get().then((c) => { setBackground(c.background !== false); setGpu((g) => g ?? { on: c.gpu === true, changed: false }); }, () => undefined); }, [open]);
+  const toggleGpu = (on: boolean) => {
+    setGpu({ on, changed: true });
+    void window.starchef.config.set({ gpu: on }).then((c) => setGpu({ on: c.gpu === true, changed: true }), () => { setGpu({ on: !on, changed: false }); setError("Não deu para gravar a preferência neste computador. Tente de novo em instantes."); });
+  };
+  // Não gravou (arquivo da configuração preso pelo antivírus, por exemplo): a caixa volta ao que vale e diz por quê.
+  const toggleBackground = (on: boolean) => {
+    setBackground(on);
+    void window.starchef.config.set({ background: on }).then((c) => setBackground(c.background !== false), () => { setBackground(!on); setError("Não deu para gravar a preferência neste computador. Tente de novo em instantes."); });
+  };
   const run = (call: () => Promise<{ ok: boolean; error?: string }>) => { setError(null); void call().then((r) => { if (!r.ok) setError(r.error ?? "Falha na atualização."); }); };
   const working = s?.status === "checking" || s?.status === "downloading" || s?.status === "installing";
   const d = s ? describe(s) : null;
@@ -57,12 +67,20 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
               </div>
             </div>
           )}
-          {error && <p className="text-[13px] text-danger-text">{error}</p>}
+          {error && <p role="alert" className="text-[13px] text-danger-text">{error}</p>}
           {background !== null && (
             <label className="flex items-start gap-2 rounded-lg border border-line p-3 text-[13px]">
               <input type="checkbox" className="mt-0.5" checked={background} onChange={(e) => toggleBackground(e.target.checked)} aria-label="Continuar na bandeja" />
               <span><strong className="text-strong">Continuar na bandeja ao fechar a janela</strong><br />
                 <span className="text-muted">O PDV segue enviando vendas, notas e comandas ao StarChef e abre junto com o computador. Para fechar de vez: botão direito no ícone da bandeja › Sair do StarChef.</span></span>
+            </label>
+          )}
+          {gpu !== null && (
+            <label className="flex items-start gap-2 rounded-lg border border-line p-3 text-[13px]" data-gpu={gpu.on ? "on" : "off"}>
+              <input type="checkbox" className="mt-0.5" checked={gpu.on} onChange={(e) => toggleGpu(e.target.checked)} aria-label="Usar a placa de vídeo" />
+              <span><strong className="text-strong">Usar a placa de vídeo (aceleração)</strong><br />
+                <span className="text-muted">Desligado, o PDV gasta bem menos memória e processador. Ligue só se a tela ficar lenta neste computador.</span>
+                {gpu.changed && <><br /><span className="font-semibold text-warning-text">Vale na próxima vez que o app abrir.</span></>}</span>
             </label>
           )}
           <p className="text-[12.5px] text-muted">

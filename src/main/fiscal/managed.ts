@@ -157,7 +157,10 @@ export class ManagedCommunicator {
     if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || !sameImage(pid, name)) return;
     this.record(`--- encerrando o comunicador anterior que ficou aberto (PID ${pid}) ---`);
     try { process.kill(pid); } catch { return; }
-    for (let i = 0; i < 20 && sameImage(pid, name); i++) await new Promise((r) => setTimeout(r, 250));
+    // Espera ele sair sem abrir o tasklist a cada volta (síncrono: segurava a abertura do PDV até 5 s). O PID já foi
+    // conferido acima; em 5 s o sistema não o dá a outro programa.
+    const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    for (let i = 0; i < 20 && alive(); i++) await new Promise((r) => setTimeout(r, 250));
   }
 
   async start(): Promise<void> {
@@ -203,7 +206,13 @@ export class ManagedCommunicator {
     if (child.pid) writeFileSync(this.pidFile, String(child.pid));
     child.stdout?.on("data", (d) => this.record(d));
     child.stderr?.on("data", (d) => this.record(d));
-    child.on("error", (e) => this.record(`erro ao abrir: ${e.message}`));
+    child.on("error", (e) => {
+      this.record(`erro ao abrir: ${e.message}`);
+      // Nem chegou a abrir (antivírus, sem permissão): não vem "exit", e o processo fantasma travava até o Reparar.
+      if (child.pid !== undefined || this.child !== child) return;
+      this.child = null;
+      this.set("error", `O Comunicador Fiscal não abriu: ${e.message}`);
+    });
     child.on("exit", (code) => this.exited(child, code));
     return { child, port: Number(env.ACBR_PORT) };
   }
@@ -243,11 +252,18 @@ export class ManagedCommunicator {
     const child = this.child;
     if (!child) { this.set("off"); return; }
     return new Promise((resolve) => {
-      const t = setTimeout(resolve, 5000);
+      const t = setTimeout(() => {
+        child.kill("SIGKILL"); // Linux: não saiu com o pedido educado
+        if (this.child === child) this.child = null; // senão a próxima abertura não faria nada
+        resolve();
+      }, 5000);
       child.once("exit", () => { clearTimeout(t); resolve(); });
       child.kill();
     });
   }
+
+  /** Respondeu à conferência: demorou mais de 30 s para subir (PC lento), mas está no ar. */
+  answered() { if (this.child && this.status.state === "error") this.set("running"); }
 
   /** O executável que abre daqui em diante (comunicador atualizado sozinho, ou a volta ao anterior). Feche antes. */
   useExe(exe: string) { this.o.exe = exe; }

@@ -16,6 +16,8 @@ export const itemUndo: MakeUndo = (before, after) => {
   return { saleId: after.id, scope: "sale", label: `${now.description} retirado.`, revert: (s) => {
     const line = s.items.find((i) => i.id === id);
     if (!line || line.cancelled || line.qtyMilli !== now.qtyMilli) return null;
+    // Já saiu na impressora do setor: sumir com a linha deixaria a cozinha preparando, sem cupom de cancelamento.
+    if ((prev?.qtyMilli ?? 0) < (s.kitchen?.[id] ?? 0)) throw new Error(`${line.description} já foi para a cozinha: cancele o item (Delete) para o setor receber o cancelamento.`);
     return prev ? S.setQuantity(s, id, prev.qtyMilli) : S.removeItem(s, id);
   } };
 };

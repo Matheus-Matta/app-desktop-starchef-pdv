@@ -34,20 +34,29 @@ export class Grants {
   issue(purpose: Purpose, password: string): string {
     const id = randomUUID();
     this.live.set(id, { purpose, password, at: this.now() });
-    for (const [k, g] of this.live) if (this.now() - g.at > 12 * 3_600_000) this.live.delete(k); // turno longo, mas não eterno
+    for (const [k, g] of this.live) if (!this.fresh(g)) this.live.delete(k);
     return id;
   }
+
+  /** Turno longo, mas não eterno: vencida também na hora de usar (a limpeza acima só roda quando outra é emitida). */
+  private fresh(g: { at: number }) { return this.now() - g.at <= 12 * 3_600_000; }
 
   /** Usa a liberação (some depois). Devolve a senha, para o StarChef conferir de novo. */
   take(id: unknown, purpose: Purpose): string | null {
     const g = typeof id === "string" ? this.live.get(id) : undefined;
-    if (!g || g.purpose !== purpose) return null;
+    if (!g || g.purpose !== purpose || !this.fresh(g)) return null;
     this.live.delete(id as string);
     return g.password;
   }
 
-  has(id: unknown, purpose: Purpose): boolean {
+  /** Lê sem usar: quem chama só gasta a liberação (`take`) depois que a operação deu certo. */
+  peek(id: unknown, purpose: Purpose): string | null {
     const g = typeof id === "string" ? this.live.get(id) : undefined;
-    return !!g && g.purpose === purpose;
+    return g && g.purpose === purpose && this.fresh(g) ? g.password : null;
   }
+
+  has(id: unknown, purpose: Purpose): boolean { return this.peek(id, purpose) !== null; }
+
+  /** Entrou outro operador (ou outra loja): a senha que liberou algo para o anterior não vale para ele. */
+  clear() { this.live.clear(); }
 }

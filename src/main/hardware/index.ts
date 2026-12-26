@@ -37,7 +37,7 @@ function read<T>(h: Handle, key: string, parse: (v: unknown) => T, fallback: T):
   }
 }
 
-export function startHardware(handle: Register, store: () => Handle, who: () => { name: string; operator: string }, window: () => BrowserWindow | null) {
+export function startHardware(handle: Register, store: () => Handle, who: () => { name: string; operator: string }, window: () => BrowserWindow | null, /** gerente ou administrador */ canManage?: () => boolean) {
   const send = (channel: string, data: unknown) => {
     const w = window();
     if (w && !w.isDestroyed()) w.webContents.send(channel, data);
@@ -121,6 +121,8 @@ export function startHardware(handle: Register, store: () => Handle, who: () => 
   };
   handle("printer:test", (input: unknown) => resultAsync(async () => { await print.test(own(input)); return null; }));
   handle("printer:drawer", (input: unknown) => resultAsync(async () => {
+    // Gaveta aberta sem venda é dinheiro à mão sem registro de quem pediu: só quem cuida dos equipamentos.
+    if (canManage && !canManage()) throw new DomainError("Abrir a gaveta sem venda é com o gerente ou o administrador.");
     const p = own(input);
     audit(store().db, "drawer.test", "settings", null); // abrir a gaveta sem venda fica registrado
     await print.drawer(p);
@@ -180,8 +182,8 @@ export function startHardware(handle: Register, store: () => Handle, who: () => 
       loadQueues();
       display.configure(read(h, "display", (v) => v === true, false));
       kitchen.recover(h);
-      void apply(h, true);
-      void reader.configure(barcode.reader ?? null);
+      void apply(h, true).catch(() => undefined); // a falha da porta aparece no estado da balança, não derruba a entrada
+      void reader.configure(barcode.reader ?? null).catch(() => undefined);
     },
     /** O cadastro do StarChef foi baixado de novo: equipamento escolhido de lá segue o que mudou. */
     refreshSources(h: Handle) { void apply(h).catch(() => undefined); },
@@ -194,8 +196,8 @@ export function startHardware(handle: Register, store: () => Handle, who: () => 
       print.configure(null);
       barcode = { clipboard: false, labels: [] };
       applyClipboard();
-      void reader.configure(null);
-      void manager.configure(null);
+      void reader.configure(null).catch(() => undefined);
+      void manager.configure(null).catch(() => undefined);
     },
     /** Com a janela pronta: antes disso o Windows não lista as filas, e a cozinha local ficaria "fora do alcance". */
     refreshQueues: loadQueues,

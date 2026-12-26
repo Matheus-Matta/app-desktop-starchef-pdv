@@ -88,6 +88,7 @@ export class NsisUpdate {
       if (!r || r.isUpdateAvailable === false || !newer(version, this.d.version)) return this.set({ status: "current", version: null, message: "" });
       if (version === this.d.blocked()) return this.set({ status: "current", version: null, message: `A versão ${version} não abriu aqui e foi desfeita.` });
       if (token.cancelled) throw new Error("pulada");
+      if (this.ready?.version !== version) this.ready = null; // o atualizador apaga o instalador anterior ao baixar outro
       this.set({ status: "downloading", version, progress: 0, blocking: !!o.blocking });
       const [file] = await this.d.updater.downloadUpdate(token as never);
       if (!file) throw new Error("O instalador baixado não foi encontrado.");
@@ -95,10 +96,11 @@ export class NsisUpdate {
       this.set({ status: "ready", version, progress: 100 });
     } catch (e) {
       clearTimeout(timer);
-      if (token.cancelled) this.set({ status: "idle", version: null, progress: null, blocking: false, message: "Atualização pulada. Para buscar de novo: F8 › Atualização." });
+      if (token.cancelled && !this.ready) this.set({ status: "idle", version: null, progress: null, blocking: false, message: "Atualização pulada. Para buscar de novo: F8 › Atualização." });
       else {
-        this.log(`falha ao buscar ou baixar: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`);
-        this.set({ status: "error", version: null, progress: null, blocking: false, message: friendly(e) });
+        if (!token.cancelled) this.log(`falha ao buscar ou baixar: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`);
+        // a versão já baixada continua pronta: só a busca de agora falhou
+        this.set(this.ready ? { status: "ready", version: this.ready.version, progress: 100, blocking: false, message: "" } : { status: "error", version: null, progress: null, blocking: false, message: friendly(e) });
       }
     } finally {
       this.running = false;

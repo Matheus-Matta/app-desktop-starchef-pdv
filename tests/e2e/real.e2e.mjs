@@ -52,7 +52,7 @@ let storeId = null;
 // A API do StarChef não apaga a senha (vazio mantém a atual): no backend de teste, apaga direto no banco do contêiner.
 const storePassword = async (value) => {
   if (value) return adminSend("PATCH", `/restaurants/${storeId}/`, { cash_action_password: value });
-  execFileSync("docker", ["exec", "starchef-desktop-teste-backend-1", "python", "manage.py", "shell", "-c", `from apps.restaurants.models import Restaurant; Restaurant.all_objects.filter(pk="${storeId}").update(cash_action_password="")`], { stdio: "ignore" });
+  execFileSync("docker", ["exec", process.env.STARCHEF_TEST_CONTAINER ?? "starchef-desktop-teste-backend-1", "python", "manage.py", "shell", "-c", `from apps.restaurants.models import Restaurant; Restaurant.all_objects.filter(pk="${storeId}").update(cash_action_password="")`], { stdio: "ignore" });
 };
 /** Diálogo de cancelamento: motivo pronto e, se pedir, a senha do restaurante. */
 const confirmReason = async (password) => {
@@ -67,7 +67,35 @@ const synced = async () => {
   for (let i = 0; i < 100; i++) { const c = (await app.js("window.starchef.sync.counts()")).data; if (c.pending + c.blocked === 0) return; if (c.blocked) break; await sleep(200); }
   throw new Error(JSON.stringify((await app.js("window.starchef.sync.list()")).data.filter((x) => x.status !== "sent")));
 };
-let n = 0, app, firstOrder;
+let n = 0, app, firstOrder, series;
+const startedAt = new Date().toISOString();
+let opened = []; // sessões de caixa que esta rodada abriu: liberadas no fim, para a próxima rodada abrir de novo
+/** Admin no StarChef com resposta JSON (aprovar a abertura, liberar a sessão no fim). */
+const adminJson = async (method, path, body) => {
+  await api("/menu/products/?page_size=1", "admin");
+  const r = await fetch(`${API}${path}`, { method, headers: { Authorization: `Bearer ${tokens.admin}`, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  return r.json().catch(() => ({}));
+};
+/** F6 › abre com R$ 100,00. O backend de teste guarda os fechamentos de outras rodadas: se o troco não confere, o gerente aprova no StarChef. */
+const openCash = async () => {
+  await app.key("F6");
+  await app.until("document.querySelector('[data-dialog] h2')?.textContent === 'Abrir caixa' && !document.querySelector('[data-dialog]').textContent.includes('Buscando seus caixas')", "janela de abertura");
+  await app.js("document.querySelector('[data-dialog] input:not([type=checkbox]):not([type=radio])')?.focus()");
+  await app.type("100,00");
+  await app.key("Enter");
+  const lock = "!!document.querySelector('[data-opening-lock], [data-manager-only]')";
+  await app.until(`!document.querySelector('[data-dialog]:not([data-lock])') || ${lock}`, "abrir caixa")
+    .catch(async (e) => { throw new Error(`${e.message} Janela: ${await app.js("document.querySelector('[data-dialog]')?.textContent ?? ''")}`); });
+  for (let i = 0; i < 40 && !opened.length; i++) {
+    if (i) await sleep(500);
+    opened = ((await adminJson("GET", "/cash-stations/?page_size=100")).results ?? []).filter((x) => (x.current_session?.opened_at ?? "") >= startedAt).map((x) => x.current_session.id);
+  }
+  for (let i = 0; i < 12 && !(await app.js(lock)); i++) await sleep(250);
+  if (await app.js(lock)) {
+    for (const id of opened) await adminJson("POST", `/cash-register/${id}/approve/`, { reason: "gerente conferiu o troco" });
+    await app.until(`!(${lock})`, "libera depois da aprovação no StarChef");
+  }
+};
 const step = async (name, fn) => { await fn(); n++; console.log(`✔ ${name}`); };
 const total = (v) => app.until(`document.querySelector('[aria-live=polite]').textContent.includes('${v}')`, `total ${v}`);
 const fill = async (label, text) => { await app.js(`document.querySelector('[aria-label="${label}"]').select()`); await app.type(text); };
@@ -76,9 +104,11 @@ const save = () => app.js("[...document.querySelectorAll('[data-dialog] button')
 const toPay = async () => { for (let i = 0; i < 40; i++) { await sleep(150); await app.key("Enter"); if (await app.js("document.querySelector('[data-dialog] h2')?.textContent === 'Pagamento'")) return; } throw new Error("pagamento não abriu: " + await app.footer()); };
 const pay = async (value) => { await toPay(); await fill("Valor", value); await app.key("Enter"); await app.key("Enter"); await app.until("!document.querySelector('[data-dialog]:not([data-lock])')", "finalizar"); };
 const more = async (name) => { await app.key("F8"); await app.js(`[...document.querySelectorAll('[data-dialog] button')].find((b) => b.textContent.includes('${name}')).click()`); };
+/** As notas deste terminal (a tela as lista em páginas: emitidas e com erro). */
+const allDocs = async () => { const out = []; for (const list of ["issued", "failed"]) out.push(...(await app.js(`window.starchef.fiscal.documents({ list: "${list}", pageSize: 200 })`)).data.items); return out; };
 const docs = async (status, count) => {
-  for (let i = 0; i < 100; i++) { const d = (await info()).documents.filter((x) => x.status === status); if (d.length >= count) return d; await sleep(200); }
-  throw new Error(`esperava ${count} nota(s) ${status}: ${JSON.stringify((await info()).documents)}`);
+  for (let i = 0; i < 100; i++) { const d = (await allDocs()).filter((x) => x.status === status); if (d.length >= count) return d; await sleep(200); }
+  throw new Error(`esperava ${count} nota(s) ${status}: ${JSON.stringify((await allDocs()))}`);
 };
 
 try {
@@ -119,22 +149,29 @@ try {
     await app.js("[...document.querySelectorAll('[data-dialog] button')].find((b) => b.textContent === 'Imprimir teste').click()");
     await printed(/TESTE DE IMPRESSAO/, "teste");
     await app.until("document.querySelector('[data-dialog] [role=alert]')?.textContent.includes('Teste enviado')", "fim do teste");
-    await app.until("![...document.querySelectorAll('[data-dialog] button')].some((b) => b.disabled)", "botões livres");
+    // "Abrir gaveta" fica travado para a operadora: só gerente abre a gaveta sem venda
+    await app.until("![...document.querySelectorAll('[data-dialog] button')].some((b) => b.disabled && b.textContent !== 'Abrir gaveta')", "botões livres");
+    assert.equal(await app.js("[...document.querySelectorAll('[data-dialog] button')].find((b) => b.textContent === 'Abrir gaveta')?.disabled"), true, "operadora não abre a gaveta sem venda");
     await save();
     await app.until("!document.querySelector('[data-dialog]:not([data-lock])')", "salvar");
     const hw = (await app.js("window.starchef.hardware.settings()")).data;
     assert.deepEqual([hw.scale, hw.printer.connection, hw.printer.drawer], [null, "network", true]);
   });
-  await step("série do StarChef, senha errada e falta de CSC são recusadas na tela", async () => {
+  await step("série do StarChef e senha errada são recusadas na tela; o CSC vem do StarChef", async () => {
     await more("Nota fiscal");
     assert.equal(await app.dialog(), "Nota fiscal (NFC-e)");
     await app.until("!!document.querySelector('[aria-label=\"Série\"]')", "formulário");
-    assert.equal(await app.js("document.querySelector('[aria-label=\"ID do CSC\"]').value"), "1", "ID do CSC preenchido pelo backend");
+    assert.equal(await app.js("!!document.querySelector('[aria-label=\"CSC\"], [aria-label=\"ID do CSC\"]')"), false, "o CSC não se digita no PDV");
+    assert.ok(await app.js("document.querySelector('[data-dialog]').textContent.includes('(ID 1)')"), "ID do CSC do cadastro do StarChef");
     const alert = (t) => app.until(`document.querySelector('[data-dialog] [role=alert]')?.textContent.includes('${t}')`, t);
-    await fill("Série", "1");
-    await save();
-    await alert("já é usada pelo StarChef");
-    await fill("Série", "50");
+    if ((await info()).seriesFromServer) assert.equal(await app.js("document.querySelector('[aria-label=\"Série\"]').disabled"), true, "série dada pelo StarChef");
+    else {
+      await fill("Série", "1");
+      await save();
+      await alert("já é usada pelo StarChef");
+      await fill("Série", "50");
+    }
+    series = Number(await app.js("document.querySelector('[aria-label=\"Série\"]').value"));
     await app.js("[...document.querySelectorAll('[data-dialog] button')].find((b) => b.textContent.includes('Escolher certificado')).click()");
     await app.until("document.querySelector('[data-dialog]').textContent.includes('teste.pfx')", "certificado escolhido");
     await fill("Senha do certificado", "errada");
@@ -142,22 +179,18 @@ try {
     await alert("enha");
     await fill("Senha do certificado", PASS);
     await app.js("document.querySelector('[aria-label=\"Emitir pelo Comunicador local\"]').click()");
-    await save();
-    await alert("Falta o CSC");
   });
-  await step("certificado, senha e CSC digitados: emissão ligada", async () => {
-    await fill("CSC", "CSC-DE-TESTE-0123456789");
+  await step("certificado e senha digitados, CSC do StarChef: emissão ligada", async () => {
     await save();
-    await app.until("document.querySelector('[data-fiscal]')?.dataset.fiscal === 'ready'", "fiscal pronto");
-    assert.equal(await app.js("document.querySelector('[aria-label=\"CSC\"]').value + document.querySelector('[aria-label=\"Senha do certificado\"]').value"), "", "segredos saem da tela");
-    assert.equal(/CSC-DE-TESTE|senha-de-teste/.test(JSON.stringify(await info())), false);
-    await app.key("Escape");
+    await app.until("window.starchef.fiscal.info().then((r) => r.ok && r.data.ready)", "fiscal pronto")
+      .catch(async (e) => { throw new Error(`${e.message} Tela: ${await app.js("(document.querySelector('[data-dialog]:not([data-lock])')?.innerText ?? 'sem janela').slice(0, 1500)")} Info: ${JSON.stringify({ ...(await info()), documents: undefined })}`); });
+    // salvou: a janela fecha e a senha não fica em lugar nenhum da tela
+    await app.until("!document.querySelector('[aria-label=\"Senha do certificado\"]')?.value", "a senha sai da tela");
+    assert.equal(/senha-de-teste/.test(JSON.stringify(await info())), false);
+    if (await app.js("!!document.querySelector('[data-dialog]:not([data-lock])')")) await app.key("Escape");
   });
   await step("venda por EAN e por peso com CPF: nota autorizada com número da série do terminal", async () => {
-    await app.key("F6");
-    await app.type("100,00");
-    await app.key("Enter");
-    await app.until("!document.querySelector('[data-dialog]:not([data-lock])')", "abrir caixa");
+    await openCash();
     await app.scan("7891000100103");
     await total("7,00");
     await app.scan("BP-KILO");
@@ -171,11 +204,12 @@ try {
     await app.key("Enter");
     await pay("50,00");
     assert.equal(await app.focus(), SCAN);
-    const danfe = await printed(/NFC-e n. 1 Serie 50/, "DANFE");
+    await docs("authorized", 1); // a nota sai antes do DANFE (o erro mostra as notas)
+    const danfe = await printed(new RegExp(`NFC-e n. 1 Serie ${series}\\b`), "DANFE");
     for (const part of ["SEM VALOR FISCAL", "CPF: 52998224725", "TROCO", "Via Consumidor", "QR CODE INDISPONIVEL"]) assert.ok(danfe.includes(part), part);
     assert.ok(paper.some((j) => j.startsWith("\u001bp")), "gaveta abriu");
     const [d] = await docs("authorized", 1);
-    assert.deepEqual([d.series, d.number, d.emissionType, d.accessKey.length], [50, 1, "1", 44]);
+    assert.deepEqual([d.series, d.number, d.emissionType, d.accessKey.length], [series, 1, "1", 44]);
   });
   await step("a venda está no StarChef: paga, com itens, peso, CPF e o caixa certo", async () => {
     await synced();
@@ -205,8 +239,10 @@ try {
     await app.scan("7891000200209");
     await total("10,00");
     await app.key("Delete");
-    await app.until("!!document.querySelector('[aria-label=\"Senha do restaurante\"]')", "cancelar item pede a senha");
-    await confirmReason(STORE_PASS);
+    // venda ainda aberta (0.1.11+): cancelar item pede só o motivo, a senha fica para a venda concluída
+    await app.until("!!document.querySelector('[data-approval] [data-reason]')", "cancelar item pede o motivo");
+    assert.equal(await app.js("!!document.querySelector('[data-approval] [aria-label=\"Senha do restaurante\"]')"), false, "item da venda aberta sem senha");
+    await confirmReason(null);
     await total("0,00"); // as duas leituras eram uma linha só (2 unidades)
     await app.scan("7891000200209");
     await total("5,00");
@@ -224,7 +260,8 @@ try {
     await synced();
     const last = (await api("/orders/?ordering=-created_at&page_size=1", "admin")).results[0], o = await api(`/orders/${last.id}/`, "admin");
     assert.deepEqual([o.discount, o.total, o.payment_status], ["1.00", "4.00", "paid"]);
-    assert.equal(existsSync(join(profile, "approvals.bin")), false, "a senha guardada para o envio foi apagada");
+    // o cofre também guarda a chave que assina as vendas e a da rede da loja: o arquivo fica, cifrado, sem a senha legível
+    if (existsSync(join(profile, "approvals.bin"))) assert.equal(readFileSync(join(profile, "approvals.bin")).includes(STORE_PASS), false, "a senha não fica legível no cofre");
     await storePassword("");
     await app.js("window.starchef.catalog.sync()");
     await app.until("window.starchef.session.current().then((r) => !r.data.cashPassword)", "loja sem senha de novo");
@@ -249,7 +286,7 @@ try {
     assert.equal((await api("/orders/?page_size=1", "admin")).count, before, "nada foi reenviado");
     assert.equal((await api(`/orders/${firstOrder}/`, "admin")).payments.length, 1);
   });
-  await step("comanda pela tela: lança, cobra e o item volta para a comanda ao retirar", async () => {
+  await step("comanda pela tela: lança, desiste da cobrança sem perder o item e cobra com a taxa de serviço", async () => {
     const free = (await api("/commands/?status=free&page_size=1", "admin")).results[0];
     const button = (text) => app.js(`[...document.querySelectorAll('[data-dialog] button')].find((b) => b.textContent.trim().startsWith('${text}')).click()`);
     await app.key("F4");
@@ -263,26 +300,33 @@ try {
     if (await app.js("!!document.querySelector('[data-options-price]')")) await button("Confirmar"); // aceita observação
     for (let i = 0; i < 50 && !(await app.js("!!document.querySelector('[data-command-item]')")); i++) await sleep(100);
     assert.ok(await app.js("!!document.querySelector('[data-command-item]')"), await app.js("[...document.querySelectorAll('[data-dialog]')].map((d) => d.textContent).join(' | ')"));
-    await button("Cobrar R$");
-    await total("5,50");
-    await app.key("Delete");
-    await confirmReason();
-    await total("0,00");
+    // 0.1.11+: a comanda é a própria tela de venda; "Ir para pagamento" leva direto ao pagamento
+    const toPayment = async () => {
+      await app.js("[...document.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith('Ir para pagamento')).click()");
+      await app.until("document.querySelector('[data-dialog] h2')?.textContent === 'Pagamento'", "pagamento da comanda");
+    };
+    await toPayment();
+    await app.until("document.querySelector('[aria-label=Valor]').value === '5,50'", "água com a taxa de serviço");
+    await app.key("Escape"); // desistiu de cobrar agora: o item continua na comanda
+    await app.until("document.querySelector('[data-dialog] h2')?.textContent !== 'Pagamento'", "volta da cobrança");
+    await synced();
     const left = await api(`/commands/${free.id}/items/`, "admin");
-    assert.equal(left.items.length, 1, "retirar da venda não apaga da comanda");
-    await app.key("F4");
-    await app.until(`!!document.querySelector('[data-command="${free.number}"]')`, "comanda em uso");
-    await app.js(`document.querySelector('[data-command="${free.number}"]').click()`);
+    assert.equal(left.items.length, 1, "desistir da cobrança não apaga da comanda");
+    if (!(await app.js("!!document.querySelector('[aria-label=\"Produto da comanda\"]')"))) {
+      await app.key("F4");
+      await app.until(`!!document.querySelector('[data-command="${free.number}"]')`, "comanda em uso");
+      await app.js(`document.querySelector('[data-command="${free.number}"]').click()`);
+    }
     await app.until("document.querySelectorAll('[data-command-item]').length === 1", "itens");
-    await button("Cobrar R$");
-    await total("5,50");
-    await toPay();
+    await toPayment();
     await app.js("document.querySelector('[aria-label=\"Taxa de serviço\"]').click()");
     await app.until("document.querySelector('[aria-label=Valor]').value === '5,00'", "taxa retirada");
     await app.js("document.querySelector('[aria-label=\"Taxa de serviço\"]').click()");
     await app.until("document.querySelector('[aria-label=Valor]').value === '5,50'", "taxa de volta");
-    await app.key("Escape");
-    await pay("5,50");
+    await fill("Valor", "5,50");
+    await app.key("Enter");
+    await app.key("Enter");
+    await app.until("!document.querySelector('[data-dialog]:not([data-lock])')", "finalizar");
     await synced();
     assert.equal((await api(`/commands/${free.id}/items/`, "admin")).items.length, 0);
   });
@@ -305,7 +349,7 @@ try {
     const paperOut = await printed(/COMPROVANTE DE SANGRIA DE CAIXA[\s\S]*Autorizado por: senha do restaurante[\s\S]*10,00[\s\S]*deposito do dia/, "comprovante de sangria");
     assert.equal(paperOut.includes(STORE_PASS), false);
     await synced();
-    const remote = (await api("/cash-register/?status=open&page_size=50", "admin")).results.find((x) => x.opened_by_name === "Maria Santos");
+    const remote = (await api("/cash-register/?status=open&page_size=50", "admin")).results.find((x) => opened.includes(x.id));
     const mov = (await api(`/cash-register/${remote.id}/`, "admin")).movements.find((m) => Number(m.amount) === -10);
     assert.equal(mov?.status, "approved", JSON.stringify(mov));
     const before = paper.length;
@@ -319,6 +363,8 @@ try {
   });
   await step("cancelamento pela tela só com a senha do restaurante: errada não toca a SEFAZ; certa estorna no StarChef", async () => {
     await storePassword(STORE_PASS);
+    await app.js("window.starchef.catalog.sync()");
+    await app.until("window.starchef.session.current().then((r) => r.data.cashPassword)", "hash da senha chegou"); // sem ele o cancelamento fica travado
     const button = (text) => app.js(`[...document.querySelectorAll('[data-dialog] button')].find((b) => b.textContent.trim() === '${text}').click()`);
     await app.key("F2");
     await app.until("document.querySelectorAll('[data-sale]').length === 4", "lista única: pedidos da loja com as vendas daqui, sem repetir");
@@ -350,7 +396,7 @@ try {
     assert.deepEqual([r.path, r.error], [xmlDir, null]);
     const now = new Date(), day = join(xmlDir, `${String(now.getMonth() + 1).padStart(2, "0")}${now.getFullYear()}`, String(now.getDate()));
     const files = () => (existsSync(day) ? readdirSync(day) : []);
-    const done = (await info()).documents.filter((d) => ["authorized", "cancelled"].includes(d.status)).length;
+    const done = (await allDocs()).filter((d) => ["authorized", "cancelled"].includes(d.status)).length;
     assert.ok(files().filter((f) => f.endsWith("-nfe.xml")).length >= done, JSON.stringify(files()));
     assert.match(readFileSync(join(day, files().find((f) => f.endsWith("-nfe.xml"))), "utf8"), /<nfeProc>[\s\S]*<protNFe>/, "o XML com o protocolo (o da SEFAZ simulada é resumido)");
     await app.scan("7891000200209");
@@ -384,6 +430,8 @@ try {
 } finally {
   if (storeId) await storePassword("").catch(() => undefined); // o backend de teste volta como estava
   if (app) await app.kill();
+  const mine = await adminJson("GET", "/cash-stations/?page_size=100").then((r) => (r.results ?? []).filter((x) => (x.current_session?.opened_at ?? "") >= startedAt).map((x) => x.current_session.id)).catch(() => []);
+  for (const id of new Set([...opened, ...mine])) await adminJson("POST", `/cash-register/${id}/force-release/`, { reason: "fim do teste real" }).catch(() => undefined);
   printer.close();
   comm.stop();
   await sleep(800);

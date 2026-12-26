@@ -46,11 +46,11 @@ function toRow(raw: unknown, restaurantId: string): Row | null {
 
 const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
-async function download(api: ApiClient, restaurantId: string): Promise<unknown[]> {
+async function download(api: ApiClient, restaurantId: string, left = 2): Promise<unknown[]> {
   const all = new Map<string, unknown>();
   let expected = 0;
   for (let page = 1; page <= 500; page++) {
-    const q = new URLSearchParams({ restaurant: restaurantId, is_active: "true", page_size: "100", ordering: "created_at", page: String(page) });
+    const q = new URLSearchParams({ restaurant: restaurantId, is_active: "true", page_size: "100", ordering: "created_at,name", page: String(page) });
     const d = (await api.request("GET", `/menu/products/?${q}`)) as Record<string, unknown>;
     if (!Array.isArray(d.results) || typeof d.count !== "number") throw new DomainError("Resposta inesperada do catálogo.");
     expected = d.count;
@@ -58,7 +58,10 @@ async function download(api: ApiClient, restaurantId: string): Promise<unknown[]
     if (!d.next) break;
   }
   // Paginação por posição: se o cadastro mudou no meio, uma linha pode ter escapado. Não aplica lista incompleta.
-  if (all.size !== expected) throw new DomainError("O catálogo mudou durante a leitura. Tentando de novo em instantes.");
+  if (all.size !== expected) {
+    if (left > 0) return download(api, restaurantId, left - 1);
+    throw new DomainError("O catálogo mudou durante a leitura. Sincronize de novo em instantes (Ctrl + R).");
+  }
   return [...all.values()];
 }
 
@@ -95,7 +98,9 @@ export function findProduct(h: Handle, code: string): Product | null {
   const text = String(code).trim().slice(0, 64);
   if (!text) return null;
   for (const field of ["ean", "code"] as const) {
-    const rows = h.raw.prepare(`SELECT * FROM products WHERE ${field} = ? AND counter = 1 LIMIT 2`).all(text) as DbRow[];
+    // `<> ''` repetido: os índices de EAN e de código são só dos preenchidos, e com o valor num parâmetro o SQLite não
+    // sabe que ele não é vazio — sem isso, cada leitura do leitor percorria o cadastro inteiro.
+    const rows = h.raw.prepare(`SELECT * FROM products WHERE ${field} = ? AND ${field} <> '' AND counter = 1 LIMIT 2`).all(text) as DbRow[];
     if (rows.length > 1) throw new DomainError(`Código ${text} está em mais de um produto. Corrija o cadastro.`);
     if (rows[0]) return toProduct(rows[0]);
   }

@@ -14,6 +14,9 @@ with tenant_context(loja.account):
         p.save()
     c = FiscalConfig.all_objects.get(restaurant=loja, document_model="65")
     c.cnpj, c.ie, c.address_number, c.district = "11222333000181", "11111111", "1000", "Copacabana"
-    c.csc_id, c.offline_contingency = "1", True
+    c.csc_id, c.csc_token, c.offline_contingency = "1", "CSC-DE-TESTE-0123456789", True  # CSC fictício: o PDV o recebe pela rota desktop-csc
     c.save()
+    # StarChef 3.2+: o perfil fiscal só vale nas lojas vinculadas a ele; sem o vínculo o PDV não recebe o perfil padrão
+    if c.default_profile_id and hasattr(c.default_profile, "restaurants"):
+        c.default_profile.restaurants.add(loja)
 print("dados de teste ok:", ", ".join(EANS))

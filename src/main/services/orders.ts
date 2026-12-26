@@ -2,7 +2,7 @@
 import type { OrderDetail, OrderList, OrderSummary } from "../../shared/ipc.ts";
 import { decimalToCents } from "../backend/catalog.ts";
 import { type Ctx, isOffline, LocalOnly, online } from "./commands.ts";
-import { DomainError, nowIso } from "./common.ts";
+import { audit, DomainError, nowIso } from "./common.ts";
 
 type Obj = Record<string, unknown>;
 const str = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
@@ -27,15 +27,35 @@ const fold = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").t
 const localDay = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "" : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const brief = ({ id, number, type, status, payment, totalCents, customer, command, table, at, note }: OrderDetail): OrderSummary => ({ id, number, type, status, payment, totalCents, customer, command, table, at, note });
 
-/** Os últimos 100 pedidos da loja, guardados aqui para consultar sem rede. */
-export async function refreshOrders(c: Ctx): Promise<OrderDetail[]> {
+/**
+ * Venda deste terminal cancelada direto no StarChef (o caminho da loja sem senha do restaurante): passa a constar
+ * cancelada aqui também, senão a gaveta esperada e o relatório do caixa seguiriam contando o dinheiro devolvido.
+ * Devolve as vendas que mudaram (a rede da loja reabre os itens de comanda que elas tinham cobrado).
+ */
+export function settleCancelled(c: Pick<Ctx, "h" | "operatorId">, orders: OrderDetail[]): string[] {
+  if (!c.h.raw.open) return [];
+  const q = c.h.raw.prepare("UPDATE sales SET status='cancelled', cancelled_at=?, cancel_reason=? WHERE id=? AND status='completed'");
+  const out: string[] = [];
+  c.h.raw.transaction(() => {
+    for (const o of orders) {
+      if (o.status !== "cancelled" || !/^[0-9a-f-]{32,36}$/i.test(o.id)) continue;
+      const why = `cancelada no StarChef${o.cancelReason ? `: ${o.cancelReason}` : ""}`.slice(0, 250);
+      if (q.run(o.cancelledAt || nowIso(), why, o.id).changes) { audit(c.h.db, "sale.cancelled", "sale", o.id, why, c.operatorId); out.push(o.id); }
+    }
+  })();
+  return out;
+}
+
+/** Os últimos 100 pedidos da loja, guardados aqui para consultar sem rede. `onCancelled`: venda daqui cancelada no StarChef. */
+export async function refreshOrders(c: Ctx, onCancelled?: (saleId: string) => void): Promise<OrderDetail[]> {
   const d = (await c.api.request("GET", `/orders/?${new URLSearchParams({ restaurant: c.restaurantId, page_size: String(KEEP), ordering: "-opened_at" })}`)) as { results?: unknown };
   const orders = list(d.results).map(detail);
   keep(c, orders);
+  for (const id of settleCancelled(c, orders)) onCancelled?.(id);
   return orders;
 }
 
-export async function listOrders(c: Ctx, input: { text?: unknown; day?: unknown; pending?: unknown; saved?: unknown }): Promise<OrderList> {
+export async function listOrders(c: Ctx, input: { text?: unknown; day?: unknown; pending?: unknown; saved?: unknown }, onCancelled?: (saleId: string) => void): Promise<OrderList> {
   if (input.saved === true) { const s = saved(c); return { items: s?.orders.map(brief) ?? [], savedAt: s?.at ?? null }; }
   const q = new URLSearchParams({ restaurant: c.restaurantId, page_size: String(KEEP), ordering: "-opened_at" });
   const text = str(input.text).trim().slice(0, 60), day = str(input.day), pending = input.pending === true;
@@ -47,7 +67,7 @@ export async function listOrders(c: Ctx, input: { text?: unknown; day?: unknown;
   }
   if (pending) q.set("payment_pending", "true");
   try {
-    if (!text && !day && !pending) return { items: (await refreshOrders(c)).map(brief), savedAt: null };
+    if (!text && !day && !pending) return { items: (await refreshOrders(c, onCancelled)).map(brief), savedAt: null };
     const d = (await c.api.request("GET", `/orders/?${q}`)) as { results?: unknown };
     return { items: list(d.results).map(summary), savedAt: null };
   } catch (e) {

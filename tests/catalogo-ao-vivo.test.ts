@@ -122,7 +122,7 @@ test("recusado no aperto de mão (o StarChef responde 403 e o cliente só vê 10
   assert.deepEqual(asked, [false, true], "caiu sem abrir: o próximo vai com token novo");
   made[1]!.onopen!();
   made[1]!.onclose!({ code: 1006 }); // abriu e caiu (rede): não precisa de token novo
-  await wait(1100);
+  await wait(2100); // aberto e derrubado logo: a espera segue crescendo (2 s)
   assert.deepEqual(asked, [false, true, false]);
   made[2]!.onopen!();
   await wait(400);

@@ -11,7 +11,7 @@ const PAY_LABEL = { cash: "Dinheiro", pix: "PIX", credit: "Crédito", debit: "D�
 import { claimTef } from "../tef/service.ts";
 import { currentCash, openingWaits } from "./cash.ts";
 import { settleTableSale } from "./tableOrders.ts";
-import { lanHold } from "./commands.ts";
+import { goneFromCommand, lanHold } from "./commands.ts";
 import { delegations, holderOf, rememberPaying } from "../lan/closing.ts";
 import { selfOf } from "../lan/store.ts";
 
@@ -44,6 +44,8 @@ export function completeSale(h: Handle, raw: unknown, operatorId: string | null 
     const byCommand = new Map<string, string[]>();
     for (const i of sale.items) if (i.command && !i.cancelled) byCommand.set(i.command.id, [...(byCommand.get(i.command.id) ?? []), i.command.itemId]);
     for (const [command, ids] of byCommand) { const why = lanHold(h, command, ids); if (why) throw new DomainError(why); }
+    // Com TEF já aprovado o dinheiro saiu do cartão: a venda grava e, recusada lá, fica na F9 (como sempre).
+    if (!sale.payments.some((p) => p.tefId)) for (const [command, ids] of byCommand) if (goneFromCommand(h, command, ids)) throw new DomainError("Há item na venda que não está mais na comanda (cobrado ou cancelado em outro lugar): retire os itens da comanda e inclua de novo.");
     if (sale.coupon && sale.coupon.key !== couponKey(sale)) throw new DomainError("A venda mudou depois do cupom. Aplique o cupom de novo no pagamento.");
     // O StarChef recusa desconto sem gerente: recusar aqui evita uma venda que nunca seria aceita lá.
     if (tt.discounts > 0 && !canDiscount && !approved) throw new DomainError("Desconto precisa da senha do restaurante ou de um gerente. Aplique o desconto de novo para pedir a senha.");
@@ -121,5 +123,22 @@ export function loadSale(h: Handle, saleId: string): Sale | null {
   const pays = h.db.select().from(t.payments).where(eq(t.payments.saleId, saleId)).all();
   const restored = parseSale({ id: s.id, ...(s.feeBp > 0 ? { fee: { bp: s.feeBp, on: true } } : {}), document: s.document, customerName: null, lastItemId: null,
     items: items.map((i) => ({ ...i, cancelled: i.cancelled === 1, options: i.options ? JSON.parse(i.options) : null })), payments: pays.map((p) => ({ id: p.id, method: p.method, amountCents: p.amountCents, reference: p.reference, tefId: p.tefId })) });
-  return s.couponCode && s.couponCents > 0 ? { ...restored, coupon: { code: s.couponCode, cents: s.couponCents, name: "", key: couponKey(restored) } } : restored;
+  const full = withContext(h, restored);
+  return s.couponCode && s.couponCents > 0 ? { ...full, coupon: { code: s.couponCode, cents: s.couponCents, name: "", key: couponKey(full) } } : full;
+}
+
+/**
+ * Cliente, entrega, mesa e comandas da venda: as tabelas não guardam, mas o que foi para a fila de envio sim. Sem isto o
+ * recibo da entrega saía como BALCAO, sem cliente nem endereço, e a nota refeita (ou emitida pelo "sim" do "Imprimir a
+ * NFC-e?") perdia o destinatário e a entrega. Envio já esvaziado (mais de 90 dias): vale o que as tabelas têm.
+ */
+function withContext(h: Handle, sale: Sale): Sale {
+  const row = h.raw.prepare("SELECT payload p FROM sync_outbox WHERE event_type='sale.completed' AND entity_id=? ORDER BY seq LIMIT 1").get(sale.id) as { p: string } | undefined;
+  if (!row) return sale;
+  try {
+    const p = JSON.parse(row.p) as { service?: unknown; table?: unknown; items?: { id?: string; command?: unknown }[] };
+    const command = new Map((p.items ?? []).filter((i) => i.id && i.command).map((i) => [i.id!, i.command]));
+    return parseSale({ ...sale, ...(p.service ? { service: p.service } : {}), ...(p.table ? { table: p.table } : {}),
+      items: sale.items.map((i) => (command.has(i.id) ? { ...i, command: command.get(i.id) } : i)) });
+  } catch { return sale; }
 }

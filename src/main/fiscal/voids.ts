@@ -18,7 +18,7 @@ export function voidOf(h: Handle, environment: string, series: number, number: n
   return r?.s ?? null;
 }
 
-type Candidate = VoidCandidate & { year: number };
+type Candidate = VoidCandidate;
 export function candidates(h: Handle, environment: string): Candidate[] {
   const out: Candidate[] = [];
   for (const { series } of h.raw.prepare("SELECT DISTINCT series FROM fiscal_documents WHERE environment=? AND number IS NOT NULL ORDER BY series").all(environment) as { series: number }[]) {

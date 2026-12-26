@@ -110,6 +110,8 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
   const [qty, setQty] = useState(""); // vazio: 1 unidade, ou pesar o produto por kg
   const [choosing, setChoosing] = useState<Product | null>(null);
   const [weighing, setWeighing] = useState<{ product: Product; options: ItemOptions | null } | null>(null);
+  // A balança não respondeu e o operador vai digitar o peso: o produto (e a variação) escolhido espera o Enter.
+  const [manual, setManual] = useState<{ product: Product; options: ItemOptions | null } | null>(null);
   const weighed = useMemo(() => (weighing?.options ? { ...weighing.product, ...configure(weighing.product, weighing.options) } : weighing?.product ?? null), [weighing]);
   const qtyInput = useRef<HTMLInputElement>(null);
   const productInput = useRef<HTMLInputElement>(null);
@@ -121,7 +123,9 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const seq = useRef(0); // resposta de uma consulta antiga não sobrescreve a atual
+  const seq = useRef(0); // resposta de uma consulta antiga da lista não sobrescreve a atual
+  // A comanda aberta tem o seu: a lista que relê por um aviso da rede no meio da abertura descartava a comanda (Enter sem efeito)
+  const cmdSeq = useRef(0);
 
   const call = useCallback(async <T,>(p: Promise<Answer<T>>): Promise<T | null> => {
     setBusy(true);
@@ -142,21 +146,34 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
     const d = await call(window.starchef.commands.tables());
     if (d && n === seq.current) setTables(byNumber(d));
   }, [call]);
-  const openCommand = useCallback(async (id: string) => {
-    const n = ++seq.current;
-    const d = await call(window.starchef.commands.items(id));
-    if (!d || n !== seq.current) return;
+  const marks = useRef({ current, picked });
+  marks.current = { current, picked };
+  /** `quiet`: releitura por aviso da rede — sem "ocupado" e sem apagar a mensagem de erro que o operador está lendo. */
+  const openCommand = useCallback(async (id: string, quiet = false) => {
+    const n = ++cmdSeq.current;
+    const d = quiet
+      ? await window.starchef.commands.items(id).then((r) => (r.ok ? r.data : null), () => null)
+      : await call(window.starchef.commands.items(id));
+    if (!d || n !== cmdSeq.current) return;
+    if (quiet && marks.current.current?.command.id !== id) return; // o operador já saiu dela
+    // Relida depois de lançar, anotar ou cancelar: o que o operador desmarcou (a conta é de outra pessoa) segue desmarcado.
+    const { current: before, picked: marked } = marks.current;
+    const off = new Set(before?.command.id === id ? before.items.filter((i) => i.chargeable && !marked.has(i.id)).map((i) => i.id) : []);
     setCurrent(d);
-    setPicked(new Set(d.items.filter((i) => i.chargeable).map((i) => i.id)));
+    setPicked(new Set(d.items.filter((i) => i.chargeable && !off.has(i.id)).map((i) => i.id)));
   }, [call]);
   useEffect(() => {
     if (!open) return;
-    setTab(start); setCurrent(null); setTable(null); setText(""); setNote(null); setError(null); setMoving(null); setVoiding(null); setWeighing(null); setChoosing(null);
+    setTab(start); setCurrent(null); setTable(null); setText(""); setNote(null); setError(null); setMoving(null); setVoiding(null); setWeighing(null); setManual(null); setChoosing(null); setNoting(null); setProduct(""); setQty("");
     if (start === "tables") void loadTables(); else void loadList();
   }, [open, start, loadList, loadTables]);
 
   // Comanda lançada ou cobrada em outro lugar: a lista ou o mapa de mesas relê na hora (a comanda aberta fica como está).
   useEffect(() => (open && !current && !table ? window.starchef.orders.onChange(() => void (tab === "tables" ? loadTables() : loadList())) : undefined), [open, current, table, tab, loadList, loadTables]);
+  // A comanda aberta travada pela rede (item de outro caixa a caminho do StarChef, reserva, cobrança em outro caixa)
+  // relê sozinha a cada aviso: o aviso some quando o item chega, sem o operador sair e entrar de novo.
+  const stuck = current && (current.command.hold || current.command.lan) ? current.command.id : null;
+  useEffect(() => (open && stuck ? window.starchef.orders.onChange(() => void openCommand(stuck, true)) : undefined), [open, stuck, openCommand]);
 
   const find = async () => {
     const c = await call(window.starchef.commands.find(text));
@@ -169,19 +186,43 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
     if (await act(window.starchef.commands.launch(current.command.id, { productId: p.id, qtyMilli: q, options }), () => `${p.description} lançado.`)) { setProduct(""); setQty(""); }
     launchedAt.current = Date.now();
   };
+  // Enter dado com a busca anterior ainda andando (operador rápido, PC ocupado): fica guardado e roda em seguida, com o
+  // texto novo. Antes era descartado em silêncio e o produto digitado não entrava.
+  const pendingEnter = useRef(false);
+  const [queued, setQueued] = useState(0);
   const submitProduct = async () => {
-    if (working.current || choosing || weighing) return;
+    if (choosing || weighing) return;
+    if (working.current) { pendingEnter.current = true; return; }
     working.current = true;
-    try { await findAndLaunch(); } finally { working.current = false; }
+    try { await findAndLaunch(); } finally {
+      working.current = false;
+      // depois de redesenhar (efeito abaixo): o campo já limpo pelo lançamento não lança de novo
+      if (pendingEnter.current) { pendingEnter.current = false; setQueued((n) => n + 1); }
+    }
   };
+  const submitLatest = useRef(submitProduct);
+  submitLatest.current = submitProduct;
+  useEffect(() => { if (queued) void submitLatest.current(); }, [queued]);
+  /** O texto do campo agora (a busca de um nome espera os cartões: o operador pode ter digitado outro no meio). */
+  const typed = useRef(product);
+  typed.current = product;
   const findAndLaunch = async () => {
+    if (manual && qty.trim()) {
+      const g = parseQty(qty);
+      if (!g) return setError("Peso inválido.");
+      setManual(null);
+      return launch(manual.product, manual.options, g);
+    }
     const code = product.trim();
     if (!code) return;
-    const shown = HAS_LETTER.test(code) ? grid.current?.current(true) : null; // um nome: o destacado da grade, ou o primeiro achado
+    const shown = HAS_LETTER.test(code) ? await grid.current?.firstFor(code) : null; // um nome: o destacado da grade, ou o primeiro achado
+    if (typed.current.trim() !== code) return; // trocou o texto no meio: esta busca não vale mais (nem o "não encontrado")
     if (shown) return choose(shown);
     let p = await call(window.starchef.catalog.find(code));
     if (!p) {
+      if (typed.current.trim() !== code) return;
       const found = (await call(window.starchef.catalog.search(code))) ?? [];
+      if (typed.current.trim() !== code) return;
       if (found.length !== 1) return setError(found.length ? "Mais de um produto: digite o código." : "Produto não encontrado.");
       p = found[0]!;
     }
@@ -215,7 +256,8 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
     const items = current.items.filter((i) => picked.has(i.id) && !taken.has(i.id));
     if (items.length === 0) {
       if (pay && current.items.some((i) => taken.has(i.id))) return onPay(); // já está tudo na venda: só pagar
-      return setError("Escolha ao menos um item que ainda não esteja na venda.");
+      // nada cobrável por causa da comanda (em cobrança em outro caixa, reservar antes...): o motivo, não "escolha um item"
+      return setError(current.command.hold && !current.items.some((i) => i.chargeable) ? current.command.hold : "Escolha ao menos um item que ainda não esteja na venda.");
     }
     const e = onCharge(current.command, items);
     if (e) setError(e); else if (pay) onPay(); else onClose();
@@ -236,7 +278,7 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
     charge(true);
   };
   const sendKitchen = () => current && void act(window.starchef.commands.kitchen(current.command.id), (d) => (d.printed ? "Enviada à cozinha e impressa nas impressoras do setor." : "Enviada à cozinha: sem impressora do setor neste terminal, o StarChef imprime quando receber a rodada."));
-  const back = () => { seq.current++; setCurrent(null); setVoiding(null); setNoting(null); setError(null); void (tab === "tables" ? loadTables() : loadList()); };
+  const back = () => { cmdSeq.current++; setManual(null); setCurrent(null); setVoiding(null); setNoting(null); setError(null); setNote(null); setProduct(""); setQty(""); void (tab === "tables" ? loadTables() : loadList()); };
   const shown = list.filter((c) => show === "all" || c.occupied === (show === "busy"));
   const title = current ? `Comanda ${current.command.number}${current.command.table ? ` — mesa ${current.command.table}` : ""}` : tab === "tables" ? "Mesas" : "Comandas";
   const shownTables = tables.filter((m) => show === "all" || busyTable(m) === (show === "busy"));
@@ -277,13 +319,13 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
         )}
         {current && (() => {
           const live = current.items;
-          const unsent = live.filter((i) => !i.sent).length;
+          const unsent = live.filter((i) => !i.sent && !i.from).length; // o lançado em outro caixa vai à cozinha por lá
           const toCharge = current.items.filter((i) => picked.has(i.id) && !taken.has(i.id));
           return (
             <div className="flex min-h-0 flex-1">
               <div className="flex min-w-0 flex-1 flex-col gap-2 p-3">
                 <div className="grid shrink-0 grid-cols-[1fr_90px_auto] gap-2">
-                  <Input ref={productInput} autoFocus data-search aria-label="Produto da comanda" placeholder="Código, nome ou leitor — filtra os cartões" value={product} autoComplete="off" onChange={(e) => setProduct(e.target.value)} onKeyDown={enter} />
+                  <Input ref={productInput} autoFocus data-search aria-label="Produto da comanda" placeholder="Código, nome ou leitor — filtra os cartões" value={product} autoComplete="off" onChange={(e) => { setProduct(e.target.value); setManual(null); }} onKeyDown={enter} />
                   <Input ref={qtyInput} aria-label="Quantidade da comanda" placeholder="Qtd / kg" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} onKeyDown={enter} />
                   <Button loading={busy} onClick={() => void submitProduct()}>Lançar</Button>
                 </div>
@@ -318,7 +360,7 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
                             {i.late && <Tag tone="warning">Conferir: chegou durante a cobrança</Tag>}
                             {!i.sent && !i.from && <button type="button" aria-label={`Observação de ${i.description}`} title="Observação (só antes de ir para a cozinha)" onClick={() => setNoting(noting?.item.id === i.id ? null : { item: i, text: i.note })}
                               className="ml-auto inline-grid size-7 place-items-center rounded-md text-muted hover:bg-hover hover:text-strong"><i className="pi pi-pencil" /></button>}
-                            <button type="button" aria-label={`Cancelar ${i.description}`} title={i.from ? `Cancele no ${i.from}` : "Cancelar item"} disabled={i.waiting || !!i.from} onClick={() => setVoiding(i)}
+                            <button type="button" aria-label={`Cancelar ${i.description}`} title={i.from ? `Cancele no ${i.from}` : "Cancelar item"} disabled={!!i.from} onClick={() => setVoiding(i)}
                               className={cx(i.sent && "ml-auto", "inline-grid size-7 place-items-center rounded-md text-muted hover:bg-danger-subtle hover:text-danger-text disabled:opacity-40")}><i className="pi pi-trash" /></button>
                           </span>
                         </span>
@@ -342,7 +384,7 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
                     <span className="text-[12.5px] text-muted">{live.length} {live.length === 1 ? "item" : "itens"} · a cobrar</span>
                     <strong className="num text-[22px] font-extrabold text-strong">{brl(toCharge.reduce((a, i) => a + i.totalCents, 0))}</strong>
                   </div>
-                  <Button variant="secondary" icon="pi pi-send" data-action="send-to-kitchen" title="Confirma os itens lançados e imprime nas impressoras de cada setor (também sem internet)" disabled={unsent === 0} onClick={sendKitchen}>
+                  <Button variant="secondary" icon="pi pi-send" data-action="send-to-kitchen" title="Confirma os itens lançados e imprime nas impressoras de cada setor (também sem internet)" disabled={busy || unsent === 0} onClick={sendKitchen}>
                     Enviar à cozinha{unsent > 0 && ` (${unsent})`} <Kbd className="text-inherit">{keyOf("send-to-kitchen")}</Kbd>
                   </Button>
                   <span className="grid grid-cols-[auto_1fr] gap-2">
@@ -366,7 +408,7 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
         }} />
       <OptionsDialog product={choosing} initial={null} onClose={() => setChoosing(null)} onConfirm={(o) => { const p = choosing!; setChoosing(null); void launch(p, o); }} />
       <WeighDialog product={weighed} base={weighing?.product ?? null} onClose={() => setWeighing(null)} onWeight={(p, grams) => void launch(p, weighing?.options ?? null, grams)}
-        onManual={() => { setWeighing(null); setNote("Digite o peso em kg e tecle Enter."); setTimeout(() => qtyInput.current?.focus()); }} />
+        onManual={() => { if (weighing) setManual(weighing); setWeighing(null); setNote(`Digite o peso de ${weighing?.product.description ?? "produto"} em kg e tecle Enter.`); setTimeout(() => qtyInput.current?.focus()); }} />
     </>
   );
 }

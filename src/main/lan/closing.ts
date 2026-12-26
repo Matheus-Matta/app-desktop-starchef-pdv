@@ -23,7 +23,7 @@
  */
 import type { Handle } from "../database/index.ts";
 import { nowIso } from "../services/common.ts";
-import type { LanEvent } from "./store.ts";
+import { type LanEvent, prunedSlots } from "./store.ts";
 
 /** O grupo: quem são os membros e como perguntar a cada um (o próprio caixa responde direto, sem rede). */
 export type Net = {
@@ -180,6 +180,7 @@ export function answer(h: Handle, body: Record<string, unknown>, accept?: (event
   if (body.t === "prepare" && key && typeof body.b === "string") return onPrepare(h, key, body.b);
   if (body.t === "accept" && key && typeof body.b === "string") return onAccept(h, key, body.b, body.value);
   if (body.t === "learn" && key) { onLearn(h, key, body.value); return { ok: true }; }
+  if (body.t === "slots" && typeof body.command === "string") return missing(h, body.command, body.have);
   if (body.t === "decisions" && Array.isArray(body.list)) {
     for (const d of body.list as { key?: unknown; value?: unknown }[]) if (typeof d.key === "string" && /^(res|out|rea):.+:\d+$/.test(d.key)) onLearn(h, d.key, d.value);
     return { ok: true };
@@ -207,6 +208,28 @@ const majority = (n: number) => Math.floor(n / 2) + 1;
 
 type Promise1 = { ok: boolean; accepted?: string | null; value?: unknown; decided?: unknown; promised?: string; events?: LanEvent[] };
 
+/** Com a maioria já respondida, quanto ainda se espera pelos outros (o colega sem energia ainda parece conectado). */
+const GRACE_MS = 250;
+
+/**
+ * Pergunta a todos e junta as respostas. Termina quando todos responderam, quando `final` reconhece uma resposta que
+ * encerra o assunto, ou `GRACE_MS` depois de `enough` — quem protege o dinheiro é a maioria, não a resposta de todos.
+ */
+function gather<T>(net: Net, members: string[], body: Record<string, unknown>, enough: (got: T[]) => boolean, final: (r: T) => boolean = () => false): Promise<T[]> {
+  return new Promise((resolve) => {
+    const got: T[] = [];
+    let left = members.length, timer: NodeJS.Timeout | null = null;
+    const end = () => { if (timer) clearTimeout(timer); resolve([...got]); };
+    for (const m of members) void net.ask(m, body).catch(() => null).then((r) => {
+      left--;
+      if (r) got.push(r as T);
+      if (!left || (r && final(r as T))) return end();
+      if (!timer && enough(got)) timer = setTimeout(end, GRACE_MS);
+    });
+  });
+}
+const isDecided = (r: Promise1) => r.decided !== undefined && r.decided !== null;
+
 export type Decision = { decided: unknown } | { fail: "quorum" | "contention" | "open" };
 
 /**
@@ -220,8 +243,8 @@ export async function decide(h: Handle, net: Net, key: string, propose?: (promis
   let round = roundOf(row(h, key)?.promised) + 1;
   for (let attempt = 0; attempt < 6; attempt++) {
     const b = ballot(round, net.self);
-    const p1 = (await Promise.all(members.map((m) => net.ask(m, { t: "prepare", key, b })))).filter(Boolean) as Promise1[];
-    const done = p1.find((r) => r.decided !== undefined && r.decided !== null);
+    const p1 = await gather<Promise1>(net, members, { t: "prepare", key, b }, (g) => g.filter((r) => r.ok).length >= need, isDecided);
+    const done = p1.find(isDecided);
     if (done) { onLearn(h, key, done.decided); return { decided: done.decided }; }
     const ok = p1.filter((r) => r.ok);
     if (ok.length < need) {
@@ -233,8 +256,8 @@ export async function decide(h: Handle, net: Net, key: string, propose?: (promis
     const prior = ok.filter((r) => r.accepted).sort((a, c) => (a.accepted! < c.accepted! ? 1 : -1))[0];
     if (!prior && !propose) return { fail: "open" };
     const value = prior ? prior.value : propose!(ok);
-    const p2 = (await Promise.all(members.map((m) => net.ask(m, { t: "accept", key, b, value })))).filter(Boolean) as Promise1[];
-    const decidedByOther = p2.find((r) => r.decided !== undefined && r.decided !== null);
+    const p2 = await gather<Promise1>(net, members, { t: "accept", key, b, value }, (g) => g.filter((r) => r.ok).length >= need, isDecided);
+    const decidedByOther = p2.find(isDecided);
     if (decidedByOther) { onLearn(h, key, decidedByOther.decided); return { decided: decidedByOther.decided }; }
     if (p2.filter((r) => r.ok).length >= need) {
       onLearn(h, key, value);
@@ -251,6 +274,68 @@ export async function decide(h: Handle, net: Net, key: string, propose?: (promis
 
 export type ReserveResult = { ok: true; slot: number; items: LanEvent[] } | { ok: false; reason: string; holder?: string };
 
+/** Quantas decisões vão numa resposta (o cartão usado o mês inteiro tem centenas de vezes; o quadro da rede tem limite). */
+const PAGE = 200;
+
+/**
+ * As vezes que este caixa já tem completas (reserva e desfecho), em faixas [de, até]; as reabertas que conhece; e as que a
+ * limpeza tirou daqui (`pruned`), que ele não quer de volta.
+ */
+function complete(h: Handle, command: string): { ranges: [number, number][]; reopened: number[]; pruned: [number, number][]; reserved: number[] } {
+  const ranges: [number, number][] = [], reopened: number[] = [], reserved: number[] = [];
+  for (const s of slots(h, command)) {
+    if (s.reopened) reopened.push(s.k);
+    if (s.reservation && !s.outcome) reserved.push(s.k); // a reserva já está aqui: sem isto voltaria em toda página
+    if (!s.reservation || !s.outcome) continue;
+    const last = ranges.at(-1);
+    if (last && last[1] === s.k - 1) last[1] = s.k; else ranges.push([s.k, s.k]);
+  }
+  return { ranges, reopened, pruned: prunedSlots(h, command), reserved };
+}
+
+/** O que este caixa sabe da comanda e quem perguntou (`have`) não tem: as decisões, e as chaves aceitas ainda sem decisão. */
+function missing(h: Handle, command: string, have: unknown) {
+  const x = (have ?? {}) as { ranges?: unknown; reopened?: unknown; pruned?: unknown; reserved?: unknown };
+  const ranges = (Array.isArray(x.ranges) ? x.ranges : []) as [number, number][], reopened = new Set(Array.isArray(x.reopened) ? x.reopened : []);
+  const reserved = new Set(Array.isArray(x.reserved) ? x.reserved : []);
+  const pruned = (Array.isArray(x.pruned) ? x.pruned : []).filter((r): r is [number, number] => Array.isArray(r) && Number.isSafeInteger(r[0]) && Number.isSafeInteger(r[1]));
+  const within = (list: [number, number][], k: number) => list.some(([a, b]) => k >= a && k <= b);
+  const rows = (h.raw.prepare("SELECT key, decided FROM lan_paxos WHERE command=? AND (decided IS NOT NULL OR accepted IS NOT NULL)").all(command) as { key: string; decided: string | null }[])
+    .filter((r) => { const k = slotOf(r.key); return !within(pruned, k) && (r.key.startsWith("rea:") ? !reopened.has(k) : !within(ranges, k) && !(r.key.startsWith("res:") && reserved.has(k))); })
+    .sort((a, b) => slotOf(a.key) - slotOf(b.key));
+  const decided = rows.filter((r) => r.decided);
+  return { ok: true, decided: decided.slice(0, PAGE).map((r) => ({ key: r.key, value: parse(r.decided) })), open: rows.filter((r) => !r.decided).map((r) => r.key), more: decided.length > PAGE };
+}
+
+/**
+ * Põe este caixa em dia com tudo o que o grupo decidiu sobre a comanda, antes de reservar. Quem ficou fora pode conhecer
+ * a vez 5 e não a 3: sem fechar o buraco, os itens pagos na 3 pareceriam em aberto e seriam cobrados de novo. Pergunta a
+ * todos; com a maioria respondendo, toda decisão tomada aparece (quem a aceitou está entre eles) — a aceita e ainda não
+ * aprendida por ninguém é terminada aqui. false = sem a maioria.
+ */
+async function catchUp(h: Handle, net: Net, command: string): Promise<boolean> {
+  type Reply = { decided?: { key: string; value: unknown }[]; open?: string[]; more?: boolean };
+  const members = net.members(), open = new Set<string>();
+  const valid = (key: unknown): key is string => typeof key === "string" && /^(res|out|rea):.+:\d+$/.test(key) && commandOf(key) === command;
+  for (let page = 0; ; page++) {
+    const have = complete(h, command);
+    const replies = await gather<Reply>(net, members, { t: "slots", command, have }, (g) => g.length >= majority(members.length));
+    if (replies.length < majority(members.length)) return false;
+    for (const r of replies) {
+      for (const d of r.decided ?? []) if (valid(d.key)) onLearn(h, d.key, d.value);
+      for (const k of r.open ?? []) if (valid(k)) open.add(k);
+    }
+    if (!replies.some((r) => r.more)) break;
+    if (page >= 50) return false; // não pode continuar com um buraco
+  }
+  for (const key of open) {
+    if (row(h, key)?.decided) continue;
+    const r = await decide(h, net, key);
+    if ("fail" in r && r.fail === "quorum") return false;
+  }
+  return true;
+}
+
 /**
  * Reserva a comanda para este caixa cobrar (a tentativa `attempt`). Devolve os itens que entram na cobrança — os
  * aceitos pela loja e ainda não cobrados. `accept`: guarda localmente os eventos que vieram nas promessas (assinados).
@@ -258,6 +343,7 @@ export type ReserveResult = { ok: true; slot: number; items: LanEvent[] } | { ok
 export async function reserve(h: Handle, net: Net, command: string, attempt: string, accept: (events: LanEvent[]) => void): Promise<ReserveResult> {
   const members = net.members(), quorum = `sem a maioria dos caixas da loja (${Math.floor(members.length / 2) + 1} de ${members.length})`;
   for (let tries = 0; tries < 8; tries++) {
+    if (!(await catchUp(h, net, command))) return { ok: false, reason: quorum };
     const all = slots(h, command);
     // Toda vez anterior tem de ter desfecho conhecido AQUI: o "paga" que este caixa não aprendeu deixaria os itens dela
     // parecendo em aberto (e cobrados de novo). Recupera do grupo; não decidido em lugar nenhum = ainda em cobrança.
@@ -310,7 +396,13 @@ export function unfinishedPaid(h: Handle, _self?: string): { command: string; sl
 export function rememberPaying(h: Handle, entry: { command: string; slot: number; sale: string; items?: string[]; at?: string } | null, done?: { command: string; slot: number }) {
   const raw = h.raw.prepare("SELECT value v FROM settings WHERE key='lan.paying'").get() as { v: string } | undefined;
   let list = parse<{ command: string; slot: number; sale: string; items?: string[]; at?: string }[]>(raw?.v ?? null) ?? [];
-  if (entry) list = [...list.filter((x) => !(x.command === entry.command && x.slot === entry.slot)), entry];
+  if (entry) {
+    // Duas vendas na mesma vez (a conta dividida, antes de o grupo saber da primeira): a vez termina paga com os itens das
+    // duas. A segunda por cima da primeira deixaria os itens dela como não cobrados nos outros caixas.
+    const before = list.find((x) => x.command === entry.command && x.slot === entry.slot && x.sale !== entry.sale);
+    const both = before && { ...before, at: entry.at ?? before.at, items: before.items && entry.items ? [...new Set([...before.items, ...entry.items])] : undefined };
+    list = [...list.filter((x) => !(x.command === entry.command && x.slot === entry.slot)), both || entry];
+  }
   if (done) list = list.filter((x) => !(x.command === done.command && x.slot === done.slot));
   h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('lan.paying',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").run(JSON.stringify(list), nowIso());
 }
@@ -344,6 +436,9 @@ export async function reopen(h: Handle, net: Net, command: string, slot: number,
 
 /** Comandas reservadas por este caixa e ainda sem desfecho (sair do app as deixa "em cobrança" para os colegas). */
 export function heldBy(h: Handle, self: string): number {
-  const commands = (h.raw.prepare("SELECT DISTINCT command FROM lan_paxos WHERE key LIKE 'res:%' AND decided IS NOT NULL").all() as { command: string }[]).map((r) => r.command);
+  // Só as comandas com uma reserva sem desfecho (a bandeja pergunta a cada 20 s): ler todas as decisões de 30 dias de todas
+  // as comandas levava 40 ms. O desfecho ilegível não conta como desfecho, como em `slots`.
+  const commands = (h.raw.prepare(`SELECT DISTINCT r.command FROM lan_paxos r WHERE r.key LIKE 'res:%' AND r.decided IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM lan_paxos o WHERE o.key = 'out:' || substr(r.key, 5) AND json_valid(o.decided) AND o.decided <> 'null')`).all() as { command: string }[]).map((r) => r.command);
   return commands.filter((c) => holderOf(h, c)?.holder === self).length;
 }

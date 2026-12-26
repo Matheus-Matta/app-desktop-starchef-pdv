@@ -47,7 +47,11 @@ export function extract(zip: Buffer, dest: string): number {
     if (zip.readUInt32LE(e.offset) !== LOCAL) throw new Error("Zip corrompido.");
     const start = e.offset + 30 + zip.readUInt16LE(e.offset + 26) + zip.readUInt16LE(e.offset + 28);
     const raw = zip.subarray(start, start + e.compressed);
-    const data = e.method === 8 ? inflateRawSync(raw) : raw;
+    let data: Buffer;
+    try {
+      // nunca mais do que o anunciado: um arquivo que infla além disso é recusado antes de ocupar a memória
+      data = e.method === 8 ? inflateRawSync(raw, { maxOutputLength: Math.max(1, e.size) }) : raw;
+    } catch { throw new Error(`Arquivo incompleto no zip: ${e.name}`); }
     if (data.length !== e.size) throw new Error(`Arquivo incompleto no zip: ${e.name}`);
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, data);

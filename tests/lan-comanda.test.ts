@@ -49,14 +49,14 @@ test("sem internet: o prato pesado no PDV 01 aparece na comanda deste caixa e el
   r.plate();
   const { command, items } = await C.commandItems(r.c, ID);
   assert.deepEqual(items.map((i) => [i.id, i.from ?? null, i.chargeable, i.totalCents]), [["bebida", null, false, 800], ["prato", "PDV 01", false, 5194]]);
-  assert.match(command.hold!, /Há 1 item lançado em PDV 01 que este caixa ainda não tem/);
+  assert.match(command.hold!, /Há 1 item lançado em PDV 01 que o StarChef ainda não tem: toque em Reservar/);
   const card = (await C.listCommands(r.c, {})).find((x) => x.id === ID)!;
   assert.deepEqual([card.items, card.totalCents], [2, 5994], "a lista mostra o total com o prato: R$ 59,94");
 
   // A venda que tentasse cobrar só a bebida é recusada ao gravar (mesmo que a tela fosse contornada)
   openCash(r.h, { openingCents: 0, stationId: "x", operatorId: "u" });
   const sale = addPayment(addItem(newSale("v1"), { productId: "p", code: "1", description: "Bebida", unit: "UN", unitCents: 800, command: { id: ID, itemId: "bebida", label: "150" } }, "i"), "cash", 800, "pg");
-  assert.throws(() => completeSale(r.h, sale, "u"), /PDV 01 que este caixa ainda não tem/);
+  assert.throws(() => completeSale(r.h, sale, "u"), /PDV 01 que o StarChef ainda não tem/);
 });
 
 test("com internet, o prato ainda só no PDV 01 também segura; chegou ao StarChef, cobra normal e sem duplicar", async () => {
@@ -159,4 +159,20 @@ test("o lançado aqui sem internet aparece como 'salvo neste caixa' e, aceito pe
   answer(r.h, { t: "acked", by: "a-pdv01", list: [{ origin: "b-pdv02", seq: ev!.seq }] });
   d = await C.commandItems(r.c, ID);
   assert.equal(d.items[0]!.lan, "store", "2 de 2 caixas: confirmado na loja");
+});
+
+test("a cópia das comandas ficou atrás da rede (aviso ao vivo não chegou): o caixa sabe que precisa baixar, e depois não pede mais", async () => {
+  const r = rig(), keyOf = (id: string) => (id === "a-pdv01" ? edPublic(r.pdv01.me.publicKey) : null);
+  await C.refreshCommands(r.c);
+  r.plate();
+  assert.equal(C.copyBehindLan(r.h), false, "ainda só no PDV 01: baixar não traria nada");
+  r.pdv01.h.raw.prepare("UPDATE sync_outbox SET status='sent'").run();
+  acceptRemote(r.h, captureOwn(r.pdv01.h, r.pdv01.me), keyOf);
+  assert.equal(C.copyBehindLan(r.h), true, "já está no StarChef e a cópia não tem");
+  const local = C.local(r.c);
+  assert.ok((await C.commandItems(local, ID)).command.hold, "até baixar, não cobra");
+  r.b.server = [{ id: "prato", product: "kilo", product_name: "Refeição por Kilo", quantity: "0.650", unit_price: "79.90", total_price: "51.94", status: "pending" }];
+  await C.refreshCommands(r.c);
+  assert.equal(C.copyBehindLan(r.h), false);
+  assert.equal((await C.commandItems(local, ID)).command.hold, undefined, "baixou: cobra");
 });

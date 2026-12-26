@@ -9,7 +9,7 @@ export type SalePayload = { id: string; number?: number; cashSessionId?: string;
 export class Hold extends Error {}
 export class Refused extends Error {}
 
-export const money = (c: number) => `${Math.floor(c / 100)}.${String(c % 100).padStart(2, "0")}`;
+export const money = (c: number) => `${c < 0 ? "-" : ""}${Math.floor(Math.abs(c) / 100)}.${String(Math.abs(c) % 100).padStart(2, "0")}`;
 const qty = (m: number) => (m % 1000 === 0 ? String(m / 1000) : `${Math.floor(m / 1000)}.${String(m % 1000).padStart(3, "0")}`);
 
 /** Os itens da venda (sem os de comanda, que vão como anotação) no formato do `/orders/submit/`. */

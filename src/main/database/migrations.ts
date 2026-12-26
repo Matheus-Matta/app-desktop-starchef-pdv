@@ -471,4 +471,35 @@ ALTER TABLE lan_events ADD COLUMN acked INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE lan_acks (origin TEXT NOT NULL, seq INTEGER NOT NULL, member TEXT NOT NULL, PRIMARY KEY (origin, seq, member));
 `,
   },
+  {
+    version: 24,
+    name: "indices-das-notas-abertas",
+    sql: `
+-- Só as notas que ainda faltam: as conferências que rodam a cada 15 s não percorrem mais as notas de anos.
+-- A pasta dos XMLs (fiscal/folder.ts): com 60 mil notas, achar as que faltam copiar lia o XML de todas (xml_saved
+-- fica depois dele na linha) e segurava o processo principal 1,7 s a cada venda e a cada 15 s. A condição é a MESMA
+-- de WANTED em folder.ts: mudou lá, muda aqui (numa migração nova).
+CREATE INDEX ix_fiscal_xml_todo ON fiscal_documents(id) WHERE access_key IS NOT NULL AND status IN ('authorized','contingency','cancelled') AND coalesce(xml_saved,'') <> status || ':' || (cancel_xml IS NOT NULL) || ':' || (xml IS NOT NULL) || ':' || access_key;
+-- As notas que não terminaram (contagem da F8 › Nota fiscal).
+CREATE INDEX ix_fiscal_open ON fiscal_documents(sale_id) WHERE status NOT IN ('authorized','cancelled');
+-- As últimas notas da nuvem (estado fiscal, pedido pela tela da venda a cada mudança de nota): o caixa que emite sozinho
+-- não tem nenhuma, e a busca percorria todas as vendas.
+CREATE INDEX ix_sales_cloud_fiscal ON sales(completed_at) WHERE cloud_fiscal IS NOT NULL;
+-- Busca da F8 › notas pelo número da nota ou da venda (relida a cada 2 s com a busca aberta).
+CREATE INDEX ix_fiscal_number ON fiscal_documents(number);
+CREATE INDEX ix_sales_number ON sales(number);
+-- Usos do cupom ainda não conhecidos pela cópia (services/coupons.ts): conferido a cada cupom sugerido enquanto digita.
+CREATE INDEX ix_sales_coupon ON sales(coupon_code);
+-- Os lançamentos de comanda dos últimos dias (lan/store.ts › captureOwn, a cada 2 s com a rede da loja).
+CREATE INDEX ix_outbox_type_created ON sync_outbox(event_type, created_at);
+-- Os lançamentos de um cartão de comanda (services/commands.ts › pendingOf, na lista sem internet): o cartão é reusado
+-- todo dia e só os da fila e os enviados depois da cópia contam. Com o estado e o envio no índice, a busca pula o resto.
+DROP INDEX ix_outbox_entity;
+CREATE INDEX ix_outbox_entity ON sync_outbox(entity_id, event_type, status, last_attempt_at);
+-- As vendas com comanda cobradas aqui (services/commands.ts › chargedHere, na lista sem internet): as da fila e as
+-- enviadas nos últimos dias, sem abrir as do ano todo.
+DROP INDEX ix_outbox_type;
+CREATE INDEX ix_outbox_type ON sync_outbox(event_type, status, last_attempt_at);
+`,
+  },
 ];

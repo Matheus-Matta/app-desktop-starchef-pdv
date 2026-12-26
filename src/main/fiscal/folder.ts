@@ -4,7 +4,7 @@
  * (`xml_saved`); a nota em contingência é trocada pela autorizada (mesmo nome) e o cancelamento entra ao lado.
  * Pasta fora do ar (pendrive, rede): nada se perde, tenta de novo no próximo ciclo.
  */
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Handle } from "../database/index.ts";
@@ -40,8 +40,14 @@ function put(dir: string, name: string, xml: string) {
   renameSync(`${file}.tmp`, file);
 }
 
-type Doc = { id: string; access_key: string; status: string; xml: string; cancel_xml: string | null; issued_at: string | null; created_at: string };
-const STATE = "status || ':' || (cancel_xml IS NOT NULL)";
+type Doc = { id: string; access_key: string; status: string; xml: string | null; cancel_xml: string | null; issued_at: string | null; created_at: string; xml_saved: string | null };
+/**
+ * O que já está na pasta, com a chave do arquivo gravado: a contingência descartada (a normal foi autorizada depois, com
+ * outra chave) sai da pasta — senão o contador recebia o XML de uma nota que não existe.
+ */
+const STATE = "status || ':' || (cancel_xml IS NOT NULL) || ':' || (xml IS NOT NULL) || ':' || access_key";
+// A mesma condição do índice parcial ix_fiscal_xml_todo (migração 24): só com ela igual o índice vale.
+const WANTED = `access_key IS NOT NULL AND status IN ('authorized','contingency','cancelled') AND coalesce(xml_saved,'') <> ${STATE}`;
 
 export type FolderState = { path: string | null; pending: number; error: string | null };
 let lastError: string | null = null;
@@ -52,13 +58,13 @@ export function syncFolder(h: Handle): number {
   if (!root) return 0;
   let files = 0;
   try {
-    const docs = h.raw.prepare(`SELECT id, access_key, status, xml, cancel_xml, issued_at, created_at FROM fiscal_documents
-      WHERE xml IS NOT NULL AND access_key IS NOT NULL AND status IN ('authorized','contingency','cancelled') AND coalesce(xml_saved,'') <> ${STATE} LIMIT 500`).all() as Doc[];
+    const docs = h.raw.prepare(`SELECT id, access_key, status, xml, cancel_xml, issued_at, created_at, xml_saved FROM fiscal_documents INDEXED BY ix_fiscal_xml_todo WHERE ${WANTED} LIMIT 500`).all() as Doc[];
     for (const d of docs) {
       if (!/^[0-9A-Z]{44}$/.test(d.access_key)) continue; // vira nome de arquivo
       const dir = join(root, dayDir(d.issued_at ?? d.created_at));
-      put(dir, `${d.access_key}-nfe.xml`, d.xml);
-      files++;
+      const before = d.xml_saved?.split(":")[3];
+      if (before && before !== d.access_key && /^[0-9A-Z]{44}$/.test(before)) rmSync(join(dir, `${before}-nfe.xml`), { force: true });
+      if (d.xml) { put(dir, `${d.access_key}-nfe.xml`, d.xml); files++; }
       if (d.cancel_xml) { put(dir, `${d.access_key}-canc.xml`, d.cancel_xml); files++; }
       h.raw.prepare(`UPDATE fiscal_documents SET xml_saved=${STATE} WHERE id=?`).run(d.id);
     }
@@ -81,7 +87,7 @@ export function syncFolder(h: Handle): number {
 export function folderState(h: Handle): FolderState {
   const path = getFolder(h);
   if (!path) return { path: null, pending: 0, error: null };
-  const n = (h.raw.prepare(`SELECT count(*) n FROM fiscal_documents WHERE xml IS NOT NULL AND access_key IS NOT NULL AND status IN ('authorized','contingency','cancelled') AND coalesce(xml_saved,'') <> ${STATE}`).get() as { n: number }).n
+  const n = (h.raw.prepare(`SELECT count(*) n FROM fiscal_documents INDEXED BY ix_fiscal_xml_todo WHERE ${WANTED} AND xml IS NOT NULL`).get() as { n: number }).n
     + (h.raw.prepare("SELECT count(*) n FROM fiscal_voids WHERE status='done' AND xml IS NOT NULL AND xml_saved IS NULL").get() as { n: number }).n;
   return { path, pending: n, error: lastError };
 }

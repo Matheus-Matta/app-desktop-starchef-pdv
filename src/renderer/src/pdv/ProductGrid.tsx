@@ -3,7 +3,7 @@
  * Espaço lança o destacado (como no `pdv_desktop` do StarChef): dá para vender só pelo teclado, sem digitar o nome.
  * O campo de leitura da venda filtra a grade; o leitor de código continua lançando direto.
  */
-import { forwardRef, type RefObject, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, memo, type RefObject, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 
 import type { Product, ProductPage } from "../../../shared/ipc.ts";
 import { ARROWS, type GridArrow, moveHighlight } from "../../../shared/grid.ts";
@@ -18,6 +18,10 @@ export type ProductGridHandle = {
   move: (arrow: GridArrow) => void;
   /** O destacado; sem destaque, o primeiro da grade (o Enter de um nome lança o primeiro achado). */
   current: (orFirst?: boolean) => Product | null;
+  /** Os cartões na tela ainda são da busca anterior. */
+  stale: () => boolean;
+  /** O `current(true)` desta busca, esperando (até 1,5 s) os cartões dela chegarem. Texto trocado no meio: null. */
+  firstFor: (text: string) => Promise<Product | null>;
 };
 
 type Props = {
@@ -35,6 +39,8 @@ const fromCents = (p: Product) => p.unitCents + (p.requiresVariation && p.variat
 const ProductGrid = forwardRef<ProductGridHandle, Props>(function ProductGrid({ text, step, stamp, onPick }, ref) {
   const [category, setCategory] = useState<string | null>(null);
   const [data, setData] = useState<ProductPage | null>(null);
+  /** A busca a que os cartões na tela pertencem: até a nova chegar, o Enter não lança o primeiro da anterior. */
+  const [dataFor, setDataFor] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [highlight, setHighlight] = useState<number | null>(null);
   const seq = useRef(0);
@@ -49,6 +55,7 @@ const ProductGrid = forwardRef<ProductGridHandle, Props>(function ProductGrid({ 
     if (n !== seq.current) return; // resposta de uma busca antiga
     loading.current = false;
     setError(r.ok ? null : r.error);
+    if (r.ok) setDataFor(`${category ?? ""}|${text}`);
     if (r.ok) setData((old) => (offset && old ? { ...r.data, items: [...old.items, ...r.data.items] } : r.data));
   }, [text, category]);
   // Outra busca ou categoria: a grade recomeça sem destaque. Catálogo relido: mantém onde estava.
@@ -75,9 +82,16 @@ const ProductGrid = forwardRef<ProductGridHandle, Props>(function ProductGrid({ 
     const el = cards.current;
     return el ? getComputedStyle(el).gridTemplateColumns.split(" ").filter(Boolean).length : 1;
   };
-  const state = useRef({ items, highlight, next, more });
-  state.current = { items, highlight, next, more };
+  const fresh = dataFor === `${category ?? ""}|${text}`;
+  const state = useRef({ items, highlight, next, more, fresh, text });
+  state.current = { items, highlight, next, more, fresh, text };
   useImperativeHandle(ref, () => ({
+    stale: () => !state.current.fresh,
+    firstFor: async (wanted) => {
+      for (const until = Date.now() + 1500; !state.current.fresh && state.current.text === wanted && Date.now() < until;) await new Promise((ok) => setTimeout(ok, 25));
+      const { items: list, highlight: at, fresh: ok, text: now } = state.current;
+      return ok && now === wanted ? list[at ?? 0] ?? null : null;
+    },
     move: (arrow) => {
       const { items: list, highlight: at, next: loadMore, more: hasMore } = state.current;
       const cols = columns();
@@ -87,7 +101,8 @@ const ProductGrid = forwardRef<ProductGridHandle, Props>(function ProductGrid({ 
       if (to !== null && hasMore && to >= list.length - cols) loadMore();
     },
     current: (orFirst = false) => {
-      const { items: list, highlight: at } = state.current;
+      const { items: list, highlight: at, fresh: ok } = state.current;
+      if (!ok) return null;
       return (at !== null ? list[at] : orFirst ? list[0] : undefined) ?? null;
     },
   }), []);
@@ -180,4 +195,5 @@ export function useGridKeys(state: { on: boolean; grid: RefObject<ProductGridHan
   }, []);
 }
 
-export default ProductGrid;
+// memorizada: só redesenha quando o texto, a categoria ou o catálogo mudam
+export default memo(ProductGrid);

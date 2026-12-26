@@ -21,9 +21,21 @@ export function prune(h: Handle, now = Date.now()): { events: number; tickets: n
   }))();
 }
 
-/** Uma cópia íntegra por dia, sem travar o caixa. Devolve o arquivo, ou null se a de hoje já existe. */
+/** Cópias em andamento (por banco): duas ao mesmo tempo escreveriam o mesmo `diario.part`. */
+const running = new Set<string>();
+
+/** Uma cópia íntegra por dia, sem travar o caixa. Devolve o arquivo, ou null se a de hoje já existe (ou já está saindo). */
 export async function dailyBackup(h: Handle, now = new Date()): Promise<string | null> {
-  if (h.path === ":memory:") return null;
+  if (h.path === ":memory:" || running.has(h.path)) return null;
+  running.add(h.path);
+  try {
+    return await copyOfDay(h, now);
+  } finally {
+    running.delete(h.path);
+  }
+}
+
+async function copyOfDay(h: Handle, now: Date): Promise<string | null> {
   const dir = join(dirname(h.path), "backups"), day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   const file = join(dir, `diario-${day}.sqlite`);
   if (existsSync(file)) return null;

@@ -167,12 +167,13 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 - [ ] 8.1c Reimprimir: última abertura, sangria, suprimento e fechamento; e abertura/fechamento de um turno antigo na lista. Sai "2a VIA".
 - [ ] 8.1d Abertura com valor diferente do último fechamento: aviso na página do caixa e autorização com a senha do restaurante.
 - [ ] 8.1e F5 Clientes: lista; clicar abre os detalhes; Editar salva no StarChef (nome, telefone, e-mail, CPF, observação, endereço principal). "Usar na venda" põe o cliente na venda.
+- [ ] 8.1f **Loja sem senha do restaurante, caixa comum:** abrir com fundo diferente do último fechamento. A tela de bloqueio diz que só um gerente autoriza (sem campo nem botão Autorizar). Aprovar no StarChef: o PDV libera sozinho em seguida. Fechar com diferença: o botão é "Deixar para o gerente" e o caixa fecha aguardando a aprovação no StarChef. Na F6, as pendências mostram "Só um gerente autoriza" em vez do botão. Com um gerente entrando no mesmo PDV, o Autorizar volta.
 - [ ] 8.2 Usuário sem permissão de sangria, suprimento, abrir ou fechar: recusado no app.
 - [ ] 8.3 Gerente: desconto direto. Caixa comum: pede a **senha do restaurante** (cadastro da loja no StarChef); com ela, o pedido chega ao StarChef com o desconto. Sem senha cadastrada, o desconto é recusado.
 - [ ] 8.3a Caixa fechado: o PDV fica bloqueado com "Abra o caixa para iniciar"; leitura e atalhos de venda não passam; Enter abre o caixa; F8 (equipamentos, nota) continua.
 - [ ] 8.3a2 Mesmo produto lido duas vezes: uma linha com 2 unidades. Por peso e item de comanda continuam em linhas separadas.
 - [ ] 8.3b Cancelar item (Delete): só o motivo, sem senha. Cancelar venda (Ctrl + N): motivo obrigatório; caixa comum digita a senha do restaurante se a loja tiver uma. Funciona sem internet.
-- [ ] 8.3c Cancelar venda concluída (F2) e item de comanda já na cozinha: só com a senha do restaurante (não há mais usuário e senha). Senha errada não toca a SEFAZ.
+- [ ] 8.3c Cancelar venda concluída (F2) e item de comanda já na cozinha: só com a senha do restaurante (não há mais usuário e senha). Senha errada não toca a SEFAZ. Loja sem senha cadastrada e sem "Cancelar item e pedido sem senha": a janela não pede senha, diz que o cancelamento é pelo StarChef (ou depois de o gerente cadastrar a senha ou ligar a opção) e o botão fica desligado.
 - [ ] 8.3d Trocar a senha do restaurante no StarChef: depois de Ctrl + R (ou 5 min), a antiga não vale mais aqui.
 - [ ] 8.4 Desativar um usuário no StarChef: depois de reconectar, ele não entra mais offline.
 - [ ] 8.5 Conferir os perfis personalizados da loja: se algum caixa ficar **bloqueado indevidamente**, o código da permissão falta no perfil dele.
@@ -238,6 +239,29 @@ Nenhuma nota deste projeto foi autorizada pela SEFAZ real até agora.
 - [ ] 11.4b Entrar e sair 20 vezes e navegar por todas as telas: anotar se alguma vez a tela **congela** ou fica branca (há uma falha intermitente não explicada nos testes automáticos).
 - [ ] 11.5 Um turno inteiro no computador mais lento da loja.
 - [ ] 11.6 Tema claro e escuro.
+
+## 12. Operação com 3 PDVs (automático, pela tela)
+Dois testes dirigem três PDVs de verdade pela tela (cliques e teclas), na mesma máquina e na mesma rede da loja, contra um StarChef de teste no Docker. Cada PDV fala com o StarChef por um repassador próprio: desligá-lo é a internet daquele PDV cair, sem cortar a rede da loja.
+
+**Backend.** Precisa de um StarChef com a rede da loja e a venda assinada (3.2.21+). Enquanto essa versão não está publicada, use a pasta `backend/` de um checkout local que a tenha:
+```
+STARCHEF_BACKEND=../../starchef/backend docker compose -f dev/backend-3pdv.compose.yml up -d --build
+docker compose -f dev/backend-3pdv.compose.yml exec backend python manage.py seed_demo --migrate
+docker compose -f dev/backend-3pdv.compose.yml exec -T backend python manage.py shell -c "$(cat dev/backend-teste-dados.py)"
+```
+Os testes preparam o resto a cada rodada: comandas novas, cupons, caixas abertos de antes liberados e terminais de rodadas anteriores desativados (senão contariam na maioria da loja). Não é preciso apagar o banco entre uma rodada e outra.
+
+- [ ] 12.1 `npm run test:e2e:3pdv`: Balança Rápida (garçom João) pesando pratos nas comandas e dois caixas (Maria e admin) lançando bebidas e cobrando com cupons e várias formas de pagamento. Fases: tudo online; StarChef fora do ar; cada PDV sem internet por vez; erros de propósito (cartão e produto que não existem, pagar menos, Enter a mais, fechar o caixa com venda aberta); queda de energia no meio do pagamento; abertura e fechamento de caixa (com divergência deixada para o gerente). O dia a dia: suprimento sem internet e sangria (antes, uma maior que a gaveta, recusada); item lançado errado e cancelado na comanda; cliente que não paga a taxa; conta dividida em duas cobranças; venda de balcão com leitor (3*código), desconto no item e CPF (antes um inválido); venda guardada e retomada; mesa pelo F3; venda concluída cancelada pelo F2 (a loja sem senha não deixa e a tela diz por quê; com "cancelar sem senha" ligado no StarChef, cancela). No fim confere no StarChef: cada comanda sem item em aberto, cada venda (comanda, balcão e mesa) com o valor, os itens, os pagamentos e o CPF, a venda cancelada cancelada lá, o total igual ao plano feito no início e a diferença de cada caixa igual à do PDV (vendas em dinheiro, suprimento e sangria). Cerca de 8 min.
+- [ ] 12.2 `npm run test:e2e:sync`: resposta perdida (o StarChef grava e a resposta não volta), internet piscando, PDV reiniciado sem internet com a fila cheia, item cancelado sem internet e cobrado por outro caixa, garçom lançando pelo StarChef com o caixa sem internet, preço mudado no StarChef, cupom de uso único em dois caixas com o servidor fora do ar e fechamento de caixa sem internet. No fim: nada duplicado, nada perdido, total igual ao cobrado. Cerca de 6 min.
+
+O que der errado no sistema sem parar o teste aparece como "achado" no fim. Com `MANTER=1` os PDVs ficam abertos depois do teste. Os perfis ficam em `%TEMP%\starchef-3pdv` (capturas `pdvN-falha.png` quando falha).
+
+**Testes antigos contra este backend.** `real.e2e`, `envio-real`, `comanda-real` e `tela-morre` foram escritos para o servidor de teste em 18080, e `nota-real` para o 18081. Também passam neste (18090): os dados de teste já trazem o token do CSC fictício e o perfil fiscal padrão vinculado à loja (StarChef 3.2+ só entrega o perfil às lojas vinculadas). Repasse a porta 18080 para 18090 (qualquer repassador TCP local) e rode:
+```
+STARCHEF_TEST_CONTAINER=starchef-teste-3pdv-backend-1 node tests/e2e/real.e2e.mjs
+STARCHEF_TEST_CONTAINER=starchef-teste-3pdv-backend-1 STARCHEF_API=http://127.0.0.1:18090/api/v1 node --no-warnings tests/e2e/nota-real.e2e.mjs
+```
+Cada um abre o caixa pela tela e, se o troco não confere com o último fechamento, o gerente aprova pelo StarChef; no fim libera o que abriu.
 
 ---
 

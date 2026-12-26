@@ -20,7 +20,7 @@ export function OptionsDialog({ product, initial, onConfirm, onClose }: {
   const preview = configure(product, o);
   const submit = (e?: FormEvent) => {
     e?.preventDefault();
-    if (product.requiresVariation && o.variationIds.length === 0) return setError("Escolha uma variação.");
+    if (product.requiresVariation && o.variationIds.length === 0) return setError(product.variations.length ? "Escolha uma variação." : "Este produto exige variação e não tem nenhuma ativa: corrija o cadastro no StarChef e sincronize.");
     if (preview.unitCents < 0) return setError("O preço ficaria negativo.");
     onConfirm(o);
   };
@@ -35,7 +35,8 @@ export function OptionsDialog({ product, initial, onConfirm, onClose }: {
             <legend className="eyebrow mb-1">Variação{product.requiresVariation ? " (obrigatória)" : ""}</legend>
             {product.variations.map((v, i) => (
               <label key={v.id} className={cx("flex items-center gap-2 rounded-lg px-2 py-1.5", o.variationIds.includes(v.id) ? "bg-brand-subtle" : "hover:bg-hover")}>
-                <input type="radio" name="variation" autoFocus={i === 0} aria-label={v.name} checked={o.variationIds.includes(v.id)} onChange={() => { setO({ ...o, variationIds: [v.id] }); setError(null); }} />
+                <input type="radio" name="variation" autoFocus={i === 0} aria-label={v.name} checked={o.variationIds.includes(v.id)} onChange={() => { setO({ ...o, variationIds: [v.id] }); setError(null); }}
+                  onClick={() => { if (!product.requiresVariation && o.variationIds.includes(v.id)) setO({ ...o, variationIds: [] }); /* opcional: clicar de novo tira */ }} />
                 <span className="flex-1">{v.name}</span><span className="num text-muted">{v.deltaCents ? `${v.deltaCents > 0 ? "+" : "-"}${brl(Math.abs(v.deltaCents))}` : ""}</span>
               </label>
             ))}

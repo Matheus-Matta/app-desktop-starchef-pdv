@@ -53,7 +53,7 @@ export type Weighed = { command: string; label: string; duplicate: boolean };
 export async function weighInto(c: Ctx, input: WeighInput, scaleId: string | null): Promise<Weighed> {
   const weighingId = typeof input.weighingId === "string" && UUID.test(input.weighingId) ? input.weighingId.toLowerCase() : null;
   if (!weighingId) throw new DomainError("Pesagem sem identificação. Pese de novo.");
-  const grams = input.grams, tare = Number.isSafeInteger(input.tareGrams) ? (input.tareGrams as number) : 0;
+  const grams = input.grams, tare = Number.isSafeInteger(input.tareGrams) ? Math.min(Math.max(input.tareGrams as number, 0), MAX_GRAMS) : 0; // leitura estranha da balança não vai ao StarChef
   if (!Number.isSafeInteger(grams) || (grams as number) <= 0 || (grams as number) > MAX_GRAMS) throw new DomainError("Peso inválido. Pese de novo.");
   const p = getProduct(c.h, typeof input.productId === "string" ? input.productId : "");
   if (!p || p.unit !== "KG") throw new DomainError("Escolha o produto por quilo desta pesagem.");

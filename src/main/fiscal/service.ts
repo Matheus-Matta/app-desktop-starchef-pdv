@@ -49,6 +49,9 @@ const PARALLEL = 4;
 const EMIT_TIMEOUT = 8;
 const backoff = (attempts: number) => Math.min(15_000 * 2 ** Math.min(attempts, 6), 10 * 60_000);
 
+/** A SEFAZ respondeu ao cancelamento e recusou (prazo vencido, por exemplo): repetir o mesmo pedido não muda nada. */
+export class CancelRefused extends DomainError {}
+
 export class FiscalService {
   private running: Promise<void> | null = null;
   /** Notas sendo enviadas agora (fila ou botão): ninguém mais mexe nelas até a resposta. */
@@ -69,18 +72,33 @@ export class FiscalService {
   /**
    * Terminal revogado no StarChef (doc 10, seção 5.3, `deactivate`): este caixa para de emitir — a emissão daqui é
    * desligada e o A1 sai do comunicador (PC roubado ou descartado sem formatar não emite mais, nem sem internet). As
-   * notas já emitidas e a fila de envio ficam como estão. Devolve se mudou algo (para auditar uma vez só).
+   * notas já emitidas e a fila de envio ficam como estão. Comunicador fechado na hora: a retirada do A1 é tentada de novo
+   * a cada relatório que ainda diga "revogado". Devolve se mudou algo (para auditar uma vez só).
    */
   async deactivate(h: Handle, operatorId: string | null): Promise<boolean> {
     const t = this.terminal(h), kit = loadKit(h);
-    const already = (h.raw.prepare("SELECT value v FROM settings WHERE key='terminal.revoked'").get() as { v: string } | undefined)?.v === "1";
-    if (already && !t.enabled) return false;
-    h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('fiscal.terminal',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").run(JSON.stringify({ ...t, enabled: false }), nowIso());
-    h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('terminal.revoked','1',?) ON CONFLICT(key) DO UPDATE SET value='1', updated_at=excluded.updated_at").run(nowIso());
-    if (kit?.issuer.cnpj) await this.d.transport.call("/v1/config/emitente/remover", { cnpj: kit.issuer.cnpj }).catch(() => null);
-    audit(h.db as unknown as Q, "fiscal.deactivated_revoked", "settings", null, "Terminal revogado no StarChef: emissão desligada e certificado retirado do comunicador", operatorId);
-    this.d.onChange?.();
-    return true;
+    const read = (key: string) => (h.raw.prepare("SELECT value v FROM settings WHERE key=?").get(key) as { v: string } | undefined)?.v;
+    const write = (key: string, value: string) => h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").run(key, value, nowIso());
+    const fresh = read("terminal.revoked") !== "1" || t.enabled;
+    if (!fresh && read("terminal.revoked.a1") !== "pending") return false;
+    if (fresh) {
+      h.raw.transaction(() => {
+        write("fiscal.terminal", JSON.stringify({ ...t, enabled: false }));
+        write("terminal.revoked", "1");
+        write("terminal.revoked.a1", "pending");
+        audit(h.db as unknown as Q, "fiscal.deactivated_revoked", "settings", null, "Terminal revogado no StarChef: emissão desligada", operatorId);
+      })();
+      this.d.onChange?.();
+    }
+    if (!kit?.issuer.cnpj) return fresh;
+    const a = await this.d.transport.call("/v1/config/emitente/remover", { cnpj: cleanCnpj(kit.issuer.cnpj) }).catch(() => null);
+    if (!h.raw.open || !a || (a.status !== 200 && a.data.erro !== "emitente_nao_configurado")) return fresh; // fica pendente
+    // reativado no meio (a marca saiu): nada a registrar como pendência resolvida
+    if (read("terminal.revoked.a1") === "pending") {
+      write("terminal.revoked.a1", "removed");
+      audit(h.db as unknown as Q, "fiscal.certificate_removed_revoked", "settings", null, "Certificado retirado do comunicador (terminal revogado)", operatorId);
+    }
+    return fresh;
   }
 
   // ---------------------------------------------------------------- configuração
@@ -118,7 +136,7 @@ export class FiscalService {
       audit(h.db as unknown as Q, "fiscal.configure", "settings", null, `série ${series}, próximo ${nextNumber}, ${input.enabled ? "ligado" : "desligado"}`, operatorId);
       // ligou de novo (terminal reativado no StarChef): sai a marca de revogado; se ainda estiver revogado, o próximo
       // relatório ao StarChef desativa de novo
-      if (input.enabled) h.raw.prepare("DELETE FROM settings WHERE key='terminal.revoked'").run();
+      if (input.enabled) h.raw.prepare("DELETE FROM settings WHERE key IN ('terminal.revoked','terminal.revoked.a1')").run();
     })();
   }
 
@@ -320,15 +338,19 @@ export class FiscalService {
     if (s.environment === "1" && !this.d.allowProduction) return D.update(h, doc.id, { status: "blocked", message: "Versão de desenvolvimento não emite em produção." });
     const at = this.now();
     const key = accessKey({ cityIbge: s.issuer.cityIbge, issuedAt: at, cnpj: s.issuer.cnpj, series: doc.series, number: doc.number, tpEmis, cNF: doc.cnf });
+    // Contingência que não chegou a ser assinada: a nota volta a ser a normal, com a chave dela.
+    const normal: Partial<D.DocRow> = { tp_emis: "1", ...(tpEmis === "9" ? { access_key: doc.previous_key, previous_key: null } : {}) };
     let ini: string;
     try {
       ini = buildIni(s, { series: doc.series, number: doc.number, cNF: doc.cnf, issuedAt: at, tpEmis, ...(tpEmis === "9" ? { contingency: { at, reason } } : {}) });
     } catch (e) {
       if (!(e instanceof FiscalDocumentError)) throw e;
-      return D.update(h, doc.id, { status: "blocked", tp_emis: "1", message: e.message }, true); // ex.: virou o ano sem alíquota
+      return D.update(h, doc.id, { status: "blocked", ...normal, message: e.message }, true); // ex.: virou o ano sem alíquota
     }
     // Em disco ANTES de sair: se cair agora, a chave existe para consultar.
-    D.update(h, doc.id, { status: "sending", tp_emis: tpEmis, access_key: key, issued_at: at.toISOString() });
+    // Na contingência, também a chave da normal que pode ter saído: sem ela, a queda (ou o comunicador sem resposta)
+    // fazia a contingência ser transmitida sem conferir a normal.
+    D.update(h, doc.id, { status: "sending", tp_emis: tpEmis, access_key: key, issued_at: at.toISOString(), ...(tpEmis === "9" ? { previous_key: doc.previous_key } : {}) });
     // A normal não prende o caixa: passado o tempo, "incerto" → contingência na hora (comunicador v1.3.0; o anterior ignora).
     const a = await this.d.transport.call("/v1/nfe/emitir", { ...(await this.context(s)), referencia: doc.id, ini, tp_emis: tpEmis, ...(tpEmis === "1" ? { timeout: EMIT_TIMEOUT } : {}) });
     if (!h.raw.open) return; // saiu da loja no meio: fica "sending" e será consultada na volta
@@ -336,7 +358,7 @@ export class FiscalService {
     if (a.trusted && str(a.data.situacao)) return this.settle(h, sent, a, tpEmis);
     const error = str(a.data.erro);
     // Comunicador fechado ou sem token: ninguém assina, nem a contingência. Tenta de novo quando ele voltar.
-    if (a.notSent) return this.later(h, doc, this.message(a), { tp_emis: "1" });
+    if (a.notSent) return this.later(h, doc, this.message(a), normal);
     const schema = SCHEMA_ERROR.test(str(a.data.mensagem));
     // Comunicador ocupado com outra nota: a contingência também esperaria a vez. Só espera.
     if (tpEmis === "1" && a.data.motivo !== "comunicador_ocupado") {
@@ -348,9 +370,9 @@ export class FiscalService {
       if (tpEmis === "9") return this.later(h, doc, this.message(a), { status: "sending" }); // só assinatura: repete
       return this.later(h, doc, "Resultado desconhecido: consultando antes de reenviar.", { status: "uncertain" });
     }
-    if (error === "sem_comunicacao" && !schema) return this.later(h, doc, this.message(a), { tp_emis: "1" });
+    if (error === "sem_comunicacao" && !schema) return this.later(h, doc, this.message(a), normal);
     // documento_invalido ou configuracao: nada saiu e repetir dá no mesmo. Espera correção.
-    D.update(h, doc.id, { status: "blocked", tp_emis: "1", message: this.message(a) || "O emissor recusou o documento." }, true);
+    D.update(h, doc.id, { status: "blocked", ...normal, message: this.message(a) || "O emissor recusou o documento." }, true);
   }
 
   private async settle(h: Handle, doc: D.DocRow, a: Answer, tpEmis: "1" | "9"): Promise<void> {
@@ -433,7 +455,9 @@ export class FiscalService {
       const situation = c.trusted ? str(c.data.situacao) : "";
       if (situation === "autorizada") {
         await this.settle(h, { ...doc, access_key: doc.previous_key, previous_key: null }, c, "1");
-        return D.update(h, doc.id, { previous_key: null, contingency_at: null, ...(str(c.data.qrcode) ? {} : { qrcode: null }), message: "A nota normal foi autorizada (a resposta chegou depois): vale ela; a contingência impressa foi descartada." }, true);
+        return D.update(h, doc.id, { previous_key: null, contingency_at: null, ...(str(c.data.qrcode) ? {} : { qrcode: null }),
+          // só o protocolo veio: o XML guardado é o da contingência descartada, de outra chave
+          ...(str(c.data.xml) ? {} : { xml: null }), message: "A nota normal foi autorizada (a resposta chegou depois): vale ela; a contingência impressa foi descartada." }, true);
       }
       if (situation !== "nao_encontrada" && situation !== "rejeitada" && situation !== "denegada") return this.later(h, doc, "Em contingência: conferindo a nota normal antes de transmitir.", { status: "contingency" });
       D.update(h, doc.id, { previous_key: null }); // a normal não existe: só a contingência vale
@@ -447,7 +471,7 @@ export class FiscalService {
     this.later(h, doc, "Em contingência: aguardando a SEFAZ.", { status: "contingency" });
   }
 
-  /** Cancela na SEFAZ uma nota autorizada. Resultado perdido é conferido por consulta antes de qualquer novo pedido. */
+  /** Cancela na SEFAZ uma nota autorizada. `CancelRefused`: a SEFAZ respondeu e recusou (não adianta repetir igual). Resultado perdido é conferido por consulta antes de qualquer novo pedido. */
   async cancel(h: Handle, id: string, reason: string): Promise<void> {
     const doc = D.getDoc(h, id);
     if (!doc || doc.status === "cancelled") return;
@@ -467,7 +491,8 @@ export class FiscalService {
     if (situation === "cancelada") return done(str(a.data.protocolo), str(a.data.xml));
     if (situation || a.notSent || (a.trusted && str(a.data.erro) && a.data.erro !== "incerto")) {
       D.update(h, id, { cancel_state: null, cancel_reason: null });
-      throw new DomainError(`A NFC-e não foi cancelada: ${this.message(a) || "a SEFAZ recusou"}`);
+      const why = `A NFC-e não foi cancelada: ${this.message(a) || "a SEFAZ recusou"}`;
+      throw situation ? new CancelRefused(why) : new DomainError(why); // com `situacao`, quem respondeu foi a SEFAZ
     }
     throw new DomainError("A SEFAZ não respondeu ao cancelamento. Tente de novo: a situação será conferida antes.");
   }
@@ -500,7 +525,7 @@ export class FiscalService {
 
   voids(h: Handle) {
     const kit = this.kit(h);
-    return { candidates: V.candidates(h, kit.environment).map(({ year: _y, ...c }) => c), voids: V.listVoids(h) };
+    return { candidates: V.candidates(h, kit.environment), voids: V.listVoids(h) };
   }
 
   /**
@@ -575,7 +600,9 @@ export class FiscalService {
     const voided = doc?.number != null ? V.voidOf(h, doc.environment, doc.series, doc.number) : null;
     if (voided === "sending") throw new DomainError("O número desta nota está sendo inutilizado. Conclua a inutilização antes.");
     let s: Snapshot | null = null;
-    if (!doc || doc.status === "blocked" || doc.number === null) {
+    // Recusada também usa o cadastro de agora (como o Refazer): com o retrato que a SEFAZ recusou, a correção feita no
+    // StarChef não valia e a contingência impressa seria recusada de novo na transmissão.
+    if (!doc || doc.status === "blocked" || doc.status === "rejected" || doc.number === null) {
       try { s = this.snapshot(h, sale, kit); } catch (e) { throw e instanceof FiscalDocumentError ? new DomainError(e.message) : e; }
     }
     const id = h.raw.transaction(() => {
@@ -585,6 +612,8 @@ export class FiscalService {
       }
       if (voided === "done") D.renumber(h, doc.id);
       else if (doc.status === "rejected" && TAKEN.has(doc.message.slice(0, 3))) D.renumber(h, doc.id, t.series);
+      // número de um ambiente, retrato de outro: a nota sairia com a numeração errada (o Refazer recusa igual)
+      if (s && s.environment !== doc.environment) throw new DomainError("O ambiente fiscal mudou: esta nota não pode sair em contingência.");
       if (s) D.update(h, doc.id, { snapshot: JSON.stringify(s), kit_version: kitVersion(h)?.version ?? null, message: D.warned(s) });
       return doc.id;
     })();

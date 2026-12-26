@@ -7,7 +7,7 @@ export function report(h: Handle, raw: { from?: unknown; to?: unknown }): Report
   const day = (v: unknown) => {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v ?? ""));
     const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
-    if (!d || d.getDate() !== Number(m![3])) throw new DomainError("Data inválida.");
+    if (!d || d.getDate() !== Number(m![3]) || d.getMonth() !== Number(m![2]) - 1) throw new DomainError("Data inválida.");
     return d;
   };
   const from = day(raw.from), end = day(raw.to);

@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
 import type { DanfeQuestion, Product } from "../../../shared/ipc.ts";
 import { brl } from "../../../shared/money.ts";
@@ -25,7 +25,7 @@ export function PromptDialog({ open, title, label, hint, initial = "", inputMode
         <Input autoFocus value={text} inputMode={inputMode} invalid={!!error} autoComplete="off"
           onChange={(e) => { setText(e.target.value); setError(null); }}
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } }} />
-        {error ? <small className="text-[12px] font-semibold text-danger-text">{error}</small>
+        {error ? <small role="alert" className="text-[12px] font-semibold text-danger-text">{error}</small>
           : hint ? <small className="text-[12px] text-muted">{hint}</small> : null}
       </label>
     </Dialog>
@@ -57,7 +57,7 @@ export function ApprovalDialog({ open, title, message, purpose, detail = "", rea
   const submit = async () => {
     if (busy) return;
     const why = reason.replace(/\s+/g, " ").trim();
-    if (askReason && why.length < 3) return setError("Informe o motivo do cancelamento.");
+    if (askReason && why.length < 3) return setError(purpose.startsWith("cancel") ? "Informe o motivo do cancelamento." : "Informe o motivo.");
     if (askPassword && !password) return setError("Digite a senha do restaurante.");
     setBusy(true);
     setError(null);
@@ -173,13 +173,24 @@ export function SearchDialog({ open, onPick, onClose }: { open: boolean; onPick:
   const [index, setIndex] = useState(0);
   useEffect(() => { if (open) { setQ(""); setIndex(0); } }, [open]);
   const [results, setResults] = useState<Product[]>([]);
+  /** A busca a que a lista pertence: o leitor dá Enter antes de a resposta do código inteiro chegar. */
+  const shownFor = useRef<string | null>(null);
   useEffect(() => {
     if (!open) return;
     let alive = true; // resposta de uma busca anterior não sobrescreve a atual
-    void window.starchef.catalog.search(q).then((r) => { if (alive) setResults(r.ok ? r.data : []); });
+    void window.starchef.catalog.search(q).then((r) => { if (alive) { shownFor.current = q; setResults(r.ok ? r.data : []); } }, () => undefined);
     return () => { alive = false; };
   }, [open, q]);
   const pick = (p?: Product) => { if (p) { onPick(p); onClose(); } };
+  const picking = useRef(false);
+  const enter = async () => {
+    if (shownFor.current === q) return pick(results[index]);
+    if (picking.current) return;
+    picking.current = true;
+    const r = await window.starchef.catalog.search(q).catch(() => null);
+    picking.current = false;
+    if (r?.ok) pick(r.data[0]);
+  };
   return (
     <Dialog open={open} title="Buscar produto" onClose={onClose} width={560} scan="allow">
       <Input autoFocus placeholder="Descrição, código interno ou código de barras" value={q} autoComplete="off"
@@ -187,7 +198,7 @@ export function SearchDialog({ open, onPick, onClose }: { open: boolean; onPick:
         onKeyDown={(e) => {
           if (e.key === "ArrowDown") { e.preventDefault(); setIndex((i) => Math.min(i + 1, results.length - 1)); }
           else if (e.key === "ArrowUp") { e.preventDefault(); setIndex((i) => Math.max(i - 1, 0)); }
-          else if (e.key === "Enter") { e.preventDefault(); pick(results[index]); }
+          else if (e.key === "Enter") { e.preventDefault(); void enter(); }
         }} />
       <div className="mt-2 max-h-[340px] overflow-y-auto rounded-lg border border-line"><Table cols={[["Código"], ["Produto"], ["Preço", "text-right"]]}>
         {results.length === 0 && <tr><td colSpan={3} className="text-center text-muted">Nenhum produto encontrado.</td></tr>}

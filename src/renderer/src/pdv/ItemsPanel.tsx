@@ -2,7 +2,7 @@
  * Layout restaurante: os itens da venda, dentro da barra lateral do resumo (uma barra só). Mesmas ações da tabela do
  * layout mercado (quantidade, desconto, escolhas e cancelar); Shift + ↑ ↓ escolhe o item.
  */
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 
 import { brl, formatQty } from "../../../shared/money.ts";
 import * as S from "../../../shared/sale.ts";
@@ -15,7 +15,9 @@ type Props = {
   onDiscount: (item: S.SaleItem) => void; onOptions: (item: S.SaleItem) => void; onCancel: (item: S.SaleItem) => void;
 };
 
-export default function ItemsPanel({ sale, selectedId, onSelect, onQty, onDiscount, onOptions, onCancel }: Props) {
+export default memo(ItemsPanel);
+
+function ItemsPanel({ sale, selectedId, onSelect, onQty, onDiscount, onOptions, onCancel }: Props) {
   const list = useRef<HTMLUListElement>(null);
   useEffect(() => { list.current?.querySelector<HTMLElement>(`[data-item="${sale.lastItemId}"]`)?.scrollIntoView({ block: "nearest" }); }, [sale.lastItemId]);
   useEffect(() => { list.current?.querySelector<HTMLElement>(`[data-item="${selectedId}"]`)?.scrollIntoView({ block: "nearest" }); }, [selectedId]);

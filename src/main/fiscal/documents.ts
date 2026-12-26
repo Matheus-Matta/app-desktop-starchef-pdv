@@ -90,6 +90,7 @@ export function due(h: Handle, now: string): DocRow[] {
 }
 
 /** Emitidas: têm DANFE (autorizada, contingência) ou já foram canceladas. Com erro: o resto, que ainda não é nota válida. */
+const STATUSES = { failed: ["pending", "sending", "uncertain", "rejected", "blocked"], issued: ["authorized", "contingency", "cancelled"] } as const satisfies Record<string, readonly FiscalStatus[]>;
 const LIST = { failed: "d.status IN ('pending','sending','uncertain','rejected','blocked')", issued: "+d.status IN ('authorized','contingency','cancelled')" } as const;
 
 /**
@@ -100,19 +101,25 @@ export function documentsPage(h: Handle, q: FiscalDocQuery = {}): FiscalDocPage 
   const list = q.list === "issued" ? "issued" : "failed";
   const pageSize = Math.min(200, Math.max(10, Math.trunc(Number(q.pageSize) || 50)));
   const n = Math.trunc(Number(String(q.search ?? "").replace(/\D/g, "")) || 0);
-  const where = `${LIST[list]}${n ? " AND (s.number = ? OR d.number = ?)" : ""}`;
+  // A F8 relê a cada 2 s com ela aberta. As abas contam pelo índice da situação, numa passada (contar lendo as notas
+  // atravessava o resumo da venda de cada uma: 1 s com 60 mil notas); a busca vai pelos índices dos números (mig. 24).
+  const by = new Map((h.raw.prepare("SELECT status, count(*) c FROM fiscal_documents GROUP BY status").all() as { status: FiscalStatus; c: number }[]).map((r) => [r.status, r.c]));
+  const sum = (list: readonly FiscalStatus[]) => list.reduce((t, s) => t + (by.get(s) ?? 0), 0);
+  const counts = { failed: sum(STATUSES.failed), issued: sum(STATUSES.issued), redo: sum(["rejected", "blocked"]) };
+  const where = `${LIST[list]}${n ? " AND d.id IN (SELECT id FROM fiscal_documents WHERE number = ? UNION SELECT f.id FROM sales s2 JOIN fiscal_documents f ON f.sale_id = s2.id WHERE s2.number = ?)" : ""}`;
   const args = n ? [n, n] : [];
   const from = "FROM fiscal_documents d JOIN sales s ON s.id = d.sale_id";
-  const total = (h.raw.prepare(`SELECT count(*) c ${from} WHERE ${where}`).get(...args) as { c: number }).c;
+  const total = n ? (h.raw.prepare(`SELECT count(*) c ${from} WHERE ${where}`).get(...args) as { c: number }).c : counts[list];
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const page = Math.min(pages, Math.max(1, Math.trunc(Number(q.page) || 1)));
   const dir = q.order === "oldest" ? "ASC" : "DESC";
-  const rows = h.raw.prepare(`SELECT d.*, s.number AS sale_number, s.total_cents AS total ${from} WHERE ${where} ORDER BY d.created_at ${dir} LIMIT ? OFFSET ?`)
+  // só as colunas da lista: o XML e o resumo da venda de 50 notas não vão à tela
+  const rows = h.raw.prepare(`SELECT d.id, d.series, d.number, d.environment, d.status, d.tp_emis, d.message, d.access_key, d.created_at, d.contingency_at, s.number AS sale_number, s.total_cents AS total
+    ${from} WHERE ${where} ORDER BY d.created_at ${dir} LIMIT ? OFFSET ?`)
     .all(...args, pageSize, (page - 1) * pageSize) as (DocRow & { sale_number: number; total: number })[];
-  const count = (w: string) => (h.raw.prepare(`SELECT count(*) c ${from} WHERE ${w}`).get() as { c: number }).c;
   return { items: rows.map((d) => ({ id: d.id, saleNumber: d.sale_number, totalCents: d.total, series: d.series, number: d.number, environment: d.environment, status: d.status,
     emissionType: d.tp_emis, message: d.message, accessKey: d.access_key, createdAt: d.created_at, contingencyAt: d.contingency_at })),
-    total, page, pageSize, pages, counts: { failed: count(LIST.failed), issued: count(LIST.issued), redo: count("d.status IN ('rejected','blocked')") } };
+    total, page, pageSize, pages, counts };
 }
 
 /** Notas ainda indo à SEFAZ (recusada e bloqueada esperam alguém: não contam). Bandeja e relatório do terminal. */
@@ -121,5 +128,5 @@ export function sendingCount(h: Handle): number {
 }
 
 export function pendingCount(h: Handle): number {
-  return (h.raw.prepare("SELECT count(*) n FROM fiscal_documents WHERE status NOT IN ('authorized','cancelled') AND sale_id NOT IN (SELECT id FROM sales WHERE status='cancelled')").get() as { n: number }).n;
+  return (h.raw.prepare("SELECT count(*) n FROM fiscal_documents d WHERE d.status NOT IN ('authorized','cancelled') AND NOT EXISTS (SELECT 1 FROM sales s WHERE s.id = d.sale_id AND s.status = 'cancelled')").get() as { n: number }).n;
 }

@@ -59,6 +59,7 @@ export function OrderEditor({ order: o, sale, error, onReceipt, onNote, onCancel
             <Row label="Subtotal" value={brl(o.subtotalCents)} />
             {o.discountCents > 0 && <Row label="Desconto" value={`− ${brl(o.discountCents)}`} tone="text-danger-text" />}
             {o.feeCents > 0 && <Row label="Taxa / acréscimo" value={`+ ${brl(o.feeCents)}`} />}
+            {o.deliveryCents > 0 && <Row label="Entrega" value={`+ ${brl(o.deliveryCents)}`} />}
             <Row label="Pago" value={brl(o.paidCents)} />
             {o.changeCents > 0 && <Row label="Troco" value={brl(o.changeCents)} />}
             {o.payments.map((p, n) => <Row key={n} label={p.method} value={brl(p.amountCents)} tone="text-muted" />)}

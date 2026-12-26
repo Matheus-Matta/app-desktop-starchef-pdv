@@ -14,7 +14,7 @@ import type { SyncItem, SyncPage, SyncQuery } from "../../shared/ipc.ts";
 import { type ApiClient, ApiError, OfflineError, SessionExpired } from "../backend/api.ts";
 import { getProduct } from "../backend/catalog.ts";
 import { loadReference, nfceMode, refreshMethods } from "../backend/reference.ts";
-import { lineTotal } from "../../shared/money.ts";
+import { formatQty, lineTotal } from "../../shared/money.ts";
 import { configure, NO_OPTIONS } from "../../shared/sale.ts";
 import { Hold, itemsBody, MissingMethod, money, Refused, type SalePayload, saleBody } from "./body.ts";
 import { approval } from "../services/cash.ts";
@@ -92,9 +92,10 @@ export class CommercialSync {
     // em dinheiro e trava a cobrança dela: vai com quem estiver (quem lançou fica na auditoria daqui).
     // A venda de um turno já fechado aqui também vai com quem estiver: assinada por este terminal, o StarChef (3.2.20+) a
     // põe no turno em que ela foi feita, em nome do dono dele. Antes ela ficava presa até aquele operador entrar de novo.
+    // A situação da nota (autorizada depois, cancelada) é do terminal, não de quem vendeu: também vai com quem estiver.
     const late = this.d.sign ? ` OR (event_type='sale.completed' AND ${LATE})` : "";
     const rows = c.h.raw.prepare(`SELECT id, seq, event_type, entity_id, operator_id, payload, attempts FROM sync_outbox
-      WHERE event_type IN (${IN}) AND status IN ('pending','failed','sending') AND (operator_id = ? OR event_type LIKE 'command.%' OR event_type LIKE 'table.%'${late}) AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY priority DESC, seq LIMIT 200`).all(c.operatorId, new Date(this.now()).toISOString()) as Row[];
+      WHERE event_type IN (${IN}) AND status IN ('pending','failed','sending') AND (operator_id = ? OR event_type LIKE 'command.%' OR event_type LIKE 'table.%' OR event_type='fiscal_document.updated'${late}) AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY priority DESC, seq LIMIT 200`).all(c.operatorId, new Date(this.now()).toISOString()) as Row[];
     let lanes = [rows.filter((r) => r.event_type.startsWith("cash.")), rows.filter((r) => !r.event_type.startsWith("cash."))];
     let moved = 0;
     // Uma pista pode esperar a outra (a venda espera a abertura; o fechamento espera as vendas). Se a outra andou, quem
@@ -131,6 +132,9 @@ export class CommercialSync {
         mark("sending", null, 0, row.attempts + 1);
         await this.send(c.h, c.api, c.restaurantId, row);
         mark("sent", null, 0, row.attempts + 1);
+        // A senha que liberou o desconto só sai do cofre com a venda marcada como enviada: uma queda antes disto refaz o
+        // envio, e sem ela a venda (que já existe lá) ficaria recusada para sempre.
+        if (row.event_type === "sale.completed" && c.h.raw.open && (JSON.parse(row.payload) as SalePayload).approved) await this.d.secrets?.drop(row.entity_id).catch(() => undefined);
         out.sent++;
       } catch (e) {
         if (e instanceof Hold) {
@@ -225,11 +229,12 @@ export class CommercialSync {
     }
     if (row.event_type === "command.link" || row.event_type === "command.transfer") {
       // A comanda aberta aqui só existe lá depois do primeiro lançamento: vincular antes dá "não encontrada". A troca de
-      // mesa leva as comandas que estão na mesa: espera os vínculos feitos antes dela (que já esperam os lançamentos).
+      // mesa leva as comandas que estão na mesa: espera os vínculos feitos antes dela (que já esperam os lançamentos). E um
+      // não passa à frente do outro: fora da ordem, a comanda terminava em outra mesa lá.
       const link = row.event_type === "command.link";
-      const before = h.raw.prepare(`SELECT count(*) n FROM sync_outbox WHERE seq < ? AND status NOT IN ('sent','blocked') AND ${link ? "event_type='command.items' AND entity_id=?" : "event_type='command.link'"}`)
+      const before = h.raw.prepare(`SELECT count(*) n FROM sync_outbox WHERE seq < ? AND status NOT IN ('sent','blocked') AND ${link ? "(event_type='command.transfer' OR (event_type IN ('command.items','command.link') AND entity_id=?))" : "event_type IN ('command.link','command.transfer')"}`)
         .get(...(link ? [row.seq, row.entity_id] : [row.seq])) as { n: number };
-      if (before.n > 0) throw new Hold("Espera os lançamentos da comanda chegarem ao StarChef.");
+      if (before.n > 0) throw new Hold("Espera o que foi feito antes na comanda ou na mesa chegar ao StarChef.");
     }
     if (row.event_type === "command.link") {
       const table = str(p.tableId);
@@ -365,6 +370,14 @@ export class CommercialSync {
       throw e;
     };
     if (row.event_type === "table.order") {
+      // A mesa usada por outro cliente antes deste: lá ela só fica livre quando a venda (ou a liberação) dele chega PAGA.
+      const before = h.raw.prepare(`SELECT s.status st FROM sync_outbox s WHERE s.seq < ? AND s.entity_id <> ? AND s.status <> 'sent' AND (
+          (s.event_type='sale.completed' AND json_extract(s.payload,'$.table.id')=?)
+          OR (s.event_type='table.release' AND (json_extract(s.payload,'$.tableId')=? OR EXISTS (SELECT 1 FROM sync_outbox o WHERE o.event_type='table.order' AND o.entity_id=s.entity_id AND json_extract(o.payload,'$.tableId')=?)))) LIMIT 1`)
+        .get(row.seq, row.entity_id, str(p.tableId), str(p.tableId), str(p.tableId)) as { st: string } | undefined;
+      // a recusada não segura (como no resto da fila): este também para na F9, com o motivo, e o caixa pode fechar
+      if (before?.st === "blocked") throw new Refused("A venda anterior desta mesa foi recusada pelo StarChef, e lá a mesa continua ocupada: resolva-a e use Reenviar.");
+      if (before) throw new Hold("Espera a venda anterior desta mesa chegar ao StarChef.");
       await api.request("POST", "/orders/submit/", { id: row.entity_id, restaurant: restaurantId, order_type: "table", table: str(p.tableId), guests: Number(p.guests) || 0,
         items: itemsBody((p.items ?? []) as SalePayload["items"]), payments: [], ...(p.kitchen ? { kitchen: { client_batch_serial: str((p.kitchen as Record<string, unknown>).serial), offline_printed: (p.kitchen as Record<string, unknown>).printed === true } } : {}) }, undefined).catch((e: unknown) => refuse(e));
       return;
@@ -471,7 +484,8 @@ export class CommercialSync {
 
   private async sale(h: Handle, api: ApiClient, restaurantId: string, remoteCash: string, p: SalePayload) {
     const k = h.raw.prepare("SELECT batch_id b, printed_here p FROM kitchen_batches WHERE sale_id=?").get(p.id) as { b: string; p: number } | undefined;
-    const password = p.approved && p.totals.discounts > 0 ? await this.d.secrets?.get(p.id) : null;
+    // cofre do sistema ainda travado: espera (sem a senha o StarChef recusaria o desconto e a venda ficaria recusada)
+    const password = p.approved && p.totals.discounts > 0 ? await this.d.secrets?.get(p.id).catch((e: unknown) => { throw new Hold(e instanceof Error ? e.message : "Esperando o cofre do sistema."); }) : null;
     if (p.approved && p.totals.discounts > 0 && !password) throw new Refused("O desconto foi liberado com a senha do restaurante, mas ela não está mais neste terminal. Cancele a venda no StarChef ou peça a um gerente para reenviar.");
     // A nota é deste terminal (o documento nasceu com a venda, ou a loja emite aqui só ao confirmar a impressão ou nunca
     // sozinha e ele ainda não existe): a nuvem não emite outra, e o "Emitir nota" da retaguarda pede a ele (redo.ts).
@@ -502,13 +516,18 @@ export class CommercialSync {
       if (JSON.stringify(fresh.payments) === JSON.stringify(body.payments)) throw e;
       return submit(fresh);
     })) as { order?: Record<string, unknown>; nota?: { registrada?: unknown } };
-    if (password) await this.d.secrets?.drop(p.id).catch(() => undefined);
     const o = r.order;
     if (!o) throw new OfflineError("Resposta inesperada do servidor.");
     // Registrada junto: o envio da nota que estava na fila não precisa sair. Sem `nota` na resposta (StarChef antigo)
     // ou recusada lá, ele sai como sempre.
     if (note && r.nota?.registrada === true) h.raw.prepare("UPDATE sync_outbox SET status='sent', failure_reason=NULL WHERE event_type='fiscal_document.updated' AND entity_id=? AND seq<=? AND status<>'sent'").run(note.docId, note.seq);
-    if (p.service?.kind === "delivery" && o.delivery_address !== p.service.addressId) await api.request("PATCH", `/orders/${p.id}/`, { delivery_address: p.service.addressId }, undefined); // o envio não leva o endereço
+    // O envio não leva o endereço. Recusado (apagado do cadastro depois da venda): ela já está lá, paga; não vira "Recusada".
+    if (p.service?.kind === "delivery" && o.delivery_address !== p.service.addressId) {
+      await api.request("PATCH", `/orders/${p.id}/`, { delivery_address: p.service.addressId }, undefined).catch((e: unknown) => {
+        if (!(e instanceof ApiError) || e.status === 401 || e.status === 429) throw e;
+        if (h.raw.open) audit(h.db as unknown as Q, "sale.address_refused", "sale", p.id, e.message.slice(0, 250), null);
+      });
+    }
     h.raw.prepare("UPDATE sales SET remote_number=? WHERE id=?").run(o.sequence == null ? null : String(o.sequence), p.id);
     if (o.payment_status !== "paid") {
       throw new Refused(`Enviada, mas o StarChef registrou R$ ${String(o.total)} (${String(o.payment_status)}). Confira o pedido ${String(o.sequence ?? "")}.`);
@@ -539,8 +558,10 @@ export class CommercialSync {
    * Situação das últimas notas da nuvem, para a F8: UMA consulta (GET /invoices/), só com a F8 aberta. Antes era um
    * POST /invoices/emit/ a cada venda. Sem rede ou sem permissão: vale o que já estava guardado.
    */
-  static async cloudNotes(h: Handle, api: ApiClient) {
-    const d = (await api.request("GET", "/invoices/?ordering=-created_at&page_size=20&document_model=65").catch(() => null)) as { results?: unknown } | null;
+  static async cloudNotes(h: Handle, api: ApiClient, restaurantId?: string) {
+    // `restaurant`: o administrador de uma conta com várias lojas via as 20 últimas de TODAS, e as desta podiam nem aparecer
+    const q = new URLSearchParams({ ...(restaurantId ? { restaurant: restaurantId } : {}), ordering: "-created_at", page_size: "20", document_model: "65" });
+    const d = (await api.request("GET", `/invoices/?${q}`).catch(() => null)) as { results?: unknown } | null;
     const rows = (Array.isArray(d?.results) ? d.results : []) as Record<string, unknown>[];
     const set = h.raw.prepare("UPDATE sales SET cloud_fiscal=? WHERE id=? AND NOT EXISTS (SELECT 1 FROM fiscal_documents f WHERE f.sale_id=sales.id)");
     h.raw.transaction(() => {
@@ -611,11 +632,14 @@ export class CommercialSync {
     return { pending: n("status IN ('pending','failed','sending')"), blocked: n("status = 'blocked'") };
   }
 
-  /** Lançamento de comanda que o StarChef recusou: não existe lá, e sem descartar a comanda nunca seria cobrada aqui. */
+  /**
+   * Lançamento de comanda que o StarChef recusou: não existe lá, e sem descartar a comanda nunca seria cobrada aqui. O da
+   * mesa também: a conta dela continua aqui, e a venda concluída leva tudo pelo mesmo UUID.
+   */
   discard(h: Handle, id: string, operatorId: string | null) {
     if (discardDeadTurn(h, id, operatorId)) return;
-    const r = h.raw.prepare("UPDATE sync_outbox SET status='sent', failure_reason='Descartado: ' || coalesce(failure_reason,'') WHERE id=? AND event_type IN ('command.items','command.note','command.void','command.link','command.transfer') AND status='blocked'").run(id);
-    if (r.changes === 0) throw new DomainError("Só uma operação de comanda recusada pode ser descartada.");
+    const r = h.raw.prepare("UPDATE sync_outbox SET status='sent', failure_reason='Descartado: ' || coalesce(failure_reason,'') WHERE id=? AND event_type IN ('command.items','command.kitchen','command.note','command.void','command.link','command.transfer','table.order','table.void','table.release') AND status='blocked'").run(id);
+    if (r.changes === 0) throw new DomainError("Só uma operação de comanda ou de mesa recusada pode ser descartada.");
     audit(h.db as unknown as Q, "sync.discard", "sync_outbox", id, "", operatorId);
   }
 
@@ -649,7 +673,7 @@ export class CommercialSync {
       const unitCents = configure(now, i.options ?? NO_OPTIONS).unitCents;
       // Era por peso e virou unidade: as unidades mais próximas, ao menos uma.
       const qtyMilli = now.unit === "UN" && i.unit === "KG" ? Math.max(1000, Math.round(i.qtyMilli / 1000) * 1000) : i.qtyMilli;
-      if (now.unit !== i.unit) changes.push(`${i.description}: ${i.qtyMilli / 1000} kg → ${qtyMilli / 1000} un`);
+      if (now.unit !== i.unit) changes.push(i.unit === "KG" ? `${i.description}: ${formatQty(i.qtyMilli, "KG")} kg → ${qtyMilli / 1000} un` : `${i.description}: ${i.qtyMilli / 1000} un → ${formatQty(qtyMilli, "KG")} kg`);
       if (unitCents !== i.unitCents) changes.push(`${i.description}: R$ ${brl(i.unitCents)} → R$ ${brl(unitCents)}`);
       return { ...i, unit: now.unit, qtyMilli, unitCents, discountCents: Math.min(i.discountCents, lineTotal(unitCents, qtyMilli)) };
     });

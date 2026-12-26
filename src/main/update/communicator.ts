@@ -13,9 +13,10 @@
  * O cofre dos emitentes, o token e a porta ficam na pasta de dados do comunicador: a troca não pede nada a ninguém.
  * Uma versão do PDV que traga comunicador mais novo vale sobre a baixada (`effective`).
  */
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 
 export const REPO = "Matheus-Matta/app-fiscal-acbr";
@@ -67,7 +68,7 @@ export type UpdaterDeps = {
   enabled: () => boolean;
   /** Espera a fila fiscal, troca para `exe`, confere a versão; false = voltou ao anterior. */
   apply: (exe: string, version: string) => Promise<boolean>;
-  extract: (file: string, into: string) => void;
+  extract: (file: string, into: string) => void | Promise<void>;
   onChange?: (s: CommunicatorUpdate) => void;
   fetch?: typeof fetch;
   /** Testes: outra chave pública no lugar da do projeto. */
@@ -170,14 +171,14 @@ export class CommunicatorUpdater {
     try {
       const archive = join(work, name);
       writeFileSync(archive, bytes);
-      this.d.extract(archive, join(work, "x"));
+      await this.d.extract(archive, join(work, "x"));
       const folder = join(work, "x", "AcbrFiscal");
       if (!existsSync(join(folder, EXE))) throw new Error(`O pacote do comunicador ${version} não tem ${EXE}.`);
       writeFileSync(join(folder, "versao.txt"), `${version}\n`);
       rmSync(into, { recursive: true, force: true });
       renameSync(folder, into);
     } finally {
-      rmSync(work, { recursive: true, force: true });
+      await rm(work, { recursive: true, force: true });
     }
 
     this.set({ state: "installing", message: `Trocando para o comunicador ${version}…` });
@@ -192,16 +193,26 @@ export class CommunicatorUpdater {
     renameSync(`${this.file}.novo`, this.file);
     // Fica a em uso e a anterior (caminho de volta); o resto sai.
     for (const f of readdirSync(this.d.dir)) {
-      if (f !== version && f !== before?.dir && f !== "atual.json" && /^\d+\.\d+\.\d+$/.test(f)) rmSync(join(this.d.dir, f), { recursive: true, force: true });
+      if (f !== version && f !== before?.dir && f !== "atual.json" && /^\d+\.\d+\.\d+$/.test(f)) await rm(join(this.d.dir, f), { recursive: true, force: true });
     }
     this.set({ state: "updated", version, available: null, checkedAt: now(), message: `Comunicador atualizado para a ${version}.` });
   }
 }
 
-/** Descompacta o pacote do Release: zip no Windows (o tar do sistema, que recusa caminho com ".."), tar.gz no Linux. */
-export function extractArchive(file: string, into: string) {
+/**
+ * Descompacta o pacote do Release: zip no Windows (o tar do sistema, que recusa caminho com ".."), tar.gz no Linux.
+ * Sem travar o processo principal: a atualização roda com o caixa vendendo, e descompactar ~55 MB leva segundos num PC
+ * de caixa (com `spawnSync`, lançar item, pagar e emitir ficavam parados esse tempo todo).
+ */
+export function extractArchive(file: string, into: string): Promise<void> {
   mkdirSync(into, { recursive: true });
   const tar = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
-  const r = spawnSync(tar, [process.platform === "win32" ? "-xf" : "-xzf", file, "-C", into], { windowsHide: true, encoding: "utf8" });
-  if (r.status !== 0) throw new Error(`Não deu para descompactar o comunicador (${(r.stderr || r.error?.message || String(r.status)).trim().slice(0, 200)}).`);
+  return new Promise((resolve, reject) => {
+    let err = "";
+    const fail = (why: string) => reject(new Error(`Não deu para descompactar o comunicador (${why.trim().slice(0, 200)}).`));
+    const p = spawn(tar, [process.platform === "win32" ? "-xf" : "-xzf", file, "-C", into], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    p.stderr?.on("data", (d: Buffer) => { if (err.length < 2000) err += d.toString("utf8"); });
+    p.once("error", (e) => fail(e.message));
+    p.once("close", (code) => (code === 0 ? resolve() : fail(err || String(code))));
+  });
 }

@@ -64,6 +64,12 @@ export const Tag = ({ tone = "neutral", spaced, children }: { tone?: string; spa
   <span className={cx("inline-flex rounded-md px-2 py-0.5 align-middle text-[11.5px] font-bold whitespace-nowrap", spaced && "ms-2", TONES[tone] ?? TONES.neutral)}>{children}</span>
 );
 
+/**
+ * O modal de cima. Todos os diálogos abertos escutam o Esc na mesma janela: só o de cima responde, e encerra o evento
+ * (`stopImmediatePropagation`), senão fechar o cancelamento fechava junto a lista de pedidos por baixo.
+ */
+const topModal = () => [...document.querySelectorAll<HTMLElement>("[data-dialog]:not([data-page]):not([data-lock]):not([role=region])")].at(-1);
+
 /** Página que ocupa o centro do PDV (sem moldura). Esc volta. `locked`: as teclas de navegação não valem. */
 export function Page({ label, onClose, locked, className, children }: { label: string; onClose: () => void; locked?: boolean; className?: string; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
@@ -71,7 +77,7 @@ export function Page({ label, onClose, locked, className, children }: { label: s
   close.current = onClose;
   useEffect(() => {
     // Modal aberto por cima da página (CPF no pagamento, por exemplo): o Esc é dele.
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !document.querySelector("[data-dialog]:not([data-page])")) { e.preventDefault(); e.stopPropagation(); close.current(); } };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !document.querySelector("[data-dialog]:not([data-page])")) { e.preventDefault(); e.stopImmediatePropagation(); close.current(); } };
     window.addEventListener("keydown", onKey, true);
     const t = setTimeout(() => { if (!box.current?.contains(document.activeElement)) (box.current?.querySelector<HTMLElement>("input:not([type=checkbox]):not([disabled])") ?? box.current?.querySelector<HTMLElement>("button:not([disabled])"))?.focus(); });
     return () => { clearTimeout(t); window.removeEventListener("keydown", onKey, true); };
@@ -123,8 +129,10 @@ export function Dialog({ open, title, onClose, children, footer, width = 420, sc
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        const top = topModal();
+        if (top && !top.contains(box.current)) return; // há outro por cima: a tecla é dele
         event.preventDefault();
-        event.stopPropagation();
+        event.stopImmediatePropagation();
         onClose();
       }
     };

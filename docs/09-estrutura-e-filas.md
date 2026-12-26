@@ -169,6 +169,19 @@ Colunas principais de `sync_outbox`:
 Fica **fora** da fila (só online): cancelar venda concluída (`services/cancel.ts`), cobrar comanda, cadastro de cliente
 e de impressora. Essas operações pedem rede na hora e dizem o motivo se não houver.
 
+Venda deste terminal cancelada direto no StarChef (é o caminho da loja sem senha do restaurante e sem "cancelar sem
+senha"): a leitura dos pedidos (`services/orders.ts`, `settleCancelled`, a cada carga e no F2) a marca cancelada aqui
+também, auditada como "cancelada no StarChef", e a rede da loja reabre os itens de comanda que ela tinha cobrado. Sem
+isso a gaveta esperada e o relatório do caixa seguiriam contando o dinheiro devolvido.
+
+Se o pedido foi cancelado lá enquanto a NFC-e ainda estava na fila daqui (pendente ou em contingência), o StarChef não
+tinha nota para cancelar. Quando ela sai autorizada, a conferência de cada minuto (`fiscal/orphans.ts`) pergunta ao
+StarChef: nota já cancelada lá, só anota aqui; senão este terminal cancela na SEFAZ e, se a nota chegou a ser registrada
+lá, registra o cancelamento. Recusa da SEFAZ (prazo vencido) não é repetida: fica na nota e na auditoria, para o contador.
+
+Sangria e suprimento numa loja sem senha do restaurante vão pela fila e ficam esperando o gerente aprovar no StarChef,
+que no fechamento só conta os aprovados: a tela de fechar o caixa avisa quantos deste turno foram feitos assim.
+
 ### 4.3 Estados de um evento
 
 ```mermaid
@@ -421,9 +434,18 @@ Cada vez *k* de cada comanda tem duas decisões do grupo, cada uma um Paxos de u
   backup do banco da loja num PC enquanto há comanda reservada pode fazer ele esquecer uma promessa. Restaure com as
   comandas sem reserva (F9 › Rede da loja, todos conectados e nada em cobrança). O número das operações de cada caixa
   na rede nunca volta atrás (`store.ts` › `next`), então lançamento feito depois da restauração não some.
-- Com internet, a venda de comanda também reserva no grupo antes de gravar (automático, quando a maioria está ao
-  alcance; `lan/index.ts` › `beforeSale`), para o "paga" chegar aos colegas: senão um deles, ficando sem internet depois,
-  cobraria de novo do próximo cliente do cartão. Venda que não grava desfaz a reserva automática.
+- A venda de comanda também reserva no grupo antes de gravar, com ou sem internet (automático, quando a maioria está
+  ao alcance; `lan/index.ts` › `beforeSale`). Com internet, para o "paga" chegar aos colegas: senão um deles, ficando sem
+  internet depois, cobraria de novo do próximo cliente do cartão. Sem internet, para quem perdeu a internet entre abrir
+  a comanda e concluir o pagamento não precisar voltar e tocar em Reservar. Venda que não grava desfaz a reserva
+  automática.
+- Com internet e um item que só um colega tem (a Balança Rápida sem internet, por exemplo), a comanda também pede a
+  reserva: o caixa leva o item ao StarChef junto com a venda (repassado, como acima). O aviso diz quem lançou: o
+  lançamento na rede leva o nome do operador (`by`, dentro do evento assinado), e a tela mostra "lançado por Maria em
+  PDV 02". A comanda aberta e travada pela rede relê sozinha a cada aviso dos colegas, e o aviso some quando o item chega.
+- Reservar junta antes o que este caixa acabou de lançar (`node.capture()`), para o próprio lançamento não ficar fora
+  da reserva. Um colega desconhecido que bate na porta faz a lista de colegas ser baixada de novo em até 1 min (em vez
+  de 15).
 - Fechada pela nuvem por outro caminho (app do garçom, web, PDV sem a rede): o caixa com internet que lê a comanda e
   não acha um item que a rede sabia estar no StarChef antes da leitura avisa o grupo (evento "void" assinado,
   `store.ts` › `cloudClosed`/`publishCloudClosed`); o item sai do aberto em todos os caixas.

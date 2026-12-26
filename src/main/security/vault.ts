@@ -1,5 +1,5 @@
 /** Cofre: token de sessão e credenciais offline, cifrados com a chave do Windows (DPAPI, via safeStorage). */
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { app, safeStorage } from "electron";
@@ -30,7 +30,7 @@ export const vault = {
   /** Em ordem e atômico. Sem cofre do sistema NADA é gravado: segredo em texto puro não é alternativa. */
   save(v: VaultData): Promise<void> {
     const run = queue.then(async () => {
-      if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new DomainError("O cofre do Windows não está disponível neste usuário.");
+      if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new DomainError("O cofre do sistema não está disponível neste usuário.");
       const data = await safeStorage.encryptStringAsync(JSON.stringify(v));
       mkdirSync(dirname(file()), { recursive: true });
       writeFileSync(`${file()}.tmp`, data);
@@ -49,16 +49,28 @@ export const vault = {
  */
 const sealedFile = () => join(app.getPath("userData"), "approvals.bin");
 let sealedQueue: Promise<unknown> = Promise.resolve();
-async function readSealed(): Promise<Record<string, string>> {
+/**
+ * null: o arquivo existe e o cofre não o abre (outro usuário, arquivo estragado). Cofre do sistema ainda indisponível
+ * (Linux: o chaveiro destrava depois de o PDV abrir com o sistema) lança: responder "não tem" faria a assinatura das
+ * vendas e a rede da loja criarem chaves novas por cima das verdadeiras.
+ */
+async function readSealed(): Promise<Record<string, string> | null> {
   if (!existsSync(sealedFile())) return {};
-  try { return JSON.parse((await safeStorage.decryptStringAsync(readFileSync(sealedFile()))).result) as Record<string, string>; } catch { return {}; }
+  if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new DomainError("O cofre do sistema ainda não está disponível. Tente de novo em instantes.");
+  try { return JSON.parse((await safeStorage.decryptStringAsync(readFileSync(sealedFile()))).result) as Record<string, string>; } catch { return null; }
 }
 function changeSealed(fn: (all: Record<string, string>) => void): Promise<void> {
   const run = sealedQueue.then(async () => {
-    const all = await readSealed();
+    const saved = await readSealed(), all = saved ?? {};
+    // Ilegível agora: gravar por cima apagaria todos os segredos deste PC (assinatura das vendas, rede da loja). O
+    // arquivo fica guardado ao lado (continua cifrado) antes de começar outro.
     fn(all);
+    if (saved === null) {
+      if (Object.keys(all).length === 0) return; // só retirar um segredo: sem ler o arquivo, não há o que mudar nele
+      copyFileSync(sealedFile(), `${sealedFile()}.ilegivel-${Date.now()}`); // cada uma com seu nome: não apaga a anterior
+    }
     if (Object.keys(all).length === 0) return rmSync(sealedFile(), { force: true });
-    if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new DomainError("O cofre do Windows não está disponível neste usuário.");
+    if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new DomainError("O cofre do sistema não está disponível neste usuário.");
     writeFileSync(`${sealedFile()}.tmp`, await safeStorage.encryptStringAsync(JSON.stringify(all)));
     renameSync(`${sealedFile()}.tmp`, sealedFile());
   });
@@ -66,7 +78,7 @@ function changeSealed(fn: (all: Record<string, string>) => void): Promise<void> 
   return run;
 }
 export const sealed = {
-  get: async (id: string) => (await readSealed())[id] ?? null,
+  get: async (id: string) => (await readSealed())?.[id] ?? null,
   set: (id: string, secret: string) => changeSealed((all) => { all[id] = secret; }),
   drop: (id: string) => changeSealed((all) => { delete all[id]; }),
 };

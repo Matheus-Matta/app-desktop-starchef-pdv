@@ -22,7 +22,8 @@ const PRIVATE = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
 export async function fetchPeers(api: ApiClient, restaurantId: string, self: string): Promise<Peer[]> {
   const out: Peer[] = [];
   for (let page = 1; page <= 5; page++) {
-    const d = (await api.request("GET", `/pdv-terminals/?is_active=true&page_size=100&page=${page}`)) as { results?: unknown; next?: unknown };
+    // `restaurant`: o administrador de uma conta com várias lojas recebia os terminais de todas (e só os 500 primeiros)
+    const d = (await api.request("GET", `/pdv-terminals/?restaurant=${encodeURIComponent(restaurantId)}&is_active=true&page_size=100&page=${page}`)) as { results?: unknown; next?: unknown };
     for (const r of (Array.isArray(d.results) ? d.results : []) as Record<string, unknown>[]) {
       const id = str(r.installation_id), key = str(r.lan_public_key), lan = ((r.report as Record<string, unknown> | null)?.lan ?? null) as Record<string, unknown> | null;
       // só os desta loja: terminal sem loja (administrador sem loja fixa) não entra na maioria de loja nenhuma

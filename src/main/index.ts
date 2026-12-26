@@ -9,7 +9,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, session, shell } from "elect
 
 import type { AppConfig } from "../shared/ipc.ts";
 import { type Identity, SessionService } from "./backend/session.ts";
-import { getConfig, installationId, saveLocalServer, setConfig } from "./config.ts";
+import { getConfig, installationId, provisionalIdentity, saveLocalServer, setConfig } from "./config.ts";
 import { type Handle, open } from "./database/index.ts";
 import { dailyBackup, prune } from "./database/maintenance.ts";
 import { startFiscal } from "./fiscal/index.ts";
@@ -17,7 +17,7 @@ import { startHardware } from "./hardware/index.ts";
 import { registerBusinessIpc, type Register, resultAsync } from "./ipc.ts";
 import { sealed, vault, warmVault } from "./security/vault.ts";
 import { makeSigner } from "./security/signing.ts";
-import { isOffline, refreshCommands, refreshCustomers } from "./services/commands.ts";
+import { copyBehindLan, isOffline, refreshCommands, refreshCustomers } from "./services/commands.ts";
 import { refreshCoupons } from "./services/coupons.ts";
 import { refreshTableOrders } from "./services/tableOrders.ts";
 import { refreshOrders } from "./services/orders.ts";
@@ -37,6 +37,10 @@ import { startLan } from "./lan/index.ts";
 import { heldBy, unfinishedPaid } from "./lan/closing.ts";
 import { selfOf } from "./lan/store.ts";
 import { due, getSchedule, markRun, setSchedule } from "./sync/schedule.ts";
+
+// Tarefa de fundo que falhou sem quem a esperasse (conferência do comunicador, cofre travado, rede): fica no registro e
+// o caixa segue. Sem isto, conforme a versão do Electron, ela virava erro do processo principal ou sumia sem rastro.
+process.on("unhandledRejection", (e: unknown) => console.error("[principal] tarefa de fundo falhou:", e instanceof Error ? e.message : String(e)));
 
 let win: BrowserWindow | null = null;
 let operator: SessionService | null = null;
@@ -61,6 +65,10 @@ let lanFollow: (() => void) | null = null, lanStop: (() => void) | null = null;
 let lanBeforeSale: ((h: Handle, sale: unknown, online: boolean) => Promise<string[]>) | null = null;
 let lanUndo: ((h: Handle, commands: string[]) => void) | null = null;
 let lanCancelled: ((h: Handle, sale: string) => void) | null = null;
+let lanPaid: (() => void) | null = null;
+let lanCapture: (() => void) | null = null;
+/** Um cupom mudou no StarChef: a próxima carga do canal ao vivo traz os cupons também. */
+let couponsDue = false;
 function pushNow() { void sync?.run().catch((e: unknown) => console.error("[sync]", e)); }
 
 /** Cópia do dia e limpeza técnica. A limpeza só roda depois da cópia. */
@@ -68,6 +76,8 @@ function maintain() {
   if (!operator?.info()) return;
   const h = operator.handle();
   void dailyBackup(h).then((file) => { if (file && h.raw.open) prune(h); }).catch((e: unknown) => console.error("[backup]", e instanceof Error ? e.message : "erro"));
+  // estatísticas do SQLite em dia (rápido: só reanalisa as tabelas que mudaram muito): as consultas seguem rápidas com a loja crescendo
+  try { if (h.raw.open) h.raw.pragma("optimize"); } catch (e) { console.error("[banco] optimize", e instanceof Error ? e.message : "erro"); }
 }
 
 const overlay = (theme: AppConfig["theme"]) => (theme === "dark" ? { color: "#0b0b0e", symbolColor: "#d4d4d8", height: 43 } : { color: "#ffffff", symbolColor: "#334155", height: 43 });
@@ -112,6 +122,7 @@ function createWindow() {
       nodeIntegration: false,
       webSecurity: true,
       devTools: !app.isPackaged,
+      spellcheck: false, // corretor ortográfico: dicionário na memória e conferência a cada tecla, sem uso no PDV
     },
   });
   win.once("ready-to-show", () => { if (!hideAtStart) win?.show(); hideAtStart = false; });
@@ -162,7 +173,10 @@ function createWindow() {
       type: "warning", buttons: ["Continuar no PDV", "Fechar mesmo assim"], defaultId: 0, cancelId: 0,
       title: "Venda em andamento", message: "Há uma venda em andamento.",
     });
-    if (choice === 1) event.preventDefault();
+    if (choice === 1) return event.preventDefault();
+    // Continua no PDV: a saída foi desfeita, então a bandeja volta e o "x" torna a esconder a janela.
+    quitting = false;
+    applyBackground(getConfig().background !== false);
   });
 
   // F11 = tela cheia (nativo do app). DevTools só em desenvolvimento (Ctrl+Shift+I).
@@ -202,7 +216,7 @@ function openStore(id: Identity): Handle {
   const h = open(join(app.getPath("userData"), "stores", safe(id.accountId), safe(id.restaurantId), "starchef.sqlite"));
   if (h.migratedFrom !== null) guard?.markMigrated();
   const set = h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at");
-  set.run("terminal_id", installationId(), nowIso());
+  if (!provisionalIdentity()) set.run("terminal_id", installationId(), nowIso()); // a provisória não troca a do banco
   set.run("store_id", id.restaurantId, nowIso());
   return h;
 }
@@ -223,7 +237,7 @@ function registerIpc(s: SessionService) {
     hardware?.print.afterFiscal(h);
     pushNow();
   }));
-  const hw = (hardware = startHardware(handle as unknown as Register, () => s.handle(), () => ({ name: s.info()?.restaurantName ?? "", operator: s.info()?.name ?? "" }), () => win));
+  const hw = (hardware = startHardware(handle as unknown as Register, () => s.handle(), () => ({ name: s.info()?.restaurantName ?? "", operator: s.info()?.name ?? "" }), () => win, () => s.canManageDevices));
   // Loja que emite ao confirmar a impressão: o "sim" do "Imprimir a NFC-e?" cria a nota deste terminal.
   hw.print.useFiscal({
     // emite mesmo (emissão ligada E dados fiscais da loja baixados): senão a pergunta não emitiria e a venda segue com o recibo
@@ -243,16 +257,24 @@ function registerIpc(s: SessionService) {
    * cada aviso do canal ao vivo. NUNCA no meio de uma operação, e nunca por relógio: o caixa só lê o que está aqui.
    */
   let loaded: Handle | null = null, retryAt = 0, pulling: Promise<void> | null = null, again: boolean | null = null;
-  let endedAt = 0, waiting: NodeJS.Timeout | null = null;
+  let endedAt = 0, waiting: NodeJS.Timeout | null = null, soon: NodeJS.Timeout | null = null;
   const pullShared = (people: boolean): Promise<void> => {
     if (pulling) { again = (again ?? false) || people; return pulling; }
     const c = s.context();
     if (!c || s.info()?.mode !== "online") return Promise.resolve();
     pulling = (async () => {
+      const coupons = people || couponsDue;
+      couponsDue = false;
       await sync?.run().catch(() => undefined); // o lançado aqui chega antes de baixar a comanda de novo
-      const r = await Promise.allSettled([refreshCommands(c), refreshOrders(c), refreshTableOrders(c), ...(people ? [refreshCustomers(c), refreshCoupons(c)] : [])]);
+      const r = await Promise.allSettled([refreshCommands(c), refreshOrders(c, (id) => lanCancelled?.(c.h, id)), refreshTableOrders(c), ...(people ? [refreshCustomers(c)] : []), ...(coupons ? [refreshCoupons(c)] : [])]);
       // A rede caiu no meio: a carga do login não aconteceu. Tenta de novo em 1 min (não é releitura por relógio).
+      if (coupons && r.at(-1)?.status === "rejected") couponsDue = true; // os cupons ficam para a próxima carga
       if (people && r.some((x) => x.status === "rejected" && isOffline(x.reason))) { loaded = null; retryAt = Date.now() + 60_000; }
+      // O aviso que trouxe até aqui não se repete: carga que a rede cortou, ou item lido há pouco e ainda sem cozinha, é conferido em 30 s.
+      else if (r.some((x) => x.status === "rejected" && isOffline(x.reason)) || (r[0].status === "fulfilled" && r[0].value)) {
+        soon ??= setTimeout(() => { soon = null; live?.(); }, 30_000);
+        soon.unref();
+      }
     })().finally(() => {
       pulling = null;
       endedAt = Date.now();
@@ -280,11 +302,17 @@ function registerIpc(s: SessionService) {
   const tef = startTef(handle as unknown as Register, s, () => win);
   sync = new CommercialSync({ current: () => s.context(), secrets: sealed, sign: makeSigner(sealed), cashProof: (remote, nonce) => s.cashProof(remote, nonce), simulated: () => f.simulated(), onChange: () => { if (win && !win.isDestroyed()) win.webContents.send("sync:change"); } });
   // Rede da loja (lan/): a loja aberta conversa com os colegas; o que muda neles relê as comandas abertas na tela.
-  // no máximo um aviso a cada 3 s: cada lançamento na loja recarregaria a lista de comandas aberta (consulta ao StarChef)
+  // Os avisos da rede chegam juntos: a tela redesenha no máximo uma vez a cada 3 s (a lista vem da cópia, sem servidor).
   let lanTick: NodeJS.Timeout | null = null;
   const lanChanged = () => {
     if (lanTick) return;
-    lanTick = setTimeout(() => { lanTick = null; if (win && !win.isDestroyed()) win.webContents.send("orders:change"); }, 3_000);
+    lanTick = setTimeout(() => {
+      lanTick = null;
+      if (win && !win.isDestroyed()) win.webContents.send("orders:change");
+      // com internet e a cópia atrás do que a loja já mandou ao StarChef (canal ao vivo caiu): baixa de novo
+      const c = s.context();
+      if (c && s.info()?.mode === "online" && copyBehindLan(c.h)) live?.();
+    }, 3_000);
     lanTick.unref();
   };
   const lan = startLan(handle as unknown as Register, s, installationId(), lanChanged);
@@ -292,6 +320,8 @@ function registerIpc(s: SessionService) {
   lanBeforeSale = lan.beforeSale;
   lanUndo = lan.undo;
   lanCancelled = lan.cancelled;
+  lanPaid = lan.paid;
+  lanCapture = lan.capture;
   lanFollow = lan.follow;
   lanStop = lan.stop;
 
@@ -357,7 +387,7 @@ function registerIpc(s: SessionService) {
     return next;
   }));
   registerBusinessIpc(handle as unknown as Register, s, {
-    lan: { beforeSale: (h, sale, online) => lanBeforeSale?.(h, sale, online) ?? Promise.resolve([]), undo: (h, commands) => lanUndo?.(h, commands), cancelled: (h, sale) => lanCancelled?.(h, sale) },
+    lan: { beforeSale: (h, sale, online) => lanBeforeSale?.(h, sale, online) ?? Promise.resolve([]), undo: (h, commands) => lanUndo?.(h, commands), cancelled: (h, sale) => lanCancelled?.(h, sale), paid: () => lanPaid?.(), capture: () => { try { lanCapture?.(); } catch (e) { console.error("[rede]", e instanceof Error ? e.message : "erro"); } } },
     quickScale: { scaleId: () => hw.scaleId(), print: (text) => hw.print.text(text) },
     onSale: (h, sale) => { f.service.onSale(h, sale); hw.kitchen.onSale(h, sale); }, sync, printCommand: (h, o) => hw.kitchen.printCommand(h, o), printTable: (h, sale, label, only) => hw.kitchen.sendTable(h, sale, label, only), cancelNote: (h, id, reason) => f.service.cancel(h, id, reason), printText: (t) => hw.print.autoText(t),
     seal: (id, secret) => sealed.set(id, secret),
@@ -389,7 +419,7 @@ if (!app.requestSingleInstanceLock()) {
     operator = new SessionService({
       apiUrl: () => getConfig().apiUrl, installationId: installationId(), vault, openStore, onLocalServer: saveLocalServer, live: true,
       // Pedido, comanda ou mesa mudou no StarChef (garçom, outro caixa): baixa as cópias e avisa as telas.
-      onOrders: () => live?.(),
+      onOrders: (coupons) => { if (coupons) couponsDue = true; live?.(); },
       onCsc: (restaurant, csc) => (csc ? sealed.set(`fiscal.csc:${restaurant}`, JSON.stringify(csc)) : sealed.drop(`fiscal.csc:${restaurant}`)),
       onChange: (info) => {
         // Sessão vencida → entrou de novo: o canal ao vivo esteve fora, e o que mudou nesse tempo não chegou. Sem rede →

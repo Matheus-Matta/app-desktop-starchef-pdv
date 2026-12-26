@@ -52,7 +52,7 @@ export function customerService(kind: Service["kind"], c: { id: string; name: st
   const a = chosen ?? c.addresses[0];
   const parts: Address | undefined = a?.parts ?? (a?.street ? { street: a.street, number: a.number ?? "", complement: a.complement ?? "", district: a.district ?? "", city: a.city ?? "", state: (a.state ?? "").toUpperCase(), zip: a.zip ?? "", reference: a.reference ?? "" } : undefined);
   const delivery = kind === "delivery" && !!a;
-  return { kind, customerId: c.id, customerName: c.name.slice(0, 180), addressId: delivery ? a.id : null, addressText: delivery ? a.text : "", ...(c.phone ? { phone: c.phone } : {}), ...(parts ? { address: parts } : {}) };
+  return { kind, customerId: c.id, customerName: c.name.trim().slice(0, 180) || c.phone || "Cliente", addressId: delivery ? a.id : null, addressText: delivery ? a.text : "", ...(c.phone ? { phone: c.phone } : {}), ...(parts ? { address: parts } : {}) };
 }
 
 export type Payment = { id: string; method: PayMethod; amountCents: Cents; /** NSU ou referência. */ reference?: string; /** Cobrança TEF (src/main/tef). */ tefId?: string };
@@ -227,6 +227,8 @@ export function setQuantity(sale: Sale, id: string, qtyMilli: Milli): Sale {
 export function setOptions(sale: Sale, id: string, o: { options: ItemOptions; description: string; unitCents: Cents }): Sale {
   if (!Number.isInteger(o.unitCents) || o.unitCents < 0) throw new RangeError("Preço inválido.");
   if (sentToTable(sale, id)) throw new Error("Este item da mesa já foi para a cozinha: cancele e lance de novo.");
+  // Na venda do balcão vale o mesmo: o cupom já impresso não muda, e a cozinha faria o sabor (ou a observação) antigo.
+  if ((sale.kitchen?.[id] ?? 0) > 0) throw new Error("Este item já foi para a cozinha: cancele e lance de novo.");
   return mapItem(sale, id, (i) => {
     if (i.command) throw new Error("Item de comanda: altere na própria comanda.");
     const next = { ...i, ...o };
@@ -330,7 +332,7 @@ export function parseOptions(raw: unknown): ItemOptions {
     if (!Array.isArray(v) || v.length > 30 || v.some((x) => typeof x !== "string" || x.length > 64)) throw new TypeError("Venda inválida: opções");
     return v as string[];
   };
-  return { variationIds: ids(o.variationIds), addonIds: ids(o.addonIds), note: typeof o.note === "string" ? o.note.slice(0, 120) : "" };
+  return { variationIds: ids(o.variationIds), addonIds: ids(o.addonIds), note: typeof o.note === "string" ? o.note.slice(0, 500) : "" };
 }
 
 /** Valida um valor desconhecido (vindo do renderer ou do disco) e devolve um `Sale` íntegro, ou lança. */

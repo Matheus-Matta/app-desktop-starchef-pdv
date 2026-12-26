@@ -21,6 +21,8 @@ export function ServiceDialog({ open, service, onPick, onClose }: { open: boolea
   const [saving, setSaving] = useState(false);
   useEffect(() => { if (open) { setText(""); setFound([]); setForm(null); setError(null); setIndex(0); } }, [open]);
   const seq = useRef(0);
+  /** A busca a que a lista na tela pertence: o Enter antes de ela chegar não escolhe um cliente da busca anterior. */
+  const foundFor = useRef<string | null>(null);
   const [busy, setBusy] = useState(false);
   const list = useRef<HTMLDivElement>(null);
   const load = useCallback(async (page: number) => {
@@ -30,7 +32,7 @@ export function ServiceDialog({ open, service, onPick, onClose }: { open: boolea
     if (n !== seq.current) return; // resposta de uma busca antiga
     setBusy(false);
     setError(r.ok ? (r.data.offline ? "Sem conexão: estes são os clientes guardados neste terminal. Cadastrar ou editar cliente espera o StarChef." : null) : r.error);
-    if (r.ok) { setFound((old) => (page > 1 ? [...old, ...r.data.items] : r.data.items)); setTotal(r.data.total); if (page === 1) setIndex(0); } else if (page === 1) { setFound([]); setTotal(0); }
+    if (r.ok) { if (page === 1) foundFor.current = text; setFound((old) => (page > 1 ? [...old, ...r.data.items] : r.data.items)); setTotal(r.data.total); if (page === 1) setIndex(0); } else if (page === 1) { setFound([]); setTotal(0); }
   }, [text]);
   useEffect(() => {
     if (!open) return;
@@ -48,6 +50,8 @@ export function ServiceDialog({ open, service, onPick, onClose }: { open: boolea
     if (!r.ok) return setError(r.error);
     setForm(null);
     seq.current++; // a busca em andamento não apaga o recém-criado
+    setBusy(false); // e a rolagem não fica esperando por ela
+    foundFor.current = text;
     setFound([r.data]);
     setTotal(1);
     setIndex(0);
@@ -56,6 +60,7 @@ export function ServiceDialog({ open, service, onPick, onClose }: { open: boolea
   const keys = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown") { e.preventDefault(); setIndex((i) => Math.min(i + 1, found.length - 1)); }
     else if (e.key === "ArrowUp") { e.preventDefault(); setIndex((i) => Math.max(i - 1, 0)); }
+    else if (e.key === "Enter" && foundFor.current !== text) { e.preventDefault(); if (!e.repeat) void load(1); }
     else if (e.key === "Enter" && found[index]) { e.preventDefault(); pick(found[index], "counter"); }
   };
 

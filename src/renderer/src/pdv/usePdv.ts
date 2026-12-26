@@ -25,7 +25,7 @@ export function usePdv(canDiscount: boolean) {
   const [openings, setOpenings] = useState<{ id: string; openedAt: string; current: boolean; kind: "opening" | "closing"; differenceCents: number | null }[]>([]);
   const [feedback, setFeedback] = useState<Feedback>({ tone: "info", text: "Carregando…" });
   const [selected, setSelected] = useState<string | null>(null);
-  const finishing = useRef(false);
+  const finishing = useRef<Promise<string | null> | null>(null);
   const barcode = useRef(BARCODE_DEFAULTS);
   const dedup = useRef(new ChannelDedup());
   /** Esc desfaz: as inversas das últimas ações desta venda (shared/undo.ts). */
@@ -94,7 +94,7 @@ export function usePdv(canDiscount: boolean) {
     const product = options ? { ...base, ...S.configure(base, options) } : base;
     const id = uid();
     const error = apply((s) => {
-      const next = S.addItem(s, { productId: product.id, code: product.code, description: product.description, unit: product.unit, unitCents: product.unitCents, qtyMilli, options }, id);
+      const next = S.addItem(s, { productId: product.id, code: product.code || "-", description: product.description, unit: product.unit, unitCents: product.unitCents, qtyMilli, options }, id);
       return adjustCents > 0 ? S.setSurcharge(next, id, adjustCents) : adjustCents < 0 && canDiscount ? S.setDiscount(next, id, -adjustCents) : next;
     },
       `${product.description} adicionado.`, itemUndo);
@@ -131,6 +131,7 @@ export function usePdv(canDiscount: boolean) {
       const byPrice = parsed.priceCents === null ? null : gramsFromPrice(parsed.priceCents, item.unitCents);
       if (parsed.grams !== null) add(item, parsed.grams);
       else if (byPrice) add(item, byPrice.grams, byPrice.adjustCents);
+      else say("warning", `Etiqueta de ${item.description} não lançada: o produto está sem preço por quilo no cadastro.`);
       return {};
     }
     const m = /^(\d+(?:[.,]\d{1,3})?)\*(.+)$/.exec(text);
@@ -166,10 +167,14 @@ export function usePdv(canDiscount: boolean) {
   }, [commit, say]);
 
   /** Guarda a venda (rascunho no F2) e libera o caixa para a próxima. `message`: o aviso no lugar do padrão. */
-  const park = useCallback((message?: string) => {
+  /** `id`: só guarda se a venda da tela ainda for esta (o envio aos setores demora; ela pode ter sido concluída). */
+  const park = useCallback((message?: string, id?: string) => {
     const { sale, parked } = ref.current;
+    if (id && sale.id !== id) return;
     if (sale.items.length === 0) return say("warning", "Não há venda para guardar.");
     if (sale.table) return say("warning", `É a conta da mesa ${sale.table.number}: use Voltar à mesa.`);
+    // O rascunho em disco aceita 100: a 101ª faria TODA gravação falhar, e uma queda perderia a venda da vez.
+    if (parked.length >= 100) return say("danger", "Já são 100 vendas guardadas neste terminal: conclua ou descarte alguma no F2 antes de guardar outra.");
     commit({ sale: S.newSale(uid()), parked: [...parked, { ...sale, parkedAt: new Date().toISOString() }] });
     setSelected(null);
     say("success", message ?? "Venda guardada. Ctrl + Shift + G retoma.");
@@ -212,9 +217,8 @@ export function usePdv(canDiscount: boolean) {
   }, [commit, say]);
 
   /** Grava a venda. Em erro a venda continua na tela, intacta. Devolve o erro ou null. */
-  const finish = useCallback(async (): Promise<string | null> => {
-    if (finishing.current) return null;
-    finishing.current = true;
+  /** Enter repetido espera a MESMA resposta: devolver "deu certo" antes dela trocava de tela com a venda ainda aberta. */
+  const finish = useCallback((): Promise<string | null> => (finishing.current ??= (async () => {
     try {
       const r = await window.starchef.sales.complete(ref.current.sale);
       if (!r.ok) {
@@ -230,10 +234,8 @@ export function usePdv(canDiscount: boolean) {
       const error = "Processo principal sem resposta; a venda continua aberta.";
       say("danger", error);
       return error;
-    } finally {
-      finishing.current = false;
     }
-  }, [commit, refresh, say]);
+  })().finally(() => { finishing.current = null; })), [commit, refresh, say]);
 
   const setBarcode = useCallback((b: typeof BARCODE_DEFAULTS) => { barcode.current = b; }, []);
 

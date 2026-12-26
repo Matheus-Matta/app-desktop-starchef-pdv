@@ -53,9 +53,15 @@ export class ScaleManager {
   /** Último quadro bruto, para a tela de diagnóstico. */
   diagnostics() { return this.lastRaw; }
 
+  private turn = 0;
+  private closing: Promise<unknown> = Promise.resolve();
+
+  /** Duas trocas seguidas (sair de uma loja e entrar noutra): vale a última, e só depois de a porta da anterior fechar. */
   async configure(settings: ScaleSettings | null) {
+    const mine = ++this.turn;
     this.cancelAll();
     await this.disconnect();
+    if (mine !== this.turn) return;
     this.settings = settings;
     this.attempt = 0;
     if (!settings) {
@@ -72,7 +78,13 @@ export class ScaleManager {
     this.protocol = protocolFor(s.protocol);
     this.decoder = new FrameDecoder(this.protocol);
     this.publish({ state: "connecting", message: `Abrindo ${s.port}…` });
-    const transport = this.factory(s, this.protocol);
+    let transport: ScaleTransport;
+    try {
+      transport = this.factory(s, this.protocol); // porta com nome ou velocidade que o driver recusa já na criação
+    } catch (e) {
+      if (epoch === this.epoch) this.fail(e instanceof Error ? e.message : String(e), false);
+      return;
+    }
     try {
       await transport.open(
         (b) => { if (epoch === this.epoch) this.onBytes(b); },
@@ -125,7 +137,8 @@ export class ScaleManager {
     this.retry = null;
     const t = this.transport;
     this.transport = null;
-    await t?.close().catch(() => undefined);
+    if (t) this.closing = Promise.all([this.closing, t.close().catch(() => undefined)]);
+    await this.closing;
   }
 
   private publish(link: ScaleLink) {

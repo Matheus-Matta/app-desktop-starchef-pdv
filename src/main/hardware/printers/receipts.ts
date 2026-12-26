@@ -70,7 +70,7 @@ export function saleReceipt(sale: Sale, o: { store: StoreInfo; number: number | 
     L.push("CONTA DE COMANDAS", ...commands.map((c) => cut(`Comanda: ${c}`)));
     if (s) L.push(cut(`Cliente: ${s.customerName}`));
   } else {
-    L.push("BALCAO");
+    L.push(sale.table ? cut(`Mesa: ${sale.table.number}`) : "BALCAO");
     if (s) L.push(cut(`Cliente: ${s.customerName}`));
   }
   if (o.store.operator) L.push(cut(`Operador: ${o.store.operator}`));
@@ -142,7 +142,7 @@ export function testTicket(columns: number, name: string): string {
 export type CashPaper =
   | { doc: "opening"; at: string; station: string; operator: string; openingCents: number; approval: string | null }
   | { doc: "withdrawal" | "supply"; at: string; station: string; operator: string; amountCents: number; reason: string; approval: string | null }
-  | { doc: "closing"; openedAt: string; at: string; station: string; operator: string; countedCents: number; differenceCents: number; approval: string | null; sales: number; cancelled: number;
+  | { doc: "closing"; openedAt: string; at: string; station: string; operator: string; countedCents: number; differenceCents: number; approval: string | null; sales: number; cancelled: number; withinTolerance?: boolean;
       summary: { openingCents: number; cashSalesCents: number; suppliesCents: number; withdrawalsCents: number; expectedCents: number }; methods: { method: string; cents: number }[] };
 
 export function cashPaper(d: CashPaper, o: { store: string; terminal: string; columns: number; copy?: boolean; now?: Date }): string {
@@ -168,7 +168,8 @@ export function cashPaper(d: CashPaper, o: { store: string; terminal: string; co
       pair("(-) Sangrias", money(s.withdrawalsCents), w), pair("(=) Esperado em caixa", money(s.expectedCents), w), pair("Valor contado", money(d.countedCents), w), pair("Diferenca", money(d.differenceCents), w),
       rule, ...center("VENDAS POR FORMA DE PAGAMENTO", w), ...d.methods.map((m) => pair(PAY[m.method as keyof typeof PAY] ?? m.method.toUpperCase(), money(m.cents), w)),
       pair("Total de vendas", money(d.methods.reduce((a, m) => a + m.cents, 0)), w), `Vendas: ${d.sales}${d.cancelled ? ` (${d.cancelled} cancelada${d.cancelled > 1 ? "s" : ""})` : ""}`, rule,
-      `Status: ${d.differenceCents === 0 ? "FECHADO" : d.approval ? "FECHADO COM DIVERGENCIA" : "AGUARDANDO APROVACAO GERENCIAL"}`);
+      // diferença dentro da margem da loja não pede autorização: não fica "aguardando" para sempre no papel
+      `Status: ${d.differenceCents === 0 || (d.withinTolerance && !d.approval) ? "FECHADO" : d.approval ? "FECHADO COM DIVERGENCIA" : "AGUARDANDO APROVACAO GERENCIAL"}`);
     if (d.approval) L.push("Autorizado por: senha do restaurante", ...note("Justificativa", d.approval));
     L.push("Assinatura do gerente:", "", sign);
   }

@@ -2,7 +2,7 @@
 import { connect } from "node:net";
 
 import koffi from "koffi";
-import { SerialPort } from "serialport";
+import { loadSerialPort } from "../serialport.ts";
 
 import type { PrinterSettings } from "../../../shared/printer.ts";
 
@@ -19,6 +19,7 @@ function tcp(host: string, port: number, bytes: Uint8Array): Promise<void> {
   return new Promise((ok, no) => {
     let done = false;
     const s = connect({ host, port });
+    s.resume(); // o que a impressora responde é lido e ignorado: fechar com resposta não lida derruba o fim da impressão
     const finish = (e?: string) => {
       if (done) return;
       done = true;
@@ -34,7 +35,8 @@ function tcp(host: string, port: number, bytes: Uint8Array): Promise<void> {
   });
 }
 
-function serial(path: string, baudRate: number, bytes: Uint8Array): Promise<void> {
+async function serial(path: string, baudRate: number, bytes: Uint8Array): Promise<void> {
+  const SerialPort = await loadSerialPort();
   return new Promise((ok, no) => {
     const port = new SerialPort({ path, baudRate, dataBits: 8, parity: "none", stopBits: 1, autoOpen: false });
     const timer = setTimeout(() => finish(`A impressora em ${path} não respondeu.`), TIMEOUT_MS);

@@ -52,9 +52,14 @@ const queued = (h: Handle, orderId: string) =>
 function snapshot(c: Ctx, s: Stored, kitchen?: { serial: string; printed: boolean }) {
   const t = s.sale.table!;
   // Uma foto mais nova substitui a que ainda nem saiu (sem rodada de cozinha): a fila não manda estados velhos.
-  c.h.raw.prepare(`DELETE FROM sync_outbox WHERE event_type='table.order' AND entity_id=? AND status IN ('pending','failed') AND json_extract(payload,'$.kitchen') IS NULL`).run(s.sale.id);
+  const old = "event_type='table.order' AND entity_id=? AND status IN ('pending','failed') AND json_extract(payload,'$.kitchen') IS NULL";
+  // A foto trocada já foi tentada sem resposta (pode ter aberto a mesa lá): a nova herda as tentativas, e liberar a mesa
+  // continua avisando o StarChef.
+  const tried = (c.h.raw.prepare(`SELECT max(attempts) n FROM sync_outbox WHERE ${old}`).get(s.sale.id) as { n: number | null }).n ?? 0;
+  c.h.raw.prepare(`DELETE FROM sync_outbox WHERE ${old}`).run(s.sale.id);
   enqueue(c.h.db as unknown as Q, { eventType: "table.order", entityType: "table_order", entityId: s.sale.id, operatorId: c.operatorId,
     payload: { tableId: t.id, number: t.number, guests: t.guests, items: sent(s.sale), ...(kitchen ? { kitchen } : {}) } });
+  if (tried) c.h.raw.prepare("UPDATE sync_outbox SET attempts=? WHERE seq=(SELECT max(seq) FROM sync_outbox WHERE event_type='table.order' AND entity_id=?)").run(tried, s.sale.id);
   s.synced = true;
 }
 
@@ -81,10 +86,24 @@ const remotes = (h: Handle): Record<string, Obj> => {
   const r = h.raw.prepare("SELECT value v FROM settings WHERE key=?").get(REMOTE) as { v: string } | undefined;
   return r ? (JSON.parse(r.v) as Record<string, Obj>) : {};
 };
+/** O pedido fechado em outro lugar (cobrado ou cancelado no StarChef, ou por outro caixa). */
+const CLOSED = ["paid", "cancelled", "refunded"];
+/** A mesa daqui cujo pedido acabou lá fora sai deste terminal. Só o que ainda nem foi à cozinha fica, num pedido novo. */
+function closeElsewhere(c: Ctx, orderId: string, status: string) {
+  c.h.db.transaction(() => {
+    const s = all(c.h).find((x) => x.sale.id === orderId); // relido: o caixa pode ter mexido na mesa durante a consulta
+    if (!s || s.charging || queued(c.h, orderId)) return;
+    const left = live(s.sale).filter((i) => (s.sale.kitchen?.[i.id] ?? 0) === 0);
+    drop(c.h, s.table.id);
+    if (left.length) put(c.h, { table: s.table, openedAt: nowIso(), synced: false, sale: { ...newSale(randomUUID()), table: s.sale.table, items: left } });
+    audit(c.h.db as unknown as Q, "table.closed_elsewhere", "table_order", orderId, `mesa ${s.table.number}: ${status}${left.length ? `, ${left.length} item(ns) não enviado(s) em pedido novo` : ""}`, c.operatorId);
+  });
+}
 /** As mesas (guardadas) e o pedido de cada uma. Sem rede no meio: fica a cópia anterior. Pedido que fechou no meio: fica fora. */
 export async function refreshTableOrders(c: Ctx): Promise<void> {
   const out: Record<string, Obj> = {};
-  for (const t of await listTables(c)) {
+  const tables = await listTables(c);
+  for (const t of tables) {
     if (!t.order) continue;
     try {
       out[t.order.id] = (await c.api.request("GET", `/orders/${t.order.id}/`)) as Obj;
@@ -92,7 +111,20 @@ export async function refreshTableOrders(c: Ctx): Promise<void> {
       if (isOffline(e) || !(e instanceof ApiError)) throw e;
     }
   }
-  if (c.h.raw.open) c.h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").run(REMOTE, JSON.stringify(out), nowIso());
+  if (!c.h.raw.open) return;
+  c.h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").run(REMOTE, JSON.stringify(out), nowIso());
+  // As mesas abertas aqui cujo pedido não está mais em mesa nenhuma: cobrado ou cancelado por outro caixa. Sem isto a
+  // conta paga seguia aberta neste terminal para sempre. Quem responde é o pedido (a lista pode ser de antes de ele chegar).
+  for (const s of all(c.h)) {
+    if (!s.synced || s.charging || out[s.sale.id] || queued(c.h, s.sale.id)) continue;
+    try {
+      const status = str(((await c.api.request("GET", `/orders/${s.sale.id}/`)) as Obj).status);
+      if (!c.h.raw.open) return;
+      if (CLOSED.includes(status)) closeElsewhere(c, s.sale.id, status);
+    } catch (e) {
+      if (isOffline(e) || !(e instanceof ApiError)) throw e; // recusado ou desconhecido lá: a conta daqui fica como está
+    }
+  }
 }
 /** O pedido como o StarChef o tem: a cópia guardada (a operação não pergunta ao servidor). */
 async function remoteOrder(c: Ctx, orderId: string): Promise<Obj | null> {
@@ -111,7 +143,15 @@ async function merge(c: Ctx, s: Stored): Promise<boolean> {
   const known = new Set(s.sale.items.map((i) => i.id));
   let seq = s.sale.items.reduce((m, i) => Math.max(m, i.seq), 0), changed = false;
   for (const r of (Array.isArray(d.items) ? d.items : []) as Obj[]) {
-    if (known.has(str(r.id))) continue;
+    if (known.has(str(r.id))) {
+      // Cancelado no StarChef (garçom, outro caixa): sai da conta. Sem marca de cozinha: o cupom de cancelamento é de quem cancelou.
+      const mine = s.sale.items.find((i) => i.id === str(r.id))!;
+      if (mine.cancelled || !["cancelled", "comped"].includes(str(r.status))) continue;
+      const { [mine.id]: _gone, ...kitchen } = s.sale.kitchen ?? {};
+      s.sale = { ...cancelItem(s.sale, mine.id, "Cancelado no StarChef"), kitchen };
+      changed = true;
+      continue;
+    }
     const item = fromServer(c.h, r, seq + 1);
     if (!item) continue;
     seq++; changed = true;
@@ -135,7 +175,7 @@ export async function tablesMap(c: Ctx): Promise<Table[]> {
 export async function openTable(c: Ctx, raw: unknown): Promise<TableOrderView> {
   const tableId = uuid(raw), here = all(c.h).find((x) => x.table.id === tableId);
   if (here) {
-    if (!here.synced || queued(c.h, here.sale.id)) return view(here);
+    if (here.charging || !here.synced || queued(c.h, here.sale.id)) return view(here); // no pagamento a cópia guardada não muda
     try {
       if (await merge(c, here)) put(c.h, here);
       return view(here);
@@ -267,22 +307,61 @@ export async function tableKitchen(c: Ctx, raw: unknown, print: TablePrint): Pro
 /** Leva a conta da mesa para a venda do PDV. A mesa fica "no pagamento" até concluir ou voltar. */
 export async function takeTable(c: Ctx, raw: unknown): Promise<Sale> {
   const s = await stored(c, uuid(raw));
+  // O que o garçom lançou (ou cancelou) com a tela aberta entra na conta que vai para o pagamento.
+  if (s.synced && !queued(c.h, s.sale.id)) await merge(c, s).catch(() => false);
   if (live(s.sale).length === 0) throw new DomainError("A mesa ainda não tem consumo.");
   s.charging = true;
   c.h.db.transaction(() => { ensureOpen(c, s); put(c.h, s); });
   return s.sale;
 }
 
+/**
+ * Itens cancelados no pagamento que o StarChef conhece: o que a mesa já tinha mandado (pela cópia guardada dela, que não
+ * muda durante o pagamento) ou o que foi aos setores com a venda no PDV. Só a marca da venda não basta: "Enviar para os
+ * setores" depois de cancelar tira o item dela, e o cancelamento nunca chegaria ao StarChef.
+ */
+const cancelledAtPay = (sale: Sale, old: Stored | undefined) =>
+  sale.items.filter((i) => i.cancelled && Math.max(sale.kitchen?.[i.id] ?? 0, old?.sale.kitchen?.[i.id] ?? 0) > 0);
+
 /** Desistiu do pagamento: a venda (com o que mudou no PDV) volta a ser o pedido da mesa. */
-export function giveBackTable(h: Handle, raw: unknown): null {
+export function giveBackTable(c: Ctx, raw: unknown, print: TablePrint): null {
+  const h = c.h;
   let sale: Sale;
   try { sale = parseSale(raw); } catch (e) { throw new DomainError(e instanceof Error ? e.message : "Venda inválida."); }
   if (!sale.table) throw new DomainError("Esta venda não é de mesa.");
   if (sale.payments.length) throw new DomainError("Remova os pagamentos antes de voltar à mesa.");
   const old = all(h).find((x) => x.sale.id === sale.id);
   const { coupon: _c, approval: _a, ...back } = sale;
-  put(h, { table: old?.table ?? { id: sale.table.id, number: sale.table.number, sector: "", capacity: 4 }, openedAt: old?.openedAt ?? nowIso(), synced: old?.synced ?? true, sale: back });
+  const s: Stored = { table: old?.table ?? { id: sale.table.id, number: sale.table.number, sector: "", capacity: 4 }, openedAt: old?.openedAt ?? nowIso(), synced: old?.synced ?? true, sale: back };
+  h.db.transaction(() => {
+    // Cancelado no pagamento depois de enviado: cancela também no StarChef e no setor, como na tela da mesa. Sem isto a
+    // mesa ficava com consumo que não aparece: não cobrava ("sem consumo") nem liberava ("tem consumo").
+    const gone = cancelledAtPay(sale, old);
+    if (gone.length) {
+      print(h, sale, `MESA ${s.table.number}`, "remove"); // só o que o setor ainda não recebeu como cancelado
+      const kitchen = { ...sale.kitchen };
+      for (const i of gone) {
+        delete kitchen[i.id];
+        enqueue(h.db as unknown as Q, { eventType: "table.void", entityType: "table_order", entityId: sale.id, operatorId: c.operatorId, payload: { itemId: i.id, reason: i.cancelReason ?? "Cancelado no pagamento" } });
+        audit(h.db as unknown as Q, "table.void.offline", "table_order_item", i.id, `${i.description}: ${i.cancelReason ?? "cancelado no pagamento"}`.slice(0, 250), c.operatorId);
+      }
+      s.sale = { ...s.sale, kitchen };
+    }
+    // Lançado e mandado aos setores com a conta no PDV: o StarChef recebe a rodada, já impressa aqui.
+    if (old && sent(s.sale).some((i) => !((old.sale.kitchen?.[i.id] ?? 0) > 0))) snapshot(c, s, { serial: randomUUID(), printed: true });
+    put(h, s);
+  });
   return null;
+}
+
+/**
+ * Ao abrir o PDV: mesa "no pagamento" sem a venda dela guardada (queda entre levar a conta e gravar o rascunho, ou
+ * rascunho ilegível) volta a ser só uma mesa aberta. Sem isto ela ficava presa: não aceitava item nem cobrança.
+ */
+export function freeStuckTables(h: Handle, drafts: { current: Sale | null; suspended: Sale[] }) {
+  const list = all(h), kept = new Set([drafts.current, ...drafts.suspended].map((s) => s?.id));
+  if (!list.some((s) => s.charging && !kept.has(s.sale.id))) return;
+  save(h, list.map((s) => (s.charging && !kept.has(s.sale.id) ? { ...s, charging: false } : s)));
 }
 
 /** Mesa aberta por engano (sem consumo): libera aqui e no StarChef. */
@@ -290,10 +369,12 @@ export async function releaseTable(c: Ctx, raw: unknown): Promise<null> {
   const s = await stored(c, uuid(raw));
   if (s.sale.items.some((i) => !i.cancelled) || Object.keys(s.sale.kitchen ?? {}).length) throw new DomainError("A mesa tem consumo: cobre, ou cancele os itens antes de liberar.");
   c.h.db.transaction(() => {
-    // Nada saiu ainda: some da fila e o StarChef nem fica sabendo. Senão, o pedido vazio é descartado lá.
+    // Nada saiu ainda: some da fila e o StarChef nem fica sabendo. Senão (ou se uma tentativa ficou sem resposta: pode
+    // ter chegado), o pedido vazio é descartado lá.
+    const tried = !!c.h.raw.prepare(`SELECT 1 FROM sync_outbox WHERE event_type IN ${EVENTS} AND entity_id=? AND (status='failed' OR attempts > 0)`).get(s.sale.id);
     c.h.raw.prepare(`DELETE FROM sync_outbox WHERE event_type IN ${EVENTS} AND entity_id=? AND status IN ('pending','failed')`).run(s.sale.id);
-    const reached = (c.h.raw.prepare(`SELECT count(*) n FROM sync_outbox WHERE event_type IN ${EVENTS} AND entity_id=?`).get(s.sale.id) as { n: number }).n > 0;
-    if (reached) enqueue(c.h.db as unknown as Q, { eventType: "table.release", entityType: "table_order", entityId: s.sale.id, operatorId: c.operatorId, payload: { reason: "Mesa liberada sem consumo" } });
+    const reached = tried || (c.h.raw.prepare(`SELECT count(*) n FROM sync_outbox WHERE event_type IN ${EVENTS} AND entity_id=?`).get(s.sale.id) as { n: number }).n > 0;
+    if (reached) enqueue(c.h.db as unknown as Q, { eventType: "table.release", entityType: "table_order", entityId: s.sale.id, operatorId: c.operatorId, payload: { tableId: s.table.id, reason: "Mesa liberada sem consumo" } });
     audit(c.h.db as unknown as Q, "table.release", "table_order", s.sale.id, `mesa ${s.table.number}`, c.operatorId);
     drop(c.h, s.table.id);
   });
@@ -306,8 +387,8 @@ export async function releaseTable(c: Ctx, raw: unknown): Promise<null> {
  */
 export function settleTableSale(h: Handle, q: Q, sale: Sale, operatorId: string | null) {
   if (!sale.table) return;
-  for (const i of sale.items) {
-    if (i.cancelled && (sale.kitchen?.[i.id] ?? 0) > 0) enqueue(q, { eventType: "table.void", entityType: "table_order", entityId: sale.id, operatorId, payload: { itemId: i.id, reason: i.cancelReason ?? "Cancelado no pagamento" } });
+  for (const i of cancelledAtPay(sale, all(h).find((x) => x.sale.id === sale.id))) {
+    enqueue(q, { eventType: "table.void", entityType: "table_order", entityId: sale.id, operatorId, payload: { itemId: i.id, reason: i.cancelReason ?? "Cancelado no pagamento" } });
   }
   save(h, all(h).filter((x) => x.sale.id !== sale.id));
 }

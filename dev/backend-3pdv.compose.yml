@@ -1,0 +1,28 @@
+# Backend StarChef de TESTE para os testes de operação com 3 PDVs (tests/e2e/operacao-3pdv e sync-offline).
+# Precisa de um StarChef com a rede da loja e a venda assinada (3.2.21+: /pdv-terminals/report/, repasse de item de
+# outro caixa, cupom esgotado vira desconto). Enquanto essas versões não estão publicadas, aponte STARCHEF_BACKEND para
+# a pasta backend/ de um checkout local que as tenha. Escuta só em 127.0.0.1:18090. Ver docs/07-testes-manuais.md, seção 12.
+#
+#   STARCHEF_BACKEND=../../starchef/backend docker compose -f dev/backend-3pdv.compose.yml up -d --build
+#   docker compose -f dev/backend-3pdv.compose.yml exec backend python manage.py seed_demo --migrate
+#   docker compose -f dev/backend-3pdv.compose.yml exec -T backend python manage.py shell -c "$(cat dev/backend-teste-dados.py)"
+#   docker compose -f dev/backend-3pdv.compose.yml down -v     (apaga os dados de teste)
+name: starchef-teste-3pdv
+
+services:
+  backend:
+    build:
+      context: ${STARCHEF_BACKEND:-../../starchef/backend}
+    image: starchef-teste-3pdv-backend:local
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.development
+      DJANGO_DEBUG: "True"
+      SQLITE_DB_NAME: /dados/db.sqlite3
+    command: sh -c "python manage.py migrate --noinput && python manage.py runserver 0.0.0.0:8000 --noreload"
+    ports:
+      - "127.0.0.1:18090:8000"
+    volumes:
+      - dados:/dados
+
+volumes:
+  dados:

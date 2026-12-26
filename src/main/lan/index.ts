@@ -27,15 +27,20 @@ export function startLan(handle: Register, session: SessionService, installation
   let me: Identity | null = null, node: LanNode | null = null, nodeH: Handle | null = null, why = allowed ? "" : "Rede da loja desligada neste modo (desenvolvimento).";
   let fetchedAt = 0, busy: Promise<void> | null = null;
 
-  const identity = (allowed ? sealed.get(KEY).then(async (pem) => {
+  const load = () => (allowed ? sealed.get(KEY).then(async (pem) => {
     let p = pem;
     if (!p) { p = newIdentityPem(); await sealed.set(KEY, p); }
     me = identityFrom(installationId, p);
+    why = "";
   }) : Promise.resolve()).catch((e: unknown) => { why = `Sem o cofre do sistema para a chave da rede (${e instanceof Error ? e.message : "erro"}).`; });
+  let identity = load();
 
   /** Acompanha a loja aberta: liga o nó dela, desliga o da anterior; com internet, baixa a lista de colegas. */
   const follow = (): Promise<void> => (busy ??= (async () => {
     await identity;
+    // O cofre não respondeu ao abrir (Linux: o PDV sobe com o sistema antes de o chaveiro ser destravado): tenta de novo.
+    // A leitura lança nesse caso (security/vault.ts): a chave guardada nunca é trocada por uma nova sem o cofre ler.
+    if (allowed && !me) await (identity = load());
     const info = session.info(), h = info ? session.handle() : null;
     if (h !== nodeH) {
       group?.stop();
@@ -45,8 +50,10 @@ export function startLan(handle: Register, session: SessionService, installation
       nodeH = null;
       fetchedAt = 0; // outra loja: a lista de colegas dela vem já (não 15 min depois da baixa da anterior)
       if (h && me) {
-        const n = new LanNode({ me, h, peers: () => (h.raw.open ? loadPeers(h) : []), onChange, log: (m) => console.log(m) });
-        try { await n.start(); node = n; nodeH = h; group = new StoreGroup(n, h); why = ""; } catch (e) { why = e instanceof Error ? e.message : "A rede da loja não abriu."; n.stop(); }
+        // Caixa que ligou depois da última baixa da lista: baixa de novo já (no máximo uma vez por minuto), não 15 min depois.
+        const unknown = () => { fetchedAt = Math.min(fetchedAt, Date.now() - 14 * 60_000); };
+        const n = new LanNode({ me, h, peers: () => (h.raw.open ? loadPeers(h) : []), onChange, log: (m) => console.log(m), unknown, nameOf: (id) => (id === session.operatorId ? session.operatorName : "") });
+        try { await n.start(); node = n; nodeH = h; group = new StoreGroup(n, h, onChange); why = ""; } catch (e) { why = e instanceof Error ? e.message : "A rede da loja não abriu."; n.stop(); }
       }
     }
     // Sem internet, a comanda só é cobrada com a reserva do grupo (services/commands.ts e sales.ts leem isto).
@@ -65,7 +72,7 @@ export function startLan(handle: Register, session: SessionService, installation
 
   const timer = setInterval(() => void follow().catch((e: unknown) => console.error("[rede]", e instanceof Error ? e.message : "erro")), 10_000);
   timer.unref();
-  void follow();
+  void follow().catch((e: unknown) => console.error("[rede]", e instanceof Error ? e.message : "erro"));
 
   /** Reserva a comanda para este caixa cobrar sem internet (o grupo decide; `closing.ts`). */
   handle("lan:reserve", (command: unknown) => resultAsync(async () => {
@@ -86,6 +93,10 @@ export function startLan(handle: Register, session: SessionService, installation
     if (!group || nodeH !== h) throw new DomainError(why || "A rede da loja não está ligada neste caixa.");
     if (forced === true && !session.canDiscount) throw new DomainError("Liberar a comanda de outro caixa precisa de um gerente.");
     const held = holderOf(h, String(command ?? ""));
+    // de outro caixa, sem forçar: o grupo nem é consultado (antes a resposta era "sem a maioria", com a rede em ordem)
+    if (forced !== true && held && held.holder !== node?.self) {
+      throw new DomainError(`A comanda está reservada em ${loadPeers(h).find((p) => p.id === held.holder)?.name ?? "outro caixa"}: libere por lá, ou um gerente libera daqui se aquele caixa não responde.`);
+    }
     const out = await group.release(String(command ?? ""), session.info()?.name ?? "operador", forced === true);
     if (!out) throw new DomainError("Sem a maioria dos caixas da loja para liberar agora.");
     if (out.paid) throw new DomainError("Essa comanda já foi cobrada (a venda vale; não há o que liberar).");
@@ -118,9 +129,11 @@ export function startLan(handle: Register, session: SessionService, installation
    * depois, cobraria de novo do próximo cliente do cartão o que esta venda já cobrou. Sem a maioria ao alcance, quem
    * coordena é o StarChef, como sempre. Sem internet, a reserva é a do botão "Reservar para cobrar" (sales.ts confere).
    */
-  const beforeSale = async (h: Handle, raw: unknown, online: boolean): Promise<string[]> => {
+  // Com ou sem internet: o caixa cuja internet caiu entre abrir a comanda e concluir o pagamento reserva aqui, sem voltar
+  // à comanda para tocar em Reservar. A reserva é a mesma da tela (maioria da loja); item fora dela, a venda recusa.
+  const beforeSale = async (h: Handle, raw: unknown, _online: boolean): Promise<string[]> => {
     const done: string[] = [];
-    if (!online || !group || nodeH !== h || group.size < 2) return done;
+    if (!group || nodeH !== h || group.size < 2) return done;
     const items = ((raw as { items?: { cancelled?: boolean; command?: { id?: unknown } }[] } | null)?.items ?? []);
     const commands = [...new Set(items.filter((i) => !i.cancelled && typeof i.command?.id === "string").map((i) => String(i.command!.id)))];
     for (const command of commands) {
@@ -129,6 +142,8 @@ export function startLan(handle: Register, session: SessionService, installation
       if (group.reachable < Math.floor(group.size / 2) + 1) return done;
       const r = await group.reserve(command);
       if (r.ok) { done.push(command); continue; }
+      // recusada: as que já entraram nesta venda saem (senão ficariam "em cobrança" para os colegas sem venda nenhuma)
+      if (!/sem a maioria/.test(r.reason)) undo(h, done);
       if (r.reason === "em cobrança") throw new DomainError(`Comanda em cobrança em ${r.holder === node?.self ? "este caixa (outra tentativa: libere a comanda)" : loadPeers(h).find((p) => p.id === r.holder)?.name ?? "outro caixa"}.`);
       if (/sem a maioria/.test(r.reason)) return done; // os colegas caíram no meio: o StarChef coordena
       throw new DomainError(`Não deu para reservar a comanda: ${r.reason}.`);
@@ -148,8 +163,10 @@ export function startLan(handle: Register, session: SessionService, installation
     beforeSale,
     cancelled,
     undo,
+    /** A venda foi gravada: o "paga" das comandas dela vai já ao grupo. */
+    paid: () => void group?.settle().catch(() => undefined),
     /** Entrou, saiu ou trocou de loja: segue na hora. */
-    follow: () => void follow(),
+    follow: () => void follow().catch((e: unknown) => console.error("[rede]", e instanceof Error ? e.message : "erro")),
     /** Para o relatório ao StarChef: a chave e o endereço desta instalação na rede da loja. */
     report: () => (me && node ? { publicKey: me.publicKey, address: node.address, port: node.port } : me ? { publicKey: me.publicKey, address: null, port: null } : null),
     /** Logo depois de uma operação de comanda: vai já aos colegas (sem esperar o ciclo de 2 s). */

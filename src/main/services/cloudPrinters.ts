@@ -24,13 +24,13 @@ const toPrinter = (p: Obj): CloudPrinter => {
 
 /** Todas as impressoras da loja vinculada, também as desligadas (para religar). */
 export async function listCloudPrinters(c: Ctx): Promise<CloudPrinter[]> {
-  const d = await online(c.api.request("GET", `/printers/?${new URLSearchParams({ restaurant: c.restaurantId, page_size: "200" })}`));
+  const d = await online(c.api.request("GET", `/printers/?${new URLSearchParams({ restaurant: c.restaurantId, page_size: "100" })}`));
   return (Array.isArray(rows(d)) ? rows(d) : []).filter((p) => p.restaurant === c.restaurantId).map(toPrinter).sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
 }
 
 /** Setores da loja (os mesmos dos produtos): a impressora do setor recebe o cupom dos itens dele. */
 export async function listSectors(c: Ctx): Promise<Sector[]> {
-  const d = await online(c.api.request("GET", "/tables/sectors/?page_size=200&is_active=true"));
+  const d = await online(c.api.request("GET", `/tables/sectors/?${new URLSearchParams({ restaurant: c.restaurantId, is_active: "true", page_size: "100" })}`));
   return (Array.isArray(rows(d)) ? rows(d) : []).filter((s) => !s.restaurant || s.restaurant === c.restaurantId).map((s) => ({ id: str(s.id), name: str(s.name) }));
 }
 

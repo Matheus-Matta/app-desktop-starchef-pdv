@@ -105,7 +105,8 @@ export class UpdateService {
       this.ready = { file, artifact: a, version: m.version };
       this.set({ status: "ready", version: m.version, progress: 100 });
     } catch (e) {
-      if (abort.signal.aborted) this.set({ status: "idle", version: null, progress: null, blocking: false, message: "Atualização pulada. Para buscar de novo: F8 › Atualização." });
+      if (abort.signal.aborted && !this.ready) this.set({ status: "idle", version: null, progress: null, blocking: false, message: "Atualização pulada. Para buscar de novo: F8 › Atualização." });
+      else if (this.ready) this.set({ status: "ready", version: this.ready.version, progress: 100, blocking: false, message: "" }); // já baixada: só a busca de agora falhou (ou foi pulada)
       else this.set({ status: "error", version: null, progress: null, blocking: false, message: e instanceof Error ? e.message : "Falha ao buscar atualização." });
     } finally {
       this.running = false;

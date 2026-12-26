@@ -389,7 +389,7 @@ test("Refazer a venda recusada porque o produto mudou: cadastro de agora, mesmo 
   product("m", "Morango", "UN", 600);
   product("p", "Cola", "UN", 700);
   const text = r.sync.redo(r.h, id, "u1");
-  assert.match(text, /Morango: 0.35 kg → 1 un; Morango: R\$ 30,00 → R\$ 6,00; Cola: R\$ 6,50 → R\$ 7,00; acréscimo de R\$ 3,50/);
+  assert.match(text, /Morango: 0,350 kg → 1 un; Morango: R\$ 30,00 → R\$ 6,00; Cola: R\$ 6,50 → R\$ 7,00; acréscimo de R\$ 3,50/);
   r.b.fail = null;
   await r.run();
   const body = r.calls.at(-1)!.body as { items: Record<string, unknown>[]; close: Record<string, unknown>; expected_total: string };

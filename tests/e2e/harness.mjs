@@ -62,8 +62,8 @@ ${log.slice(-1500)}`}` } } }); waiting.clear(); };
     await sleep(150);
   };
   /** Espera a condição (em vez de dormir um tempo fixo). */
-  const until = async (expr, what) => {
-    for (let i = 0; i < 200; i++) { if (await js(expr)) return; await sleep(100); }
+  const until = async (expr, what, ms = 20_000) => {
+    for (let i = 0; i < ms / 100; i++) { if (await js(expr)) return; await sleep(100); }
     throw new Error(`Tempo esgotado: ${what}. Rodapé: ${await js("document.querySelector('[role=status]')?.textContent")}\n${log}`);
   };
   const origin = await js("performance.timeOrigin");
@@ -97,7 +97,7 @@ ${log.slice(-1500)}`}` } } }); waiting.clear(); };
     footer: () => js("document.querySelector('[role=status]').textContent.replace(/\\u00a0/g, ' ')"),
     dialog: () => js("document.querySelector('[data-dialog] h2')?.textContent ?? null"),
     focus: () => js("document.activeElement?.getAttribute('aria-label') ?? null"),
-    kill: async () => { closing = true; ws.close(); const done = new Promise((r) => child.once("exit", r)); child.kill("SIGKILL"); await done; await sleep(700); },
+    kill: async () => { closing = true; ws.close(); if (child.exitCode !== null || child.signalCode !== null) return; const done = new Promise((r) => child.once("exit", r)); child.kill("SIGKILL"); await done; await sleep(700); },
   };
   await until("!!document.querySelector('[data-login]') || (!!document.querySelector('[role=status]') && !document.querySelector('[role=status]').textContent.includes('Carregando'))", "app carregar");
   return app;

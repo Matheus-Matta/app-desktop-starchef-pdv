@@ -24,8 +24,12 @@ import { extract } from "./unzip.ts";
 const RELEASE = "https://github.com/Matheus-Matta/app-desktop-starchef-pdv/releases/latest/download";
 /** Manifesto do portátil e do Linux. O instalador do Windows lê o latest.yml (o mesmo endereço está em electron-builder.yml). */
 const FEED = `${RELEASE}/latest.json`;
-/** Chave pública Ed25519 (SPKI em base64). Vazia: vale o https do GitHub e o SHA-256 de cada arquivo. */
-const PUBLIC_KEY = "";
+/**
+ * Chave pública Ed25519 (SPKI em base64) do latest.json: manifesto sem a assinatura dela é recusado (portátil e Linux).
+ * A privada é o segredo UPDATE_PRIVATE_KEY do workflow; trocar esta chave impede os terminais já instalados de atualizar.
+ * scripts/manifesto.mjs lê esta linha e não gera manifesto sem assinatura que ela confira.
+ */
+const PUBLIC_KEY = "MCowBQYDK2VwAyEAoMOAUJZYRAuxfRZRgghhxBkBpMCW12YPTGo5RXiXIyU=";
 
 const why = (e: string) => (e ? `: ${e}` : "");
 

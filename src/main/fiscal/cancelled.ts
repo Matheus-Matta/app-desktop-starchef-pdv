@@ -9,11 +9,13 @@ import * as D from "./documents.ts";
 
 const DAY = 86_400_000;
 
-export async function syncCancelled(api: ApiClient, h: Handle, now = Date.now()): Promise<number> {
+export async function syncCancelled(api: ApiClient, h: Handle, now = Date.now(), restaurantId?: string): Promise<number> {
   const since = new Date(now - 30 * DAY).toISOString();
   const has = h.raw.prepare("SELECT 1 FROM fiscal_documents WHERE status='authorized' AND created_at >= ? LIMIT 1").get(since);
   if (!has) return 0;
-  const d = (await api.request("GET", "/invoices/?status=cancelled&search=desktop&document_model=65&page_size=100")) as { results?: unknown };
+  // `restaurant` e as mais novas primeiro: o administrador de várias lojas recebia as 100 de todas, sem ordem garantida
+  const q = new URLSearchParams({ ...(restaurantId ? { restaurant: restaurantId } : {}), status: "cancelled", search: "desktop", document_model: "65", ordering: "-created_at", page_size: "100" });
+  const d = (await api.request("GET", `/invoices/?${q}`)) as { results?: unknown };
   const rows = (Array.isArray(d?.results) ? d.results : []) as Record<string, unknown>[];
   const find = h.raw.prepare("SELECT id FROM fiscal_documents WHERE access_key=? AND status='authorized'");
   let n = 0;

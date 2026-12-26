@@ -6,6 +6,8 @@ import { saveReference } from "../src/main/backend/reference.ts";
 import { open } from "../src/main/database/index.ts";
 import * as C from "../src/main/services/commands.ts";
 import { KitchenService } from "../src/main/services/kitchen.ts";
+import { openCash } from "../src/main/services/cash.ts";
+import { completeSale } from "../src/main/services/sales.ts";
 import { CommercialSync } from "../src/main/sync/commercial.ts";
 import { addItem, addPayment, newSale } from "../src/shared/sale.ts";
 
@@ -361,4 +363,23 @@ test("comandas por mesa (configuração do restaurante): vincular além do limit
   saveReference(h, { stations: [], scales: [], methods: [], printers: [], maxCommandsPerTable: 0 });
   await C.linkTable(c, B, T1); // 0 = sem limite
   assert.equal((h.raw.prepare("SELECT count(*) n FROM sync_outbox WHERE event_type='command.link'").get() as { n: number }).n, 2);
+});
+
+test("cobrada e já enviada, com a cópia das comandas ainda velha (aviso ao vivo não chegou): o item não aparece de novo nem passa na conferência", async () => {
+  const r = rig();
+  r.b.server.push({ id: "ci-1", product: "p", product_name: "Cola", quantity: "1.000", unit_price: "6.50", total_price: "6.50", status: "pending", customer_note: "" });
+  await C.refreshCommands(r.c);
+  await C.commandItems(r.c, ID);
+  const local = C.local(r.c);
+  assert.deepEqual((await C.commandItems(local, ID)).items.map((i) => [i.id, i.chargeable]), [["ci-1", true]]);
+  openCash(r.h, { openingCents: 0, stationId: "x", operatorId: "u" });
+  const sale = (id: string) => addPayment(addItem(newSale(id), { productId: "p", code: "1", description: "Cola", unit: "UN" as const, unitCents: 650, command: { id: ID, itemId: "ci-1", label: "7" } }, "l-" + id), "cash", 650, "pg-" + id);
+  await C.verifyCommands(local, sale("v1"));
+  completeSale(r.h, sale("v1"), "u");
+  assert.deepEqual((await C.commandItems(local, ID)).items, [], "ainda na fila: já não aparece");
+  r.h.raw.prepare("UPDATE sync_outbox SET status='sent', last_attempt_at=? WHERE event_type='sale.completed'").run(new Date(Date.now() + 1000).toISOString());
+  assert.deepEqual((await C.commandItems(local, ID)).items, [], "enviada e a cópia é de antes: continua sem aparecer");
+  await assert.rejects(C.verifyCommands(local, sale("v2")), /já foi cobrado neste terminal/);
+  assert.throws(() => completeSale(r.h, sale("v2"), "u"), /já foi cobrado/, "quem grava também confere");
+  assert.equal((await C.findCommand(local, "7")).occupied, false, "e a lista mostra o cartão livre");
 });

@@ -8,6 +8,8 @@ import type { Handle } from "../database/index.ts";
 import type { CancelInput, OrderDetail, SaleSummary } from "../../shared/ipc.ts";
 import { formatQty } from "../../shared/money.ts";
 import { audit, DomainError, nowIso, type Q, terminalId } from "./common.ts";
+import { orderTypeOf } from "./coupons.ts";
+import { loadSale } from "./sales.ts";
 
 export type NoteCanceller = (h: Handle, documentId: string, reason: string) => Promise<void>;
 export type CancelContext = { h: Handle; api: ApiClient; operatorId: string; simulated?: boolean };
@@ -27,8 +29,9 @@ export function saleDetail(h: Handle, id: unknown): OrderDetail {
   if (!s) throw new DomainError("Venda não encontrada neste terminal.");
   const items = h.raw.prepare("SELECT * FROM sale_items WHERE sale_id=? AND cancelled=0 ORDER BY seq").all(String(id)) as Record<string, unknown>[];
   const note = h.raw.prepare("SELECT series, number, message FROM fiscal_documents WHERE sale_id=? ORDER BY created_at DESC LIMIT 1").get(String(id)) as { series: number; number: number | null; message: string } | undefined;
-  const change = Number(s.change_cents);
-  return { id: String(s.id), number: s.remote_number ? String(s.remote_number) : `Venda ${String(s.number)}`, type: "counter", status: String(s.status), payment: s.status === "cancelled" ? "cancelled" : "paid", totalCents: Number(s.total_cents), customer: "", command: "", table: "", at: String(s.completed_at), note: "",
+  const change = Number(s.change_cents), full = loadSale(h, String(id));
+  const commands = [...new Set((full?.items ?? []).flatMap((i) => (i.command && !i.cancelled ? [i.command.label] : [])))].join(", ");
+  return { id: String(s.id), number: s.remote_number ? String(s.remote_number) : `Venda ${String(s.number)}`, type: full ? orderTypeOf(full) : "counter", status: String(s.status), payment: s.status === "cancelled" ? "cancelled" : "paid", totalCents: Number(s.total_cents), customer: full?.service?.customerName ?? "", command: commands, table: full?.table?.number ?? "", at: String(s.completed_at), note: "",
     subtotalCents: Number(s.subtotal_cents), discountCents: Number(s.discount_cents), feeCents: Number(s.surcharge_cents), deliveryCents: 0, paidCents: Number(s.paid_cents) - change, changeCents: change, operator: "", document: String(s.document ?? ""), closedAt: String(s.completed_at), cancelledAt: String(s.cancelled_at ?? ""), cancelReason: String(s.cancel_reason ?? ""), notes: "",
     fiscalNumber: note?.number ? `${note.series}/${note.number}` : "", fiscalMessage: note?.message ?? "",
     items: items.map((i) => ({ description: String(i.description), quantity: `${formatQty(Number(i.qty_milli), i.unit as "UN" | "KG")}${i.unit === "KG" ? " kg" : ""}`, unitCents: Number(i.unit_cents), totalCents: Number(i.total_cents), cancelled: false, note: i.options ? String((JSON.parse(String(i.options)) as { note?: string }).note ?? "") : "" })),

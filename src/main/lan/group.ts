@@ -15,7 +15,7 @@ export class StoreGroup {
   private readonly node: LanNode;
   private readonly h: Handle;
   private timer: NodeJS.Timeout | null = null;
-  constructor(node: LanNode, h: Handle) {
+  constructor(node: LanNode, h: Handle, /** outro caixa reservou, cobrou ou liberou uma comanda: as telas daqui mudam */ onChange?: () => void) {
     this.node = node;
     this.h = h;
     this.net = {
@@ -25,7 +25,11 @@ export class StoreGroup {
       tell: (body) => node.tell(body),
     };
     // "aceitei" vale pelo colega autenticado do canal, não pelo nome que vem na mensagem
-    node.onRequest((from, body) => C.answer(h, body.t === "acked" ? { ...body, by: from } : body, (events) => node.acceptSigned(events)));
+    node.onRequest((from, body) => {
+      const r = C.answer(h, body.t === "acked" ? { ...body, by: from } : body, (events) => node.acceptSigned(events));
+      if (body.t === "learn" || body.t === "decisions") onChange?.();
+      return r;
+    });
     // em lotes (loja movimentada: milhares de decisões passariam do limite de um quadro e a conexão cairia sempre);
     // dos últimos 2 dias — a mais velha que alguém precise, ele recupera do grupo ao reservar
     node.onAttach((peer) => {
@@ -37,7 +41,7 @@ export class StoreGroup {
       const acked = [...C.ackOpen(h, events), ...C.ackPending(h)];
       if (acked.length) node.tell({ t: "acked", by: node.self, list: acked });
     });
-    this.timer = setInterval(() => void this.retryPaid().catch((e: unknown) => console.error("[rede] pendências do fechamento", e instanceof Error ? e.message : "erro")), 5_000);
+    this.timer = setInterval(() => void this.settle().catch((e: unknown) => console.error("[rede] pendências do fechamento", e instanceof Error ? e.message : "erro")), 5_000);
     this.timer.unref();
   }
 
@@ -54,6 +58,9 @@ export class StoreGroup {
     const saved = (this.h.raw.prepare("SELECT value v FROM settings WHERE key=?").get(key) as { v: string } | undefined)?.v;
     const attempt = saved ?? randomUUID();
     if (!saved) this.h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES (?,?,datetime('now'))").run(key, attempt);
+    // O que este caixa acabou de lançar ainda pode estar só na fila (a captura roda a cada 2 s): entra na rede antes da
+    // reserva, senão fica fora dela e a venda que o traz é recusada ("chegou depois").
+    this.node.capture();
     return C.reserve(this.h, this.net, command, attempt, (events) => this.node.acceptSigned(events));
   }
 
@@ -70,7 +77,7 @@ export class StoreGroup {
     const paying = C.unfinishedPaid(this.h).find((x) => x.command === command && x.slot === held.slot);
     if (paying && held.holder === this.node.self) {
       const out = paying.known ?? await C.finish(this.h, this.net, command, held.slot, { paid: paying.sale, ...(paying.items ? { items: paying.items } : {}), ...(paying.at ? { at: paying.at } : {}) });
-      if (out) { C.rememberPaying(this.h, null, paying); this.h.raw.prepare("DELETE FROM settings WHERE key=?").run(`lan.attempt:${command}`); }
+      if (out) this.close(paying, out);
       return out;
     }
     const out = await C.finish(this.h, this.net, command, held.slot, { released: by, ...(forced ? { forced: true } : {}) });
@@ -83,36 +90,61 @@ export class StoreGroup {
    * cobráveis em qualquer caixa). Sem a maioria agora, fica anotado e é refeito a cada 5 s.
    */
   async reopenSale(sale: string) {
-    let saved: string[] = [];
-    try { saved = JSON.parse((this.h.raw.prepare("SELECT value v FROM settings WHERE key='lan.reopen'").get() as { v: string } | undefined)?.v ?? "[]") as string[]; } catch { /* ilegível: recomeça */ }
-    const pending = new Set<string>(Array.isArray(saved) ? saved : []);
-    pending.add(sale);
-    for (const s of [...pending]) {
-      const slots = C.slotsPaidBy(this.h, s);
-      let ok = true;
-      for (const x of slots) ok = (await C.reopen(this.h, this.net, x.command, x.slot, s).catch(() => false)) && ok;
-      if (ok) pending.delete(s);
-    }
-    this.h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('lan.reopen',?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(JSON.stringify([...pending]));
+    // Anotada ANTES de perguntar ao grupo, e a lista é relida a cada gravação: a queda no meio, ou outra venda cancelada
+    // ao mesmo tempo, não pode apagar esta (os itens ficariam como pagos na loja para sempre).
+    this.reopening((l) => l.add(sale));
+    // O "paga" dela ainda a caminho do grupo: fica anotada até ele entrar (reabrir antes não acharia nada, e a comanda
+    // terminaria paga por uma venda cancelada).
+    let ok = !C.unfinishedPaid(this.h).some((x) => x.sale === sale);
+    for (const x of C.slotsPaidBy(this.h, sale)) ok = (await C.reopen(this.h, this.net, x.command, x.slot, sale).catch(() => false)) && ok;
+    if (ok && this.h.raw.open) this.reopening((l) => l.delete(sale));
   }
+  /** As vendas canceladas que ainda esperam a reabertura no grupo; `change` muda a lista e grava. */
+  private reopening(change?: (list: Set<string>) => void): string[] {
+    let saved: unknown = [];
+    try { saved = JSON.parse((this.h.raw.prepare("SELECT value v FROM settings WHERE key='lan.reopen'").get() as { v: string } | undefined)?.v ?? "[]"); } catch { /* ilegível: recomeça */ }
+    const list = new Set((Array.isArray(saved) ? saved : []).filter((s): s is string => typeof s === "string"));
+    if (change) {
+      change(list);
+      this.h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('lan.reopen',?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(JSON.stringify([...list]));
+    }
+    return [...list];
+  }
+
+  /**
+   * Leva ao grupo o que está pendente. Chamado logo depois de cada venda (senão a comanda ficaria "em cobrança" para os
+   * colegas, sem aceitar lançamento, até o próximo ciclo) e a cada 5 s, para o que não deu. Um por vez.
+   */
+  settle(): Promise<void> {
+    if (this.settling) { this.again = true; return this.settling; }
+    return (this.settling = (async () => { do { this.again = false; await this.retryPaid(); } while (this.again); })().finally(() => { this.settling = null; }));
+  }
+  private settling: Promise<void> | null = null;
+  private again = false;
 
   /** As vendas gravadas aqui cuja vez ainda não foi fechada no grupo ("paga"): tenta de novo até a maioria aprender. */
   private async retryPaid() {
     if (!this.h.raw.open) return;
-    const reopen = (this.h.raw.prepare("SELECT value v FROM settings WHERE key='lan.reopen'").get() as { v: string } | undefined)?.v;
-    let list: unknown = [];
-    try { list = reopen ? JSON.parse(reopen) : []; } catch { /* ilegível */ }
-    if (Array.isArray(list)) for (const s of list) if (typeof s === "string") await this.reopenSale(s).catch(() => undefined);
+    for (const s of this.reopening()) await this.reopenSale(s).catch(() => undefined);
     for (const x of C.unfinishedPaid(this.h)) {
       const out = x.known ?? await C.finish(this.h, this.net, x.command, x.slot, { paid: x.sale, ...(x.items ? { items: x.items } : {}), ...(x.at ? { at: x.at } : {}) }).catch(() => null);
-      if (!out) continue;
-      C.rememberPaying(this.h, null, x);
-      this.h.raw.prepare("DELETE FROM settings WHERE key=?").run(`lan.attempt:${x.command}`);
-      if (!out.paid) {
-        // a venda vale (o cliente pagou), mas o grupo liberou a comanda: alguém pode cobrar de novo. Conferência.
-        audit(this.h.db as unknown as Q, "lan.conflict", "sale", x.sale, `Comanda ${x.command}: a vez ${x.slot} foi liberada (${out.released ?? "?"}) depois desta venda gravada aqui. Confira se os itens não foram cobrados de novo.`, null);
-        this.h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('lan.conflicts',?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1, updated_at=excluded.updated_at").run("1");
-      }
+      if (out) this.close(x, out);
     }
+  }
+
+  /** O grupo decidiu esta vez: sai da lista, e o que não bate com o que foi cobrado aqui vai para a conferência (F9). */
+  private close(x: { command: string; slot: number; sale: string }, out: C.Outcome) {
+    if (!this.h.raw.open) return;
+    // relido: outra venda da mesma comanda pode ter entrado na vez enquanto o grupo decidia
+    const now = C.unfinishedPaid(this.h).find((y) => y.command === x.command && y.slot === x.slot);
+    C.rememberPaying(this.h, null, x);
+    this.h.raw.prepare("DELETE FROM settings WHERE key=?").run(`lan.attempt:${x.command}`);
+    if (!now) return; // já fechada por outra chamada
+    const known = new Set(out.items ?? []), missing = out.paid && out.items ? (now.items ?? []).filter((i) => !known.has(i)).length : 0;
+    if (out.paid && missing === 0) return;
+    // a venda vale (o cliente pagou), mas o grupo liberou a comanda (ou não soube destes itens): alguém pode cobrar de novo
+    const why = out.paid ? `a vez ${x.slot} terminou sem ${missing} item(ns) cobrados aqui` : `a vez ${x.slot} foi liberada (${out.released ?? "?"}) depois desta venda gravada aqui`;
+    audit(this.h.db as unknown as Q, "lan.conflict", "sale", x.sale, `Comanda ${x.command}: ${why}. Confira se os itens não foram cobrados de novo.`, null);
+    this.h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('lan.conflicts',?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1, updated_at=excluded.updated_at").run("1");
   }
 }

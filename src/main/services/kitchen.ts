@@ -17,7 +17,7 @@ import { DomainError, nowIso } from "./common.ts";
 
 const W = 32, MAX_AGE = 12 * 3_600_000, CLAIM_MS = 4 * 60_000;
 const TYPES = "kitchen_ticket,bar_ticket,kitchen_cancellation";
-type Job = { id: string; remote: number; printer: string; printer_name: string; content: string; status: string; attempts: number; claimed_at: string | null; created_at: string };
+type Job = { id: string; remote: number; printer: string; printer_name: string; content: string; status: string; attempts: number; claimed_at: string | null; next_attempt_at: string | null; created_at: string };
 
 /** O que fica por terminal: imprimir aqui também a fila do StarChef (garçom, outros PDVs). As vendas e comandas daqui saem sempre. */
 export function kitchenSettings(h: Handle): KitchenSettings {
@@ -119,11 +119,19 @@ export class KitchenService {
 
   /** Dentro da transação da venda. Nunca a derruba. Nada impresso aqui (sem impressora no setor): quem decide é o servidor. */
   onSale(h: Handle, sale: Sale) {
-    const row = h.raw.prepare("SELECT number, completed_at FROM sales WHERE id=?").get(sale.id) as { number: number; completed_at: string };
-    const batch = randomUUID();
-    const queued = this.dispatch(h, sale, `VENDA ${row.number}`, row.completed_at, batch);
-    const before = Object.values(sale.kitchen ?? {}).some((q) => q > 0); // já saiu antes, pelo "Enviar para os setores"
-    h.raw.prepare("INSERT INTO kitchen_batches (sale_id,batch_id,printed_here) VALUES (?,?,?)").run(sale.id, batch, queued > 0 || before ? 1 : 0);
+    try {
+      // Ponto de salvamento: erro ao montar os cupons desfaz só eles (sem lote, o StarChef imprime como sempre), nunca a venda.
+      h.raw.transaction(() => {
+        const row = h.raw.prepare("SELECT number, completed_at FROM sales WHERE id=?").get(sale.id) as { number: number; completed_at: string };
+        const batch = randomUUID();
+        const queued = this.dispatch(h, sale, `VENDA ${row.number}`, row.completed_at, batch);
+        const before = Object.values(sale.kitchen ?? {}).some((q) => q > 0); // já saiu antes, pelo "Enviar para os setores"
+        h.raw.prepare("INSERT INTO kitchen_batches (sale_id,batch_id,printed_here) VALUES (?,?,?)").run(sale.id, batch, queued > 0 || before ? 1 : 0);
+      })();
+    } catch (e) {
+      console.error("[cozinha] cupons da venda", e instanceof Error ? e.message : "erro");
+      return;
+    }
     this.nudge(h);
   }
 
@@ -143,9 +151,9 @@ export class KitchenService {
   }
 
   /** Rodada da comanda mandada à cozinha (com ou sem rede). true = saiu aqui: o StarChef não imprime de novo. */
-  printCommand(h: Handle, o: { label: string; serial: string; online?: boolean; items: SectorItem[] }): boolean {
+  printCommand(h: Handle, o: { label: string; serial: string; online?: boolean; header?: string; items: SectorItem[] }): boolean {
     const at = new Date(this.now()).toISOString();
-    const queued = this.route(h, o.items, (sector, list) => kitchenTicket({ sector, title: `COMANDA ${o.label}`, at, kind: o.online ? "COMANDA" : "SEM CONEXAO", customer: "", operator: this.d.operator(), ref: o.serial, items: list.map(line) }));
+    const queued = this.route(h, o.items, (sector, list) => kitchenTicket({ ...(o.header ? { header: o.header } : {}), sector, title: `COMANDA ${o.label}`, at, kind: o.online ? "COMANDA" : "SEM CONEXAO", customer: "", operator: this.d.operator(), ref: o.serial, items: list.map(line) }));
     this.nudge(h);
     return queued > 0;
   }
@@ -164,7 +172,7 @@ export class KitchenService {
 
   /** Ao abrir a loja: cupom que estava saindo na queda sai de novo, marcado. */
   recover(h: Handle) {
-    h.raw.prepare("UPDATE kitchen_jobs SET status='pending', content='** REIMPRESSAO **' || char(10) || content WHERE status='printing'").run();
+    h.raw.prepare("UPDATE kitchen_jobs SET status='pending', content=CASE WHEN content LIKE '** REIMPRESSAO **%' THEN content ELSE '** REIMPRESSAO **' || char(10) || content END WHERE status='printing'").run();
   }
 
   async run(h: Handle, api: ApiClient, restaurantId: string): Promise<void> {
@@ -212,20 +220,26 @@ export class KitchenService {
   }
 
   private async drain(h: Handle, api: ApiClient) {
-    const due = h.raw.prepare("SELECT * FROM kitchen_jobs WHERE status='pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY created_at").all(new Date(this.now()).toISOString()) as Job[];
+    // Impressora com algum cupom na vez: entram TODOS os dela, do mais antigo. Antes, depois de uma queda da impressora a
+    // rodada nova saía na frente da que ainda esperava a próxima tentativa (até 5 min): cancelamento antes do pedido.
+    const due = h.raw.prepare(`SELECT * FROM kitchen_jobs WHERE status='pending' AND printer IN (SELECT printer FROM kitchen_jobs WHERE status='pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?))
+      ORDER BY created_at, rowid`).all(new Date(this.now()).toISOString()) as Job[];
     const stuck = new Set<string>(); // impressora fora do ar não segura as outras nem inverte a ordem dela
+    let cut = false; // sem rede: uma espera só, e não uma por cupom do StarChef, antes dos cupons daqui
     for (const j of due) {
       if (!h.raw.open) return;
       const set = (status: string, message = "", waitMs = 0) => { if (h.raw.open) h.raw.prepare("UPDATE kitchen_jobs SET status=?, message=?, attempts=attempts+?, next_attempt_at=? WHERE id=?").run(status, message.slice(0, 200), status === "pending" ? 1 : 0, waitMs ? new Date(this.now() + waitMs).toISOString() : null, j.id); };
       if (stuck.has(j.printer)) continue;
       if (this.now() - Date.parse(j.created_at) > MAX_AGE) { set("failed", "Venceu sem imprimir (12 h)."); continue; }
       if (j.remote && this.now() - Date.parse(j.claimed_at ?? j.created_at) > CLAIM_MS) {
+        if (j.next_attempt_at && Date.parse(j.next_attempt_at) > this.now()) continue; // entrou só pela ordem: a vez dele ainda não chegou
+        if (cut) { set("pending", "Aguardando conexão.", 20_000); continue; }
         try { // a reserva vence em 5 min: sem renovar, outro terminal pode ter impresso
           await api.request("POST", `/print-jobs/${j.id}/claim/`, {});
           h.raw.prepare("UPDATE kitchen_jobs SET claimed_at=? WHERE id=?").run(new Date(this.now()).toISOString(), j.id);
         } catch (e) {
           if (e instanceof ApiError) set("failed", "Outro terminal imprimiu.");
-          else set("pending", "Aguardando conexão.", 20_000);
+          else { cut = true; set("pending", "Aguardando conexão.", 20_000); }
           continue;
         }
       }
@@ -236,7 +250,10 @@ export class KitchenService {
       } catch (e) {
         const m = e instanceof Error ? e.message : "Falha na impressora.";
         stuck.add(j.printer);
-        set("pending", m, Math.min(15_000 * 2 ** Math.min(j.attempts, 5), 5 * 60_000));
+        const wait = Math.min(15_000 * 2 ** Math.min(j.attempts, 5), 5 * 60_000);
+        set("pending", m, wait);
+        // os outros cupons dela esperam junto: a próxima tentativa é da impressora, não de cada cupom
+        if (h.raw.open) h.raw.prepare("UPDATE kitchen_jobs SET next_attempt_at=? WHERE status='pending' AND printer=? AND id<>?").run(new Date(this.now() + wait).toISOString(), j.printer, j.id);
         if (j.attempts === 0) this.d.onError(`Cozinha (${j.printer_name}): ${m}`);
       }
     }
@@ -253,13 +270,25 @@ export class KitchenService {
 
   jobs(h: Handle): KitchenJob[] {
     return (h.raw.prepare("SELECT id, printer_name, content, status, message, created_at FROM kitchen_jobs ORDER BY (status='done') ASC, created_at DESC LIMIT 40").all() as Record<string, string>[])
-      .map((r) => ({ id: r.id!, printer: r.printer_name!, title: r.content!.split("\n").find((l) => /VENDA|PEDIDO #|COMANDA/.test(l))?.trim() ?? "Cupom", status: r.status as KitchenJob["status"], message: r.message!, at: r.created_at! }));
+      .map((r) => ({ id: r.id!, printer: r.printer_name!, title: titleOf(r.content!), status: r.status as KitchenJob["status"], message: r.message!, at: r.created_at! }));
   }
 
+  /** Vai para a impressora como ela está no cadastro AGORA (a fora do alcance não tinha endereço guardado; a outra pode ter mudado de IP). */
   reprint(h: Handle, id: string) {
-    const r = h.raw.prepare("UPDATE kitchen_jobs SET status='pending', remote=0, attempts=0, next_attempt_at=NULL, created_at=?, content='** REIMPRESSAO **' || char(10) || content WHERE id=? AND status IN ('done','failed')").run(new Date(this.now()).toISOString(), id);
+    const job = h.raw.prepare("SELECT printer, printer_name n FROM kitchen_jobs WHERE id=?").get(id) as { printer: string; n: string } | undefined;
+    const queues = this.d.queues(), now = job ? loadReference(h).printers.filter((p) => p.name === job.n).flatMap((p) => { const s = reachable(p, queues, false); return s ? [JSON.stringify(s)] : []; }) : [];
+    const printer = job && now.length && !now.includes(job.printer) ? now[0]! : job?.printer ?? "{}";
+    if (job && printer === "{}") throw new DomainError(`${job.n} continua fora do alcance deste terminal: cadastre o IP dela no StarChef ou instale-a neste computador.`);
+    const r = h.raw.prepare("UPDATE kitchen_jobs SET printer=?, status='pending', remote=0, attempts=0, next_attempt_at=NULL, created_at=?, content=CASE WHEN content LIKE '** REIMPRESSAO **%' THEN content ELSE '** REIMPRESSAO **' || char(10) || content END WHERE id=? AND status IN ('done','failed')").run(printer, new Date(this.now()).toISOString(), id);
     if (r.changes === 0) throw new DomainError("Este cupom ainda está na fila.");
+    this.nudge(h);
   }
+}
+
+/** A linha do cupom que diz de quem ele é. Primeiro a que COMEÇA por isso: um produto pode ter "comanda" no nome. */
+function titleOf(content: string): string {
+  const lines = content.split("\n").map((l) => l.trim());
+  return lines.find((l) => /^(VENDA |PEDIDO #|PEDIDO EM ABERTO|COMANDA |MESA )/.test(l)) ?? lines.find((l) => /VENDA|PEDIDO #|COMANDA/.test(l)) ?? "Cupom";
 }
 
 function ignoreNetwork(e: unknown) {

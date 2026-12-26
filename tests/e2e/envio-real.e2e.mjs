@@ -44,6 +44,7 @@ try {
   if (remote.n) { // contagem diferente da última: o gerente (admin) aprova, como na vida real
     const r = await api.request("POST", `/cash-register/${remote.r}/approve/`, { reason: "teste" });
     assert.equal(r.status, "open");
+    await push(); // a fila confere lá e libera a venda aqui (o PDV faz sozinho a cada volta)
   }
   const id = randomUUID(), sale = (() => {
     let s = addItem(newSale(id), item("BP-KILO", 450), randomUUID());
