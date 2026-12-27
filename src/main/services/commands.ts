@@ -38,10 +38,6 @@ export async function online<T>(what: Promise<T>): Promise<T> {
     throw e;
   }
 }
-const list = async (c: Ctx, path: string) => {
-  const d = (await online(c.api.request("GET", path))) as { results?: unknown };
-  return (Array.isArray(d.results) ? d.results : []) as Obj[];
-};
 
 const toCommand = (r: Obj): Command => ({ id: str(r.id), number: str(r.number), code: str(r.code), occupied: r.status === "occupied", customer: str(r.customer_name), table: str(r.current_table_number) || null,
   tableId: str(r.current_table) || null, items: Number(r.pending_items) || 0, totalCents: cents(r.pending_total) });

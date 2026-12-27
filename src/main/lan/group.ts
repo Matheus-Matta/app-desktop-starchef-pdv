@@ -26,7 +26,7 @@ export class StoreGroup {
     };
     // "aceitei" vale pelo colega autenticado do canal, não pelo nome que vem na mensagem
     node.onRequest((from, body) => {
-      const r = C.answer(h, body.t === "acked" ? { ...body, by: from } : body, (events) => node.acceptSigned(events));
+      const r = C.answer(h, body.t === "acked" ? { ...body, by: from } : body);
       if (body.t === "learn" || body.t === "decisions") onChange?.();
       return r;
     });

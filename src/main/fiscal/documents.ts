@@ -1,7 +1,7 @@
 /** Documentos fiscais e numeração no SQLite. O número nasce na MESMA transação da venda e nunca anda para trás. */
 import { randomInt, randomUUID } from "node:crypto";
 
-import type { FiscalDoc, FiscalDocPage, FiscalDocQuery, FiscalStatus } from "../../shared/ipc.ts";
+import type { FiscalDocPage, FiscalDocQuery, FiscalStatus } from "../../shared/ipc.ts";
 import type { Handle } from "../database/index.ts";
 import { audit, DomainError, enqueue, nowIso, type Q } from "../services/common.ts";
 import { kitVersion } from "./kit.ts";

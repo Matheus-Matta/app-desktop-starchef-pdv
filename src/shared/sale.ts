@@ -142,7 +142,6 @@ export function totals(sale: Sale): Totals {
   const coupon = sale.coupon ? Math.min(sale.coupon.cents, Math.max(0, subtotal - discounts)) : 0;
   const total = Math.max(0, subtotal - discounts - coupon + surcharges);
   const paid = sale.payments.reduce((sum, p) => sum + p.amountCents, 0);
-  const cash = sale.payments.filter((p) => p.method === "cash").reduce((sum, p) => sum + p.amountCents, 0);
   const remaining = Math.max(0, total - paid);
   // O que passou do total volta como troco (da gaveta). Só de outra forma que não dinheiro se a loja deixar: `addPayment`.
   const change = paid > total ? paid - total : 0;

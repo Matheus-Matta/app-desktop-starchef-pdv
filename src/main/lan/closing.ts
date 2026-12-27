@@ -175,7 +175,7 @@ export function decisions(h: Handle, since = Date.now() - 7 * 86_400_000) {
 }
 
 /** O pedido de um colega (ou deste próprio caixa). */
-export function answer(h: Handle, body: Record<string, unknown>, accept?: (events: unknown) => void) {
+export function answer(h: Handle, body: Record<string, unknown>) {
   const key = typeof body.key === "string" && /^(res|out|rea):.+:\d+$/.test(body.key) ? body.key : null;
   if (body.t === "prepare" && key && typeof body.b === "string") return onPrepare(h, key, body.b);
   if (body.t === "accept" && key && typeof body.b === "string") return onAccept(h, key, body.b, body.value);
