@@ -28,6 +28,7 @@ import { startUpdate } from "./update/index.ts";
 import { startTef } from "./tef/index.ts";
 import { CommercialSync } from "./sync/commercial.ts";
 import { AppTray, setAutostart, startedHidden } from "./tray.ts";
+import { showSplash, splashText } from "./splash.ts";
 import { sendingCount } from "./fiscal/documents.ts";
 import { emissionFor, loadKit, terminalEmits } from "./fiscal/kit.ts";
 import { certificateState } from "./fiscal/provision.ts";
@@ -208,12 +209,27 @@ function handle<A extends unknown[], R>(channel: string, fn: (...args: A) => R) 
 }
 
 /** Um banco por conta + loja: dados de um estabelecimento nunca se misturam com os de outro. */
-function openStore(id: Identity): Handle {
+function storePath(id: Identity): string {
   const safe = (s: string) => {
     if (!/^[0-9a-f-]{8,64}$/i.test(s)) throw new Error("Identificador de loja inválido.");
     return s.toLowerCase();
   };
-  const h = open(join(app.getPath("userData"), "stores", safe(id.accountId), safe(id.restaurantId), "starchef.sqlite"));
+  return join(app.getPath("userData"), "stores", safe(id.accountId), safe(id.restaurantId), "starchef.sqlite");
+}
+
+/** Aviso de "atualizando/conferindo o banco" (src/main/splash.ts) da loja que está abrindo. */
+let splash: BrowserWindow | null = null;
+const closeSplash = () => { if (splash && !splash.isDestroyed()) splash.destroy(); splash = null; };
+async function beforeOpen(id: Identity): Promise<() => void> {
+  // Aberto escondido na bandeja (início do Windows): sem aviso; quem mostra a janela depois já a encontra pronta.
+  const text = hideAtStart && !win ? null : splashText(storePath(id));
+  if (text) splash = await showSplash(text, getConfig().theme === "dark", iconPath()).catch(() => null);
+  // No início ainda não há janela: o aviso sai quando ela aparece (fechar a única janela encerraria o app).
+  return () => { if (win && !win.isDestroyed()) closeSplash(); };
+}
+
+function openStore(id: Identity): Handle {
+  const h = open(storePath(id));
   if (h.migratedFrom !== null) guard?.markMigrated();
   const set = h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at");
   if (!provisionalIdentity()) set.run("terminal_id", installationId(), nowIso()); // a provisória não troca a do banco
@@ -417,7 +433,7 @@ if (!app.requestSingleInstanceLock()) {
     void warmVault();
     let store: string | null = null, lastMode: string | null = null;
     operator = new SessionService({
-      apiUrl: () => getConfig().apiUrl, installationId: installationId(), vault, openStore, onLocalServer: saveLocalServer, live: true,
+      apiUrl: () => getConfig().apiUrl, installationId: installationId(), vault, openStore, beforeOpen, onLocalServer: saveLocalServer, live: true,
       // Pedido, comanda ou mesa mudou no StarChef (garçom, outro caixa): baixa as cópias e avisa as telas.
       onOrders: (coupons) => { if (coupons) couponsDue = true; live?.(); },
       onCsc: (restaurant, csc) => (csc ? sealed.set(`fiscal.csc:${restaurant}`, JSON.stringify(csc)) : sealed.drop(`fiscal.csc:${restaurant}`)),
@@ -459,7 +475,11 @@ if (!app.requestSingleInstanceLock()) {
     setInterval(maintain, 3_600_000).unref();
     void operator.restore().catch((e: unknown) => {
       dialog.showErrorBox("StarChef — sessão local", e instanceof Error ? e.message : String(e));
-    }).finally(createWindow);
+    }).finally(() => {
+      createWindow();
+      // o aviso do banco (beforeOpen) sai quando a janela do PDV aparece; o "show" dela foi registrado antes
+      if (splash) { win?.once("ready-to-show", closeSplash); setTimeout(closeSplash, 15_000).unref(); }
+    });
   });
   app.on("window-all-closed", () => app.quit());
   app.on("will-quit", () => {

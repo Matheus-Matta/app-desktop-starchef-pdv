@@ -11,8 +11,15 @@ if (existsSync(crash)) {
   const n = Number(readFileSync(crash, "utf8"));
   if (n > 0) { writeFileSync(crash, String(n - 1)); process.exit(3); }
 }
+// `mudo.txt` na pasta: nas N primeiras aberturas escreve a primeira linha e fica parado sem abrir a porta (travado).
+const mute = join(dir, "mudo.txt");
+let hung = false;
+if (existsSync(mute)) {
+  const n = Number(readFileSync(mute, "utf8"));
+  if (n > 0) { writeFileSync(mute, String(n - 1)); console.log("comunicador no modo local"); setInterval(() => {}, 60_000); hung = true; }
+}
 const herdou = Object.keys(process.env).filter((k) => /^ACBR/i.test(k) && k !== "ACBR_DATA_DIR");
-createServer((req, res) => {
+if (!hung) createServer((req, res) => {
   res.setHeader("content-type", "application/json");
   res.end(JSON.stringify({ ok: true, modo: env.ACBR_MODO, motor: "simulador", host: env.ACBR_HOST, herdou, token: req.headers.authorization === `Bearer ${env.ACBRLIB_TOKEN}` ? "ok" : "invalido" }));
 }).listen(Number(env.ACBR_PORT), "127.0.0.1");

@@ -9,11 +9,11 @@ import { ExternalCommunicator } from "../src/main/fiscal/communicator.ts";
 import { MANAGED_PORT, ManagedCommunicator, managedExe, readEnv, writeEnv } from "../src/main/fiscal/managed.ts";
 
 const FAKE = resolve("tests/fixtures/fake-comunicador.mjs");
-const rig = () => {
+const rig = (readyTimeoutMs = 10_000) => {
   const dataDir = mkdtempSync(join(tmpdir(), "comunicador-"));
   const states: string[] = [];
   // `exe` existe (é o próprio script): `installed` confere o arquivo; quem roda é o node.
-  const m = new ManagedCommunicator({ exe: FAKE, command: process.execPath, args: [FAKE], dataDir, readyTimeoutMs: 10_000, onChange: (s) => states.push(s.state) });
+  const m = new ManagedCommunicator({ exe: FAKE, command: process.execPath, args: [FAKE], dataDir, readyTimeoutMs, onChange: (s) => states.push(s.state) });
   return { m, dataDir, states };
 };
 const holdPort = (port: number) => new Promise<() => Promise<void>>((ok, no) => {
@@ -142,4 +142,26 @@ test("troca de executável (atualização sozinha): fecha, abre o novo com o MES
   } finally {
     await m.stop();
   }
+});
+
+test("embutido: abriu e travou sem responder (visto no teste do comunicador real): fecha e abre de novo uma vez; travou de novo, diz o motivo", async () => {
+  const once = rig(1500);
+  writeFileSync(join(once.dataDir, "mudo.txt"), "1");
+  try {
+    await once.m.start();
+    assert.equal(once.m.state.state, "running", once.m.log.join("\n"));
+    assert.match(once.m.log.join("\n"), /sem resposta em 2 s: fechando e abrindo de novo/);
+    assert.ok(once.states.includes("starting"));
+    assert.ok(!once.m.log.join("\n").includes("comunicador encerrou"), "o travado fechado de propósito não conta como queda");
+    assert.ok((await new ExternalCommunicator(() => once.m.connection()).health()).ok);
+  } finally { await once.m.stop(); }
+
+  const twice = rig(1500);
+  writeFileSync(join(twice.dataDir, "mudo.txt"), "2");
+  try {
+    await twice.m.start();
+    assert.equal(twice.m.state.state, "error");
+    assert.match(twice.m.state.message, /não respondeu em 2 s/);
+  } finally { await twice.m.stop(); }
+  assert.equal(twice.m.state.state, "off", "fechar o PDV fecha o que ficou travado");
 });

@@ -26,7 +26,7 @@ export async function launch(profile, extraEnv = {}, exe = null) {
   let page;
   for (let i = 0; i < 60 && !page; i++) {
     await sleep(250);
-    try { page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page"); } catch { /* subindo */ }
+    try { page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page" && !t.url.startsWith("data:") && t.url !== "about:blank"); } catch { /* subindo */ }
   }
   if (!page) { child.kill(); throw new Error(`O app não abriu.\n${log}`); }
   const ws = new WebSocket(page.webSocketDebuggerUrl);
@@ -71,7 +71,7 @@ ${log.slice(-1500)}`}` } } }); waiting.clear(); };
     /** Por uma conexão NOVA: o processo e a tela são os mesmos de antes? */
     diagnose: async () => {
       try {
-        const p = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page");
+        const p = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page" && !t.url.startsWith("data:") && t.url !== "about:blank");
         const w = new WebSocket(p.webSocketDebuggerUrl);
         await new Promise((r, j) => { w.onopen = r; w.onerror = j; });
         const value = await new Promise((r) => { w.onmessage = (m) => r(JSON.parse(m.data).result?.result?.value); w.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "performance.timeOrigin", returnByValue: true } })); });
@@ -81,7 +81,7 @@ ${log.slice(-1500)}`}` } } }); waiting.clear(); };
     },
     /** Avalia por uma conexão nova (depois de a tela recarregar). */
     fresh: async (expression) => {
-      const p = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page"), w = new WebSocket(p.webSocketDebuggerUrl);
+      const p = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page" && !t.url.startsWith("data:") && t.url !== "about:blank"), w = new WebSocket(p.webSocketDebuggerUrl);
       await new Promise((r, j) => { w.onopen = r; w.onerror = j; });
       // espera promessa; a página que fecha (a janela fechada) responde undefined em vez de travar
       const value = await new Promise((r) => { w.onmessage = (m) => r(JSON.parse(m.data).result?.result?.value); w.onclose = () => r(undefined); w.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true } })); });
@@ -91,6 +91,8 @@ ${log.slice(-1500)}`}` } } }); waiting.clear(); };
     crash: () => { ws.send(JSON.stringify({ id: ++id, method: "Page.crash" })); },
     /** O processo principal do app (para mandar a ele o que o sistema mandaria, como o "x" da janela). */
     pid: child.pid,
+    /** Porta da depuração remota (para ver as janelas abertas). */
+    port,
     js, key, type, until, burst, errors: () => errors, size: (width, height) => send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false }), shot: async (file) => writeFileSync(file, Buffer.from((await send("Page.captureScreenshot")).result.data, "base64")),
     scan: async (code) => { await type(code); await key("Enter"); await sleep(80); },
     total: () => js("document.querySelector('[aria-live=polite]').textContent.replace(/\\u00a0/g, ' ')"),

@@ -431,8 +431,14 @@ try {
   });
   await step("mesa (F3): o admin abre uma mesa livre, lança batata e refri, 2 pessoas, e cobra no crédito com a taxa", async () => {
     const a = PDV[2], u = ui(a.app);
+    // Cada título que o diálogo mostrar depois do F3: o admin fechou as comandas cobrando uma (a 15911 na falha vista);
+    // a abertura seguinte não pode passar nem por um quadro pela comanda de antes.
+    await a.app.js("(() => { window.__titles = []; const o = new MutationObserver(() => { for (const h of document.querySelectorAll('[data-dialog] h2')) if (window.__titles.at(-1) !== h.textContent) window.__titles.push(h.textContent); }); o.observe(document.body, { subtree: true, childList: true, characterData: true }); window.__stopTitles = () => o.disconnect(); return true; })()");
     await a.app.key("F3");
-    await a.app.until("!!document.querySelector('[data-table]')", `admin: mesas (${await u.screens()})`);
+    // a tela e o aviso de quando o tempo esgotou (lidos antes da espera, mostravam o instante depois do F3)
+    await a.app.until("!!document.querySelector('[data-table]')", "admin: mesas").catch(async (e) => { throw new Error(`${e.message} (${await u.screens()} | ${await u.alert()})`); });
+    const titles = await a.app.js("(window.__stopTitles(), window.__titles)");
+    assert.ok(!titles.some((t) => t.startsWith("Comanda ")), `F3 mostrou a comanda de antes: ${titles.join(" → ")}`);
     const table = await a.app.js("(() => { const c = [...document.querySelectorAll('[data-table]')].find((c) => /livre/.test(c.textContent)); if (!c) return null; c.querySelector('button').click(); return c.dataset.table; })()");
     if (!table) throw new Error("nenhuma mesa livre na loja de teste");
     await a.app.until("!!document.querySelector('[aria-label=\"Produto da mesa\"]')", `admin: mesa ${table} aberta (${await u.alert()})`);

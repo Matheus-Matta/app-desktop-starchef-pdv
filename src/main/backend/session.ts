@@ -27,6 +27,11 @@ export type SessionDeps = {
   apiUrl: () => string; installationId: string;
   vault: { load(): Promise<VaultData>; save(v: VaultData): Promise<void> };
   openStore: (id: Identity) => Handle;
+  /**
+   * Logo antes de abrir o banco da loja (só quando vai abrir mesmo): o início mostra um aviso se a abertura vai migrar ou
+   * conferir o banco, que segura o processo principal. Devolve o que fazer depois de aberto.
+   */
+  beforeOpen?: (id: Identity) => Promise<(() => void) | void>;
   onChange: (s: SessionInfo | null) => void;
   /** Endereço do servidor da loja, informado pelo StarChef (vazio = só nuvem). */
   onLocalServer?: (url: string) => void;
@@ -135,7 +140,7 @@ export class SessionService {
     const cred = identity && this.vault.offline.find((c) => c.userId === identity.userId && c.restaurantId === identity.restaurantId);
     if (!identity || !tokens || !cred || !this.withinWindow(cred)) return null;
     this.api.tokens = this.sameServer() ? tokens : null;
-    this.enter(identity, "offline");
+    await this.entering(identity, "offline");
     void this.refreshCatalog().catch(() => undefined);
     return this.info();
   }
@@ -149,6 +154,13 @@ export class SessionService {
   private withinWindow(c: OfflineCredential) {
     const age = this.now() - c.lastOnlineAt;
     return age >= -CLOCK_SLACK_MS && age <= OFFLINE_MS; // relógio atrasado não estende o prazo
+  }
+
+  /** `enter` com o aviso de `beforeOpen` quando o banco da loja vai abrir agora. */
+  private async entering(identity: Identity, mode: SessionInfo["mode"]) {
+    const opens = !this.store || this.identity?.restaurantId !== identity.restaurantId;
+    const done = opens ? await this.d.beforeOpen?.(identity).catch(() => undefined) : undefined;
+    try { this.enter(identity, mode); } finally { done?.(); }
   }
 
   private enter(identity: Identity, mode: SessionInfo["mode"]) {
@@ -337,7 +349,7 @@ export class SessionService {
     this.api.tokens = tokens;
     await this.persist({ server: this.d.apiUrl(), tokens, identity, offline: [...others, { ...identity, logins, salt, hash, lastOnlineAt: this.now() }] });
     this.tries = { n: 0, until: 0 };
-    this.enter(identity, "online");
+    await this.entering(identity, "online");
     // Falhou o catálogo: a sessão vale, e a tela avisa que não há produtos (ou usa a cópia anterior).
     await this.refreshCatalog().catch(() => undefined);
     return { status: "ok", session: this.info()! };
@@ -362,7 +374,7 @@ export class SessionService {
     const same = this.sameServer() && this.vault.identity?.userId === identity.userId && this.vault.identity.restaurantId === identity.restaurantId;
     this.api.tokens = same ? this.vault.tokens : null;
     await this.persist({ ...this.vault, identity, tokens: this.api.tokens });
-    this.enter(identity, "offline");
+    await this.entering(identity, "offline");
     return { status: "ok", session: this.info()! };
   }
 

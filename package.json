@@ -22,6 +22,7 @@
     "test:e2e:bandeja": "electron-vite build && node tests/e2e/bandeja.e2e.mjs",
     "test:e2e:3pdv": "electron-vite build && node --no-warnings tests/e2e/operacao-3pdv.e2e.mjs",
     "test:e2e:sync": "electron-vite build && node --no-warnings tests/e2e/sync-offline.e2e.mjs",
+    "test:e2e:aviso": "electron-vite build && node --no-warnings tests/e2e/aviso-banco.e2e.mjs",
     "comunicador": "node scripts/comunicador.mjs",
     "dist": "npm run build && node scripts/instalador.mjs"
   },

@@ -374,3 +374,21 @@ test("senha do restaurante: baixa o hash no cofre, confere sem rede e trava apó
   assert.equal(r.disk.v.cashAuth?.[R1], undefined);
   await assert.rejects(s.approve("1234", "discount"), /não tem senha do restaurante/);
 });
+
+test("aviso do banco (beforeOpen): chamado antes de abrir a loja e encerrado depois; mesma loja já aberta, nem chamado", async () => {
+  const r = rig(), log: string[] = [];
+  const d = (r.make() as unknown as { d: ConstructorParameters<typeof SessionService>[0] }).d;
+  const s = new SessionService({ ...d, openStore: (id) => { log.push("abre"); return d.openStore(id); }, beforeOpen: async (id) => { log.push(`aviso ${id.restaurantId}`); return () => log.push("fecha aviso"); } });
+  await ok(s);
+  assert.deepEqual(log, [`aviso ${R1}`, "abre", "fecha aviso"]);
+  await ok(s); // mesmo operador de novo (sessão vencida): o banco já está aberto
+  assert.deepEqual(log, [`aviso ${R1}`, "abre", "fecha aviso"]);
+  // reinício com a sessão guardada: o aviso vem antes da abertura
+  log.length = 0;
+  const again = new SessionService({ ...d, openStore: (id) => { log.push("abre"); return d.openStore(id); }, beforeOpen: async () => () => log.push("fecha aviso") });
+  assert.ok(await again.restore());
+  assert.deepEqual(log, ["abre", "fecha aviso"]);
+  // o aviso falhou (sem tela): a loja abre do mesmo jeito
+  const broken = new SessionService({ ...d, beforeOpen: async () => { throw new Error("sem tela"); } });
+  assert.ok(await broken.restore());
+});

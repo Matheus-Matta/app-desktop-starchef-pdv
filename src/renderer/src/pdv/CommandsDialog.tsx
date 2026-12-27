@@ -162,6 +162,9 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
     setCurrent(d);
     setPicked(new Set(d.items.filter((i) => i.chargeable && !off.has(i.id)).map((i) => i.id)));
   }, [call]);
+  // Fechou: a comanda aberta sai junto e as leituras a caminho não valem mais. Senão a próxima abertura (F3, F4) mostrava
+  // por um instante a comanda de antes, com a releitura dela ligada aos avisos da rede.
+  useEffect(() => { if (!open) { cmdSeq.current++; setCurrent(null); setTable(null); } }, [open]);
   useEffect(() => {
     if (!open) return;
     setTab(start); setCurrent(null); setTable(null); setText(""); setNote(null); setError(null); setMoving(null); setVoiding(null); setWeighing(null); setManual(null); setChoosing(null); setNoting(null); setProduct(""); setQty("");

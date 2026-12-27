@@ -92,6 +92,8 @@ export class ManagedCommunicator {
   private opening: Promise<{ child: ChildProcess; port: number } | null> | null = null;
   private stopping = false;
   private restarts: number[] = [];
+  /** Processo que não respondeu no prazo e está sendo fechado para abrir de novo (a saída dele não é "caiu"). */
+  private hung: ChildProcess | null = null;
   private lines: string[] = [];
   private status: ManagedState = { state: "off", message: "", version: null, port: null };
   private readonly o: ManagedOptions;
@@ -168,7 +170,7 @@ export class ManagedCommunicator {
     const mine = !this.opening;
     this.opening ??= this.open().finally(() => { this.opening = null; });
     const r = await this.opening;
-    if (r && mine) await this.waitReady(r.child, r.port);
+    if (r && mine) await this.waitReady(r.child, r.port, true);
   }
 
   /** Linux: o executável que veio num zip pode chegar sem a permissão de executar (no .deb ela vem). */
@@ -217,8 +219,13 @@ export class ManagedCommunicator {
     return { child, port: Number(env.ACBR_PORT) };
   }
 
-  private async waitReady(child: ChildProcess, port: number) {
-    const until = Date.now() + (this.o.readyTimeoutMs ?? 30_000);
+  /**
+   * `retry`: sem resposta no prazo, fecha esse processo e abre outro uma vez antes de dar erro. Já aconteceu de o
+   * comunicador escrever a primeira linha e travar sem abrir a porta (o normal é responder em ~1 s); reabrir resolve, e
+   * no PC lento a segunda abertura já encontra as bibliotecas no cache do disco.
+   */
+  private async waitReady(child: ChildProcess, port: number, retry = false) {
+    const limit = this.o.readyTimeoutMs ?? 30_000, until = Date.now() + limit;
     while (this.child === child && Date.now() < until) {
       try {
         const r = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1500) });
@@ -226,11 +233,26 @@ export class ManagedCommunicator {
       } catch { /* ainda subindo */ }
       await new Promise((r) => setTimeout(r, 300));
     }
-    if (this.child === child) this.set("error", "O comunicador abriu, mas não respondeu em 30 s.");
+    if (this.child !== child) return;
+    const secs = Math.round(limit / 1000);
+    if (!retry || this.stopping) return this.set("error", `O comunicador abriu, mas não respondeu em ${secs} s.`);
+    this.record(`--- sem resposta em ${secs} s: fechando e abrindo de novo ---`);
+    this.set("starting", "O comunicador demorou para responder; abrindo de novo…");
+    this.hung = child;
+    await new Promise<void>((done) => {
+      const t = setTimeout(() => { child.kill("SIGKILL"); done(); }, 5000);
+      child.once("exit", () => { clearTimeout(t); done(); });
+      child.kill();
+    });
+    if (this.child === child) { this.child = null; rmSync(this.pidFile, { force: true }); }
+    this.hung = null;
+    if (this.stopping) return this.set("off");
+    const again = await (this.opening ??= this.open().finally(() => { this.opening = null; }));
+    if (again) await this.waitReady(again.child, again.port, false);
   }
 
   private exited(child: ChildProcess, code: number | null) {
-    if (this.child !== child) return;
+    if (this.child !== child || this.hung === child) return; // o travado é fechado e reaberto por `waitReady`
     this.child = null;
     rmSync(this.pidFile, { force: true });
     this.record(`--- comunicador encerrou (código ${code}) ---`);
