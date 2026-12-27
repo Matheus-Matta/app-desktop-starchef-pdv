@@ -14,8 +14,8 @@ import Database from "better-sqlite3";
 import { openCommunicator } from "./comunicador.ts";
 import { launch, SCAN, sleep } from "./harness.mjs";
 
-const API = "http://127.0.0.1:18080/api/v1";
-if (!(await fetch("http://127.0.0.1:18080/health/").then((r) => r.ok, () => false))) { console.error("Suba o backend de teste: docker compose -f dev/backend-teste.compose.yml up -d"); process.exit(1); }
+const API = process.env.STARCHEF_API ?? "http://127.0.0.1:18080/api/v1";
+if (!(await fetch(API.replace(/\/api\/v1$/, "/health/")).then((r) => r.ok, () => false))) { console.error("Suba o backend de teste: docker compose -f dev/backend-teste.compose.yml up -d"); process.exit(1); }
 
 const profile = mkdtempSync(join(tmpdir(), "starchef-real-"));
 const keys = mkdtempSync(join(tmpdir(), "starchef-pfx-"));
@@ -225,6 +225,10 @@ try {
   });
   await step("caixa sem cargo de gerente: desconto e cancelar item com a senha do restaurante; o StarChef aceita a venda", async () => {
     storeId = (await app.js("window.starchef.session.current()")).data.restaurantId;
+    // o backend de teste é dividido com outros testes (os de 3 PDVs deixam a senha): começa sem ela
+    await storePassword("");
+    await app.js("window.starchef.catalog.sync()");
+    await app.until("window.starchef.session.current().then((r) => !r.data.cashPassword)", "loja começa sem senha");
     await app.scan("7891000200209");
     await total("5,00");
     await app.key("d", 2, 68);

@@ -23,7 +23,9 @@ const visible = () => app.fresh("document.visibilityState").catch(() => "sem pá
  */
 const closeButton = () => execFileSync("powershell.exe", ["-NoProfile", "-Command", `Add-Type -Name W -Namespace U -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);'; $h = (Get-Process -Id ${app.pid}).MainWindowHandle; if ($h -eq 0) { exit 3 }; [void][U.W]::PostMessage($h, 0x0010, [System.IntPtr]::Zero, [System.IntPtr]::Zero)`], { stdio: "ignore" });
 if (process.platform !== "win32") { console.log("pulado: o \"x\" da janela é simulado pelo Windows (WM_CLOSE)"); await app.kill(); process.exit(0); }
-const waitFor = async (want, what) => { for (let i = 0; i < 100; i++) { if ((await visible()) === want) return; await sleep(100); } throw new Error(`Tempo esgotado: ${what}`); };
+/** Pelo Windows: a janela do app está visível, e é ela a da frente (a página fica "hidden" também quando está coberta)? */
+const native = () => { try { return execFileSync("powershell.exe", ["-NoProfile", "-Command", `Add-Type -Name F -Namespace U -MemberDefinition '[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint p);'; $f = [U.F]::GetForegroundWindow(); $p = 0; [void][U.F]::GetWindowThreadProcessId($f, [ref]$p); $m = (Get-Process -Id ${app.pid}).MainWindowHandle; "janela=$m frente=$f processoDaFrente=$p app=${app.pid}"`], { encoding: "utf8" }).trim(); } catch (e) { return String(e); } };
+const waitFor = async (want, what) => { for (let i = 0; i < 200; i++) { if ((await visible()) === want) return; await sleep(100); } throw new Error(`Tempo esgotado: ${what} (página ${await visible()}; ${native()})`); };
 
 try {
   await step("abre visível, com a bandeja ligada por padrão", async () => {

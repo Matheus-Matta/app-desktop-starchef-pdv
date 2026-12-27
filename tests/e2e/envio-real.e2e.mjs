@@ -12,7 +12,7 @@ import { completeSale } from "../../src/main/services/sales.ts";
 import { CommercialSync } from "../../src/main/sync/commercial.ts";
 import { addItem, addPayment, configure, newSale, setDiscount, setSurcharge } from "../../src/shared/sale.ts";
 
-const API = "http://127.0.0.1:18080/api/v1";
+const API = process.env.STARCHEF_API ?? "http://127.0.0.1:18080/api/v1";
 let n = 0;
 const step = async (name, fn) => { await fn(); n++; console.log(`✔ ${name}`); };
 // Terminal conhecido deste teste: o backend amarra a sessão de caixa ao terminal.

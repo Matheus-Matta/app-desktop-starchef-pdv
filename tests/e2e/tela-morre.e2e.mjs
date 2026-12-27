@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { launch, sleep } from "./harness.mjs";
 
-const API = "http://127.0.0.1:18080/api/v1";
+const API = process.env.STARCHEF_API ?? "http://127.0.0.1:18080/api/v1";
 const profile = mkdtempSync(join(tmpdir(), "starchef-morre-"));
 writeFileSync(join(profile, "config.json"), JSON.stringify({ apiUrl: API }));
 /** O gerente (admin) no StarChef: aprova a abertura com troco diferente do último fechamento. */
