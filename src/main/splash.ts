@@ -25,10 +25,13 @@ b{font-size:17px}</style></head><body><b>StarChef Desktop</b><div>${text.replace
  * Mostra o aviso e espera ele aparecer na tela antes de devolver: depois disso o processo principal fica ocupado com o
  * banco e não desenharia mais nada. Sem JavaScript na página.
  */
-export async function showSplash(text: string, dark: boolean, icon: string): Promise<BrowserWindow> {
+export async function showSplash(text: string, dark: boolean, icon: string, parent?: BrowserWindow): Promise<BrowserWindow> {
   const { BrowserWindow: Window } = await import("electron"); // só aqui: o resto do arquivo é testado fora do Electron
+  // Sem fechar pelo teclado (Alt+F4): no início ele é a única janela, e fechá-la encerraria o app no meio da migração.
+  // No login fica preso à janela do PDV, para não aparecer atrás dela em tela cheia.
   const w = new Window({
-    width: 460, height: 150, frame: false, resizable: false, minimizable: false, maximizable: false, show: false, center: true,
+    width: 460, height: 150, frame: false, resizable: false, minimizable: false, maximizable: false, closable: false, show: false, center: true,
+    ...(parent && !parent.isDestroyed() ? { parent } : {}),
     title: "StarChef Desktop", icon, backgroundColor: dark ? "#09090b" : "#f1f5f9",
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false, devTools: false, spellcheck: false },
   });

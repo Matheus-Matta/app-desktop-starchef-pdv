@@ -48,11 +48,6 @@ export function open(path: string, migrations: Migration[] = MIGRATIONS, now = D
 }
 
 /**
- * A conferência de integridade percorre o banco inteiro: 1,3 s numa loja de um ano (757 MB) neste PC, vários segundos num
- * PC de caixa com disco mecânico — a cada login e a cada abertura do app. Ela vale quando há risco: a sessão anterior não
- * fechou (queda de energia, app derrubado: é aí que um banco se estraga), o banco acabou de migrar, ou faz um dia.
- */
-/**
  * O que a próxima abertura deste banco fará de demorado, lendo sem abrir para escrita: "migrate" (versão nova do app:
  * cópia de segurança, migrações e conferência; 15 a 20 s num PC de loja com um ano de vendas), "check" (depois de queda
  * ou uma vez por dia) ou null. A abertura é síncrona e a janela só vem depois dela: com isto o início mostra um aviso.
@@ -72,6 +67,11 @@ export function openWork(path: string, migrations: Migration[] = MIGRATIONS, now
   }
 }
 
+/**
+ * A conferência de integridade percorre o banco inteiro: 1,3 s numa loja de um ano (757 MB) neste PC, vários segundos num
+ * PC de caixa com disco mecânico — a cada login e a cada abertura do app. Ela vale quando há risco: a sessão anterior não
+ * fechou (queda de energia, app derrubado: é aí que um banco se estraga), o banco acabou de migrar, ou faz um dia.
+ */
 function checkDue(raw: Raw, risky: boolean, now: number): boolean {
   if (risky) return true;
   const at = Number((raw.prepare("SELECT value v FROM settings WHERE key='db.checked_at'").get() as { v: string } | undefined)?.v);

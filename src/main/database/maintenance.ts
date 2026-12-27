@@ -14,8 +14,10 @@ export function prune(h: Handle, now = Date.now()): { events: number; tickets: n
   const before = (days: number) => new Date(now - days * DAY).toISOString();
   return h.raw.transaction(() => ({
     // A linha fica (o cancelamento pergunta "foi enviada?"); só o corpo é esvaziado. Fechamento consulta o corpo: caixa aberto não entra.
+    // Pendência parada segura o que é DELA (a venda, o cartão): as releituras do corpo enviado são sempre da mesma entidade.
+    // Antes, uma única venda recusada segurava a limpeza da loja inteira, e a fila crescia sem fim (meio milhão de linhas num ano).
     events: h.raw.prepare(`UPDATE sync_outbox SET payload='{}' WHERE status='sent' AND payload <> '{}' AND created_at < ?
-      AND NOT EXISTS (SELECT 1 FROM sync_outbox p WHERE p.status <> 'sent')
+      AND NOT EXISTS (SELECT 1 FROM sync_outbox p WHERE p.entity_id = sync_outbox.entity_id AND p.status <> 'sent')
       AND NOT EXISTS (SELECT 1 FROM cash_sessions c WHERE c.status='open' AND c.opened_at <= sync_outbox.created_at)`).run(before(KEEP.outboxDays)).changes,
     tickets: h.raw.prepare("DELETE FROM kitchen_jobs WHERE status IN ('done','failed') AND created_at < ?").run(before(KEEP.kitchenDays)).changes,
   }))();

@@ -223,7 +223,8 @@ const closeSplash = () => { if (splash && !splash.isDestroyed()) splash.destroy(
 async function beforeOpen(id: Identity): Promise<() => void> {
   // Aberto escondido na bandeja (início do Windows): sem aviso; quem mostra a janela depois já a encontra pronta.
   const text = hideAtStart && !win ? null : splashText(storePath(id));
-  if (text) splash = await showSplash(text, getConfig().theme === "dark", iconPath()).catch(() => null);
+  closeSplash(); // duas aberturas cruzadas (dois cliques em Entrar): o aviso anterior não fica esquecido na tela
+  if (text) splash = await showSplash(text, getConfig().theme === "dark", iconPath(), win ?? undefined).catch(() => null);
   // No início ainda não há janela: o aviso sai quando ela aparece (fechar a única janela encerraria o app).
   return () => { if (win && !win.isDestroyed()) closeSplash(); };
 }

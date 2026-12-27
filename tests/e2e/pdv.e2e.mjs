@@ -119,6 +119,8 @@ const openCashNow = async (value) => {
   await app.key("Enter");
   await app.until("!document.querySelector('[data-dialog]')", "caixa aberto");
 };
+// A busca do produto é assíncrona (e mais lenta logo depois de recarregar a tela): espera a pesagem abrir em vez de olhar uma vez só.
+const weighing = () => app.until("document.querySelector('[data-dialog] h2')?.textContent === 'Pesagem — Buffet por kg'", "abrir a pesagem");
 const inPdv = () => app.until("!!document.querySelector('[role=status]') && !document.querySelector('[role=status]').textContent.includes('Carregando')", "entrar no PDV");
 const files = () => ["vault.bin", "config.json"].map((f) => (existsSync(join(profile, f)) ? readFileSync(join(profile, f)).toString("latin1") : "")).join("");
 try {
@@ -273,7 +275,7 @@ try {
   });
   await step("produto por peso: 0,450 kg × R$ 69,90 = R$ 31,46", async () => {
     await app.scan("301");
-    assert.equal(await app.dialog(), "Pesagem — Buffet por kg");
+    await weighing();
     await app.key("Enter"); // sem balança não há o que confirmar
     assert.equal(await app.dialog(), "Pesagem — Buffet por kg");
     await app.key("F2");
@@ -396,7 +398,7 @@ try {
   await step("pesagem passiva: peso ao vivo, instável não confirma, estável confirma", async () => {
     await configure(false);
     await app.scan("301");
-    assert.equal(await app.dialog(), "Pesagem — Buffet por kg");
+    await weighing();
     await weigh("waiting");
     scale.frame = "U000300\r";
     await weigh("unstable");

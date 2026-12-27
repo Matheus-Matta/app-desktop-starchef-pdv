@@ -35,7 +35,7 @@ test("retenção: só corpo de evento antigo e confirmado; venda e auditoria fic
   s.end();
 });
 
-test("retenção: caixa aberto ou pendência parada não perde nada", () => {
+test("retenção: caixa aberto não perde nada; pendência parada segura só o que é dela", () => {
   const s = store(false), later = Date.now() + 400 * DAY;
   s.h.raw.prepare("UPDATE sync_outbox SET status='sent'").run();
   assert.equal(prune(s.h, later).events, 0);
@@ -43,7 +43,11 @@ test("retenção: caixa aberto ou pendência parada não perde nada", () => {
   const t = store();
   t.h.raw.prepare("UPDATE sync_outbox SET status='sent'").run();
   t.h.raw.prepare("UPDATE sync_outbox SET status='blocked' WHERE event_type='sale.completed'").run();
-  assert.equal(prune(t.h, later).events, 0);
+  const sale = (t.h.raw.prepare("SELECT entity_id e FROM sync_outbox WHERE event_type='sale.completed'").get() as { e: string }).e;
+  // outro evento já enviado da MESMA venda (a nota dela, por exemplo) também fica
+  t.h.raw.prepare("INSERT INTO sync_outbox (id, seq, event_type, entity_type, entity_id, terminal_id, payload, status, created_at) SELECT 'mesma', (SELECT max(seq)+1 FROM sync_outbox), 'fiscal_document.updated', entity_type, entity_id, terminal_id, '{\"x\":1}', 'sent', created_at FROM sync_outbox WHERE entity_id=? LIMIT 1").run(sale);
+  assert.equal(prune(t.h, later).events, 2, "a abertura e o fechamento do caixa saem");
+  assert.deepEqual((t.h.raw.prepare("SELECT payload p FROM sync_outbox WHERE entity_id=? ORDER BY seq").all(sale) as { p: string }[]).map((r) => r.p === "{}"), [false, false], "a venda parada e o resto dela ficam");
   t.end();
 });
 

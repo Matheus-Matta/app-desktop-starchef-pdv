@@ -64,12 +64,18 @@ try {
     if (k % 5 === 0) await linked();
   }
   await linked();
+  // Um caixa morto logo depois de reservar volta ainda dono da comanda (de propósito: a venda em andamento volta com ele) e
+  // os colegas recusam "em cobrança" até ele cobrar ou liberar. É o que o operador faz ao voltar; sem isto, as etapas
+  // abaixo esperavam a comanda livre quando a morte aleatória caía entre a reserva e o pagamento na última rodada.
+  for (const b of boxes) await call(b, "release", { cmd: CMD });
   // mortes nos dois pontos piores: reservou e morreu; recebeu, gravou a venda e morreu antes de avisar o grupo
   for (const die of ["reservado", "pago"]) {
     const id = `i${++item}`; launched.push(id);
-    await call(boxes[1], "launch", { cmd: CMD, item: id });
-    let hit = false;
-    await until(async () => { const r = await charge(boxes[0], `v-${die}`, hit ? undefined : die); if (r?.items && !boxes[0].up) hit = true; else if (r?.refused) await sleep(300); return hit; }, `cobrar e morrer (${die})`);
+    const put = await call(boxes[1], "launch", { cmd: CMD, item: id });
+    let hit = false, last;
+    // a falha diz o que o caixa ouviu por último (recusa e motivo, ou reserva vazia) e o estado dos três
+    await until(async () => { const r = last = await charge(boxes[0], `v-${die}`, hit ? undefined : die); if (r?.items && !boxes[0].up) hit = true; else if (r?.refused) await sleep(300); return hit; }, `cobrar e morrer (${die})`)
+      .catch(async (e) => { throw new Error(`${e.message}; lançamento: ${JSON.stringify(put)}; última resposta: ${JSON.stringify(last)}; estados: ${JSON.stringify(await Promise.all(boxes.map((x) => call(x, "state"))))}`); });
     const blocked = await call(boxes[2], "reserve", { cmd: CMD });
     assert.equal(blocked.refused, "em cobrança", `${die}: o colega não pode cobrar enquanto não se sabe o resultado`);
     await start(boxes[0]);
