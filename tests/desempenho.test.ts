@@ -243,3 +243,19 @@ test("comandas sem internet: o cartão reusado todo dia não relê os lançament
   const soldPlan = (h.raw.prepare(`EXPLAIN QUERY PLAN ${sold}`).all(at) as { detail: string }[]).map((p) => p.detail).join(" ; ");
   assert.match(soldPlan, /ix_outbox_type \(event_type=\? AND status=\? AND last_attempt_at>\?\)/, soldPlan);
 });
+
+test("pedido de mesa e item repassado na venda: as buscas na fila não leem todos os lançamentos da história", () => {
+  // Com um ano de loja (550 mil linhas na fila): a espera do pedido de mesa lia a fila inteira (330 ms) e cada item de
+  // colega cobrado na venda, todos os lançamentos de comanda (520 ms, dentro da transação). O SQL vem do próprio código.
+  const h = store(3);
+  const src = (f: string) => readFileSync(join(import.meta.dirname, "..", f), "utf8");
+  const plan = (sql: string, args: unknown[]) => (h.raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args) as { detail: string }[]).map((p) => p.detail).join(" ; ");
+  const table = src("src/main/sync/commercial.ts").match(/`(SELECT s\.status st FROM sync_outbox s WHERE s\.seq[^`]*)`/)![1]!;
+  const t = plan(table, [1, "e", "t", "t", "t"]);
+  assert.match(t, /ix_outbox_seq_status \(status=\? AND seq<\?\)/, t);
+  assert.doesNotMatch(t, /ix_outbox_type \(event_type=\?\)/, t);
+  const item = [...src("src/main/services/sales.ts").matchAll(/"(SELECT 1 FROM sync_outbox WHERE [^"]*\$\.item\.id[^"]*)"/g)].map((m) => m[1]!);
+  assert.equal(item.length, 2, "na comanda e na última semana");
+  assert.match(plan(item[0]!, ["c", "i"]), /ix_outbox_entity \(entity_id=\? AND event_type=\?/);
+  assert.match(plan(item[1]!, ["2026-01-01", "i"]), /ix_outbox_type_created \(event_type=\? AND created_at>\?\)/);
+});

@@ -60,7 +60,11 @@ export async function weighInto(c: Ctx, input: WeighInput, scaleId: string | nul
   const cmd = await findCommand(c, input.code);
   const label = cmd.number || cmd.code;
   const itemId = weighingItemId(weighingId);
-  const had = c.h.raw.prepare("SELECT 1 FROM sync_outbox WHERE event_type='command.items' AND json_extract(payload,'$.item.id')=?").get(itemId);
+  // Em qualquer comanda (o mesmo prato não entra em duas), mas só no último dia: a mesma pesagem volta dentro do prazo do
+  // cartão (10 min no máximo). Sem o recorte, cada prato lia todos os lançamentos de comanda da fila (300 ms com um ano
+  // de loja neste PC, perto de 1 s num PC de caixa, com o caixa parado).
+  const had = c.h.raw.prepare("SELECT 1 FROM sync_outbox WHERE event_type='command.items' AND created_at >= ? AND json_extract(payload,'$.item.id')=?")
+    .get(new Date(Date.now() - 86_400_000).toISOString(), itemId);
   if (had) return { command: label, label: "", duplicate: true }; // reenvio do que já entrou: responde já lançado
   assertOpenForLaunch(c.h, cmd.id); // o cliente desta comanda está pagando: um prato NOVO não entra na conta dele agora
   const item = { id: itemId, productId: p.id, description: p.description, unit: "KG" as const, qtyMilli: grams as number, unitCents: p.unitCents, note: "", options: null };

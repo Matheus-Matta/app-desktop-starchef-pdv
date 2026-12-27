@@ -81,10 +81,17 @@ const store = (await api("GET", "/restaurants/?page_size=10")).results.find((r) 
 const STORE = store.id;
 const PRODUCTS = Object.fromEntries((await all(`/menu/products/?restaurant=${STORE}`)).map((p) => [p.internal_code, p]));
 const price = (code) => Math.round(Number(PRODUCTS[code].current_price ?? PRODUCTS[code].sale_price) * 100);
-// caixas abertos de antes (o seed abre um sem terminal): nenhum PDV abriria o dele
-for (const x of (await all(`/cash-register/?restaurant=${STORE}`)).filter((x) => !/^(closed|cancel)/.test(String(x.status)))) {
-  await api("POST", `/cash-register/${x.id}/force-release/`, { reason: "preparo do teste de 3 PDVs" }).catch((e) => console.log(`(caixa ${x.id}: ${e.message.slice(0, 120)})`));
+/**
+ * Caixas abertos ou esperando o gerente (o seed abre um sem terminal; o fechamento com diferença destes testes fica
+ * "pending_manager_approval"): libera todos. No começo, senão nenhum PDV abriria o dele; no fim, para os outros testes
+ * que usam este backend (tela-morre, real) não encontrarem o Caixa Principal ocupado.
+ */
+async function releaseOpen(reason) {
+  for (const x of (await all(`/cash-register/?restaurant=${STORE}`)).filter((x) => !/^(closed|cancel)/.test(String(x.status)))) {
+    await api("POST", `/cash-register/${x.id}/force-release/`, { reason }).catch((e) => console.log(`(caixa ${x.id}: ${e.message.slice(0, 120)})`));
+  }
 }
+await releaseOpen("preparo do teste de 3 PDVs");
 // terminais das rodadas anteriores (perfis apagados): o gerente os desativa no StarChef, senão contam na maioria da loja
 for (const t of (await all(`/pdv-terminals/?restaurant=${STORE}&is_active=true`))) await api("PATCH", `/pdv-terminals/${t.id}/`, { is_active: false });
 // comandas novas a cada rodada (o backend de teste não precisa ser zerado entre uma e outra)
@@ -385,5 +392,5 @@ const lanPeers = async (p) => (await bridge(p.app, "window.starchef.lan.status()
 export {
   launch, sleep, BACKEND, API, api, all, relay, fakeScale, log, step, R, note, store, STORE, PRODUCTS, price, FIRST, NUMBERS, CARDS, base, scale, PDV, env, ui, bridge, counts, login, openCash,
   lineTotal, percentOf, FEE_BP, plan, brl, planned, due, counter, subtotalOf, couponCents, expected, quickStep, openQuickScale, plate, commandsOpen, openCommand, itemCount, drink, totalShown, charge,
-  closeCash, internet, drained, copies, lanPeers,
+  closeCash, internet, drained, copies, lanPeers, releaseOpen,
 };

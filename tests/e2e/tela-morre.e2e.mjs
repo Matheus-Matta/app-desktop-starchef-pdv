@@ -58,8 +58,13 @@ try {
   const d = await app.diagnose();
   assert.deepEqual([d.processo, d.telaRecarregou], ["vivo", true], JSON.stringify(d));
   assert.match(d.log.join(), /processo da tela terminou/);
-  const total = await app.fresh("document.querySelector('[aria-live=polite]')?.textContent ?? document.body.textContent.slice(0, 80)");
-  assert.ok(total.includes(before), `${total} (esperado ${before})`);
+  // a tela que voltou pode ainda estar carregando (PC ocupado): espera o total aparecer, em vez de ler uma vez só
+  let total = "";
+  for (let i = 0; i < 40 && !total.includes(before); i++) {
+    if (i) await sleep(500);
+    total = (await app.fresh("document.querySelector('[aria-live=polite]')?.textContent ?? document.body.textContent.slice(0, 80)")) ?? "";
+  }
+  assert.ok(total.includes(before), `${total} (esperado ${before}). Tela: ${await app.fresh("document.body.innerText.slice(0, 600)")}`);
   console.log("✔ a tela morreu, voltou sozinha e a venda foi recuperada");
 } catch (e) {
   console.error("✖", e);

@@ -371,7 +371,8 @@ export class CommercialSync {
     };
     if (row.event_type === "table.order") {
       // A mesa usada por outro cliente antes deste: lá ela só fica livre quando a venda (ou a liberação) dele chega PAGA.
-      const before = h.raw.prepare(`SELECT s.status st FROM sync_outbox s WHERE s.seq < ? AND s.entity_id <> ? AND s.status <> 'sent' AND (
+      // os quatro estados não enviados um a um (ix_outbox_seq_status): com `<> 'sent'` a busca lia a fila inteira (330 ms com um ano de loja)
+      const before = h.raw.prepare(`SELECT s.status st FROM sync_outbox s WHERE s.seq < ? AND s.entity_id <> ? AND s.status IN ('pending','sending','failed','blocked') AND (
           (s.event_type='sale.completed' AND json_extract(s.payload,'$.table.id')=?)
           OR (s.event_type='table.release' AND (json_extract(s.payload,'$.tableId')=? OR EXISTS (SELECT 1 FROM sync_outbox o WHERE o.event_type='table.order' AND o.entity_id=s.entity_id AND json_extract(o.payload,'$.tableId')=?)))) LIMIT 1`)
         .get(row.seq, row.entity_id, str(p.tableId), str(p.tableId), str(p.tableId)) as { st: string } | undefined;

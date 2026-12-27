@@ -69,7 +69,10 @@ export function completeSale(h: Handle, raw: unknown, operatorId: string | null 
       const held = self ? holderOf(h, command) : null;
       if (!held || held.holder !== self) continue;
       for (const d of delegations(h, held, ids, self!)) {
-        const already = h.raw.prepare("SELECT 1 FROM sync_outbox WHERE event_type='command.items' AND json_extract(payload,'$.item.id')=?").get(d.item.id as string);
+        // Na própria comanda (índice) e, para o item que mudou de comanda, na última semana: sem o recorte, cada item
+        // repassado lia todos os lançamentos de comanda da história dentro da transação da venda (meio segundo com um ano de loja).
+        const already = h.raw.prepare("SELECT 1 FROM sync_outbox WHERE entity_id=? AND event_type='command.items' AND json_extract(payload,'$.item.id')=?").get(command, d.item.id as string)
+          ?? h.raw.prepare("SELECT 1 FROM sync_outbox WHERE event_type='command.items' AND created_at >= ? AND json_extract(payload,'$.item.id')=?").get(new Date(Date.now() - 7 * 86_400_000).toISOString(), d.item.id as string);
         if (!already) enqueue(tx, { eventType: "command.items", entityType: "command", entityId: command, operatorId, payload: d });
       }
       paying.push({ command, slot: held.slot, items: ids }); // só o que esta venda cobrou: o resto da reserva volta a ficar em aberto

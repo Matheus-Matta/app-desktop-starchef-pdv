@@ -191,6 +191,22 @@ test("pesagem na comanda: pela fila, sem esperar a rede; a mesma pesagem não en
   assert.equal(r.h.raw.prepare("SELECT action FROM audit_logs WHERE action='scale.weighing'").all().length, 1);
 });
 
+test("pesagem repetida: a conferência lê só os lançamentos do último dia, não todos os de comanda da história", async () => {
+  // Numa loja de um ano (550 mil linhas na fila), ler todos os lançamentos de comanda custava 300 ms por prato neste PC.
+  const r = rig();
+  await C.refreshCommands(r.online);
+  const seen: string[] = [];
+  const raw = new Proxy(r.h.raw, { get: (t, k) => (k === "prepare" ? (sql: string) => { seen.push(sql); return t.prepare(sql); } : Reflect.get(t, k, t)) });
+  await weighInto({ ...r.c, h: { ...r.h, raw } }, { weighingId: W, code: "700", grams: 650, productId: "kilo" }, "bal-1");
+  const sql = seen.find((q) => q.includes("$.item.id") && q.startsWith("SELECT 1"))!;
+  const plan = (r.h.raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(new Date().toISOString(), "x") as { detail: string }[]).map((p) => p.detail).join(" ; ");
+  assert.match(plan, /ix_outbox_type_created \(event_type=\? AND created_at>\?\)/, plan);
+  // um lançamento antigo com o mesmo id não conta (a pesagem repetida volta em minutos); o de hoje, sim
+  r.h.raw.prepare("UPDATE sync_outbox SET created_at=? WHERE event_type='command.items'").run(new Date(Date.now() - 2 * 86_400_000).toISOString());
+  assert.equal((await weighInto(r.c, { weighingId: W, code: "700", grams: 650, productId: "kilo" }, "bal-1")).duplicate, false);
+  assert.equal((await weighInto(r.c, { weighingId: W, code: "700", grams: 650, productId: "kilo" }, "bal-1")).duplicate, true);
+});
+
 test("pesagem: balança removida do StarChef (ou sem permissão) entra como item por quilo; balança só daqui, direto como item", async () => {
   const r = rig({ scaleStatus: 404 });
   await C.refreshCommands(r.online);

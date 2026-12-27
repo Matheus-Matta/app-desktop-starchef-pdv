@@ -23,7 +23,7 @@ import { launch, sleep } from "./harness.mjs";
 import {
   api, all, log, step, R, note, store, STORE, PRODUCTS, price, NUMBERS, CARDS, base, scale, PDV, env, ui, bridge, counts, login, openCash,
   lineTotal, percentOf, FEE_BP, plan, brl, planned, due, counter, subtotalOf, couponCents, expected, quickStep, openQuickScale, plate, commandsOpen, openCommand, itemCount, drink, totalShown, charge,
-  closeCash, internet, drained, copies, lanPeers,
+  closeCash, internet, drained, copies, lanPeers, releaseOpen,
 } from "./loja.mjs";
 
 /** Diagnóstico: o que está na venda aberta do PDV (rascunho guardado no disco). */
@@ -532,6 +532,8 @@ try {
     for (const p of PDV) if (p.app) { try { await p.app.shot(join(base, `pdv${p.n}-falha.png`)); console.error(`PDV ${p.n}: ${await ui(p.app).screens()} | ${await p.app.footer().catch(() => "")} | ${await ui(p.app).alert()}`); } catch { /* fechado */ } }
   }
   if (!process.env.MANTER) for (const p of PDV) { await p.app?.kill().catch(() => {}); p.net?.close(); }
+  // o fechamento com diferença fica esperando o gerente: o caixa não pode ficar ocupado para os próximos testes
+  if (!process.env.MANTER) await releaseOpen("fim do teste").catch((e) => console.error(`(caixas não liberados: ${e.message})`));
   scale.close();
   console.log(`\n${log.length} passos ok${R.found.length ? `; achados: ${R.found.length}\n - ${R.found.join("\n - ")}` : ""}`);
   process.exitCode = failed ? 1 : 0;
