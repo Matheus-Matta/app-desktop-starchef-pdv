@@ -9,7 +9,7 @@ import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { launch, sleep } from "./harness.mjs";
+import { launch, login as loginApi, sleep } from "./harness.mjs";
 
 const BACKEND = Number(process.env.STARCHEF_TESTE_PORTA ?? 18090);
 const API = `http://127.0.0.1:${BACKEND}/api/v1`;
@@ -18,7 +18,7 @@ if (!(await fetch(`http://127.0.0.1:${BACKEND}/health/`).then((r) => r.ok, () =>
 // ------------------------------------------------------------------ backend (admin, direto)
 const tokens = {};
 async function api(method, path, body, user = "admin") {
-  tokens[user] ??= (await (await fetch(`${API}/auth/login/`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: user, password: "admin12345", no_cookie: true }) })).json()).access;
+  tokens[user] ??= await loginApi(API, user);
   const r = await fetch(`${API}${path}`, { method, headers: { Authorization: `Bearer ${tokens[user]}`, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
   const text = await r.text();
   if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${text.slice(0, 400)}`);
@@ -45,7 +45,8 @@ function relay() {
     get on() { return on; },
     get lost() { return lost; },
     /** "ok" ou "lossy" (o StarChef recebe e grava, a resposta não volta). */
-    mode(v) { mode = v; },
+    // as conexões já abertas (o PDV as reaproveita) caem: o próximo envio abre outra, já no modo novo
+    mode(v) { mode = v; for (const s of sockets) s.destroy(); },
     set(v) { on = v; if (!v) for (const s of sockets) s.destroy(); },
     close: () => { on = false; for (const s of sockets) s.destroy(); server.close(); },
   })));
@@ -279,7 +280,8 @@ async function charge(p, n, { coupon = null, pays, wrongCoupon = null, reserved 
   const app = p.app, u = ui(app);
   await openCommand(p, n);
   const open = due(n).length, items = due(n, skip);
-  await app.until(`document.querySelectorAll('aside[aria-label="Itens da comanda"] [data-command-item]').length === ${open}`, `PDV ${p.n}: comanda ${n} com ${open} itens (tela: ${await itemCount(app)}; ${await app.js("document.querySelector('[data-command-hold]')?.textContent ?? ''")})`);
+  await app.until(`document.querySelectorAll('aside[aria-label="Itens da comanda"] [data-command-item]').length === ${open}`, `PDV ${p.n}: comanda ${n} com ${open} itens`)
+    .catch(async (e) => { throw new Error(`${e.message.split("\n")[0]} | no fim: ${await itemCount(app)} itens: ${await app.js("[...document.querySelectorAll('aside[aria-label=\"Itens da comanda\"] [data-command-item]')].map((x) => x.innerText.replace(/\\s+/g, ' ')).join(' / ')")}; aviso: ${await app.js("document.querySelector('[data-command-hold]')?.textContent ?? ''")}`); });
   if (await app.js("document.querySelector('[data-command-lan]')?.dataset.commandLan === 'reserve'")) {
     // sem internet: os caixas da loja combinam quem cobra; este reserva
     await u.click("Reservar para cobrar");

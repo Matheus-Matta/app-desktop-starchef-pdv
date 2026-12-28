@@ -12,7 +12,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 
 import { openCommunicator } from "./comunicador.ts";
-import { launch, SCAN, sleep } from "./harness.mjs";
+import { launch, login, SCAN, sleep } from "./harness.mjs";
 
 const API = process.env.STARCHEF_API ?? "http://127.0.0.1:18080/api/v1";
 if (!(await fetch(API.replace(/\/api\/v1$/, "/health/")).then((r) => r.ok, () => false))) { console.error("Suba o backend de teste: docker compose -f dev/backend-teste.compose.yml up -d"); process.exit(1); }
@@ -36,7 +36,7 @@ await new Promise((ok) => printer.listen(0, "127.0.0.1", ok));
 const printed = async (re, what) => { for (let i = 0; i < 50; i++) { const j = paper.find((x) => re.test(x)); if (j) return j; await sleep(100); } throw new Error(`não imprimiu: ${what}\n${paper.join("\n=====\n")}`); };
 const tokens = {}; // um login por usuário: o servidor limita logins por minuto
 const api = async (path, user) => {
-  tokens[user] ??= (await (await fetch(`${API}/auth/login/`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: user, password: "admin12345", no_cookie: true }) })).json()).access;
+  tokens[user] ??= await login(API, user);
   const r = await fetch(`${API}${path}`, { headers: { Authorization: `Bearer ${tokens[user]}` } });
   assert.ok(r.ok, `${path}: ${r.status}`);
   return r.json();

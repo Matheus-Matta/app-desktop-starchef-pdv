@@ -400,7 +400,12 @@ try {
     await a.app.until("!!document.querySelector('tr[data-sale=completed]')", "admin: pedidos (F2)");
     await a.app.js(`(() => { const r = [...document.querySelectorAll('tr[data-sale=completed]')].find((r) => r.textContent.replace(/\u00a0/g, ' ').includes('${money(1400)}')); if (!r) throw new Error('venda não está no F2'); r.click(); return true; })()`);
     const openCancel = async () => {
-      await a.app.js(`(() => { const r = [...document.querySelectorAll('tr[data-sale=completed]')].find((r) => r.textContent.replace(/\u00a0/g, ' ').includes('${money(1400)}')); if (r) r.click(); return true; })()`);
+      // A lista pode ser redesenhada logo depois do Ctrl+R (a sincronização ainda termina): clica até o detalhe abrir.
+      const hasButton = "[...document.querySelectorAll('[data-dialog] button')].some((b) => b.textContent.trim().replace(/^(Alt|Ctrl|Shift)\\+\\w/, '').startsWith('Cancelar venda') && !b.disabled)";
+      for (let i = 0; i < 40 && !(await a.app.js(hasButton)); i++) {
+        await a.app.js(`(() => { const r = [...document.querySelectorAll('tr[data-sale=completed]')].find((r) => r.textContent.replace(/\u00a0/g, ' ').includes('${money(1400)}')); if (r) r.click(); return true; })()`);
+        await sleep(250);
+      }
       await u.click("Cancelar venda", "[data-dialog]");
       await a.app.until("!!document.querySelector('[data-cancel-order]')", "admin: cancelar a venda");
     };

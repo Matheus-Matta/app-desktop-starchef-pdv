@@ -9,6 +9,19 @@ import { fileURLToPath } from "node:url";
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const electron = createRequire(import.meta.url)("electron");
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/**
+ * Login direto no StarChef de teste. O servidor limita logins por minuto (429): espera o que ele pedir e tenta de novo,
+ * em vez de devolver um token vazio (as chamadas seguintes dariam 401 e a lista viria vazia, sem dizer por quê).
+ */
+export async function login(api, username, password = "admin12345") {
+  for (let i = 0; ; i++) {
+    const r = await fetch(`${api}/auth/login/`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password, no_cookie: true }) });
+    const body = await r.json().catch(() => ({}));
+    if (r.ok && body.access) return body.access;
+    if (r.status !== 429 || i >= 12) throw new Error(`login de ${username}: ${r.status} ${JSON.stringify(body).slice(0, 300)}`);
+    await sleep((Number(/(\d+) s/.exec(JSON.stringify(body))?.[1]) || 5) * 1000 + 500);
+  }
+}
 const freePort = () => new Promise((r) => { const s = createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => r(port)); }); });
 
 export async function launch(profile, extraEnv = {}, exe = null) {
@@ -76,7 +89,7 @@ ${log.slice(-1500)}`}` } } }); waiting.clear(); };
         await new Promise((r, j) => { w.onopen = r; w.onerror = j; });
         const value = await new Promise((r) => { w.onmessage = (m) => r(JSON.parse(m.data).result?.result?.value); w.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "performance.timeOrigin", returnByValue: true } })); });
         w.close();
-        return { processo: exit ?? "vivo", telaRecarregou: value !== origin, log: log.split("\n").filter((l) => l.includes("[tela]")) };
+        return { processo: exit ?? "vivo", telaRecarregou: value !== origin, log: log.split("\n").filter((l) => l.includes("[tela]")), fim: log.slice(-1500) };
       } catch (e) { return { processo: exit ?? "vivo", semResposta: String(e), log: log.slice(-800) }; }
     },
     /** Avalia por uma conexão nova (depois de a tela recarregar). */
@@ -101,7 +114,7 @@ ${log.slice(-1500)}`}` } } }); waiting.clear(); };
     focus: () => js("document.activeElement?.getAttribute('aria-label') ?? null"),
     kill: async () => { closing = true; ws.close(); if (child.exitCode !== null || child.signalCode !== null) return; const done = new Promise((r) => child.once("exit", r)); child.kill("SIGKILL"); await done; await sleep(700); },
   };
-  await until("!!document.querySelector('[data-login]') || (!!document.querySelector('[role=status]') && !document.querySelector('[role=status]').textContent.includes('Carregando'))", "app carregar");
+  await until("!!document.querySelector('[data-login]') || (!!document.querySelector('[role=status]') && !document.querySelector('[role=status]').textContent.includes('Carregando'))", "app carregar", 45_000); // a primeira carga, com o PC ocupado, passou de 20 s
   return app;
 }
 

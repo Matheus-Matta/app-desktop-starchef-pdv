@@ -4,14 +4,16 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { launch, sleep } from "./harness.mjs";
+import { launch, login, sleep } from "./harness.mjs";
 
 const API = process.env.STARCHEF_API ?? "http://127.0.0.1:18080/api/v1";
 const profile = mkdtempSync(join(tmpdir(), "starchef-morre-"));
 writeFileSync(join(profile, "config.json"), JSON.stringify({ apiUrl: API }));
 /** O gerente (admin) no StarChef: aprova a abertura com troco diferente do último fechamento. */
+// Um login só (o servidor limita logins por minuto: com um por chamada, a busca da sessão aberta levava 429 e não aprovava).
+let token = null;
 const admin = async (method, path, body) => {
-  const token = (await (await fetch(`${API}/auth/login/`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: "admin", password: "admin12345", no_cookie: true }) })).json()).access;
+  token ??= await login(API, "admin");
   return (await fetch(`${API}${path}`, { method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) })).json();
 };
 const startedAt = new Date().toISOString();
@@ -54,10 +56,16 @@ try {
   const before = (await app.js(live)).match(/R\$\s*[\d.,]+/)[0];
   await sleep(500);
   app.crash();
-  await sleep(6000);
-  const d = await app.diagnose();
+  // Espera a tela voltar e o aviso do processo principal chegar ao log (com o PC ocupado no meio da bateria, ler uma vez
+  // só aos 6 s pegou a tela já recarregada, mas a linha do log ainda não).
+  let d = null;
+  for (let i = 0; i < 30; i++) {
+    await sleep(i ? 500 : 6000);
+    d = await app.diagnose();
+    if (d.processo !== "vivo" || (d.telaRecarregou && /processo da tela terminou/.test((d.log ?? []).join()))) break;
+  }
   assert.deepEqual([d.processo, d.telaRecarregou], ["vivo", true], JSON.stringify(d));
-  assert.match(d.log.join(), /processo da tela terminou/);
+  assert.match(d.log.join(), /processo da tela terminou/, `log do app: ${d.fim}`);
   // a tela que voltou pode ainda estar carregando (PC ocupado): espera o total aparecer, em vez de ler uma vez só
   let total = "";
   for (let i = 0; i < 40 && !total.includes(before); i++) {

@@ -67,7 +67,15 @@ try {
   // Um caixa morto logo depois de reservar volta ainda dono da comanda (de propósito: a venda em andamento volta com ele) e
   // os colegas recusam "em cobrança" até ele cobrar ou liberar. É o que o operador faz ao voltar; sem isto, as etapas
   // abaixo esperavam a comanda livre quando a morte aleatória caía entre a reserva e o pagamento na última rodada.
-  for (const b of boxes) await call(b, "release", { cmd: CMD });
+  // Quem morreu no meio da reserva só fica sabendo que é o dono quando os colegas lhe repassam as decisões (logo depois de
+  // reconectar): liberar uma vez só, antes disso, não fazia nada e a comanda seguia presa. Repete até ninguém segurar.
+  const free = (s) => { const ks = new Set(s.decided.map((d) => d.k)); return [...ks].every((k) => !k.startsWith("res:") || ks.has(`out:${k.slice(4)}`)); };
+  await until(async () => {
+    for (const b of boxes) await call(b, "release", { cmd: CMD });
+    if ((await Promise.all(boxes.map((b) => call(b, "state")))).every(free)) return true;
+    await sleep(300);
+    return false;
+  }, "comanda livre nos três caixas");
   // mortes nos dois pontos piores: reservou e morreu; recebeu, gravou a venda e morreu antes de avisar o grupo
   for (const die of ["reservado", "pago"]) {
     const id = `i${++item}`; launched.push(id);

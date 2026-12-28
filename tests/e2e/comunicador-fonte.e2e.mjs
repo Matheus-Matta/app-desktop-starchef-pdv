@@ -65,7 +65,11 @@ mkdirSync(data, { recursive: true });
 // o comunicador de teste confia na chave do "StarChef" daqui (a de produção vem embutida nele)
 writeFileSync(join(data, ".env"), `ACBR_STARCHEF_CHAVES=${b64(raw(starchef.publicKey))}\n`);
 process.env.PYTHONPATH = source;
-const m = new ManagedCommunicator({ exe: join(source, "windows/servico.py"), command: python, args: [join(source, "windows/servico.py")], dataDir: data, simulator: true });
+const m = new ManagedCommunicator({ exe: join(source, "windows/servico.py"), command: python, args: [join(source, "windows/servico.py")], dataDir: data, simulator: true,
+  // O python do venv no Windows é um lançador que abre outro processo: fechar o lançador (a reabertura depois de 30 s sem
+  // resposta, com o PC ocupado no meio da bateria) deixava o interpretador vivo com a porta e a pasta. O comunicador
+  // empacotado é um processo só (testes gerenciado e empacotado); aqui só há mais prazo.
+  readyTimeoutMs: 90_000 });
 const wire = new ExternalCommunicator(() => m.connection());
 const seen = [];
 let lose = false;

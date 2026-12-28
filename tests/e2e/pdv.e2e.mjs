@@ -370,8 +370,14 @@ try {
     const r = await app.js(`window.starchef.hardware.save({ scale: { port: 'COM9', baudRate: 9600, protocol: 'filizola', mode: '${mode}', autoConfirm: ${autoConfirm}, toleranceGrams: 2, settleMs: 600 },
       barcode: { clipboard: false, labels: [{ prefix: '20', productDigits: 5, valueDigits: 5, kind: 'weight', checkDigit: true }, { prefix: '21', productDigits: 5, valueDigits: 5, kind: 'price', checkDigit: true }] } })`);
     assert.equal(r.ok, true, r.error);
+    // Espera a tela NOVA (outro timeOrigin): com o PC ocupado o recarregamento demorava a começar, o teste via a tela velha
+    // pronta, lia o 301 nela e a leitura se perdia no recarregamento.
+    const before = await app.js("performance.timeOrigin");
     await app.js("void setTimeout(() => location.reload(), 0)");
-    await sleep(700);
+    for (let i = 0; i < 100; i++) {
+      await sleep(200);
+      if ((await app.js("performance.timeOrigin").catch(() => before)) !== before) break;
+    }
     await app.until("!!document.querySelector('[role=status]') && !document.querySelector('[role=status]').textContent.includes('Carregando')", "recarregar");
   };
   const ean = (d) => d + ((10 - ([...d].reduce((s, c, i) => s + Number(c) * (i % 2 ? 3 : 1), 0) % 10)) % 10);
