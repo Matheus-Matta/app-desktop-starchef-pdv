@@ -80,6 +80,8 @@ const bridge: StarchefBridge = {
     voidItem: (id, itemId, input) => ipcRenderer.invoke("commands:void", id, itemId, input),
     editNote: (id, itemId, note) => ipcRenderer.invoke("commands:note", id, itemId, note),
     tables: () => ipcRenderer.invoke("commands:tables"),
+    lines: () => ipcRenderer.invoke("commands:lines"),
+    saveLines: (lines) => ipcRenderer.invoke("commands:save-lines", lines),
     linkTable: (id, tableId) => ipcRenderer.invoke("commands:link-table", id, tableId),
     transferTable: (from, to) => ipcRenderer.invoke("commands:transfer-table", from, to),
   },

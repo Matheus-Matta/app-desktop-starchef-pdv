@@ -11,6 +11,7 @@ import { configure, type ItemOptions } from "../../../shared/sale.ts";
 import { Button, cx, Dialog, Empty, Input, Kbd, Tag } from "../ui";
 import { keyOf } from "../lib/pdvShortcuts.ts";
 import { useStable } from "../lib/stable.ts";
+import { CommandLinesDialog } from "./CommandLinesDialog.tsx";
 import { OptionsDialog } from "./OptionsDialog.tsx";
 import ProductGrid, { type ProductGridHandle, useGridKeys } from "./ProductGrid.tsx";
 import { TableOrderPage, VoidItemDialog } from "./TableOrderPage.tsx";
@@ -124,6 +125,7 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [linesOpen, setLinesOpen] = useState(false); // "Linhas da comanda" da pesagem (como no PDV antigo)
   const seq = useRef(0); // resposta de uma consulta antiga da lista não sobrescreve a atual
   // A comanda aberta tem o seu: a lista que relê por um aviso da rede no meio da abertura descartava a comanda (Enter sem efeito)
   const cmdSeq = useRef(0);
@@ -293,6 +295,7 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
 
   return (
     <>
+      <CommandLinesDialog open={open && linesOpen} onClose={() => setLinesOpen(false)} onSaved={(m) => { setError(null); setNote(m); }} />
       <TableOrderPage view={open ? table : null} stamp={stamp} onView={setTable} onBack={closeTable}
         onPay={async (id) => { const e = await onTablePay(id); if (!e) setTable(null); return e; }} />
       <Dialog open={open && !table} title={title} scan={voiding ? undefined : "allow"} onClose={voiding ? () => setVoiding(null) : weighing ? () => setWeighing(null) : choosing ? () => setChoosing(null) : noting ? () => setNoting(null) : current ? back : onClose} width={1100} page={{ full: !!current, hint: current ? "Escolha os produtos nos cartões (setas e Espaço) ou leia o código; envie à cozinha e cobre." : tab === "tables" ? "As mesas da loja: clique numa livre para lançar direto nela (sem comanda), com as pessoas sentadas." : "Todas as comandas da loja. Clique para abrir." }}>
@@ -302,6 +305,7 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
               {([["all", tab === "tables" ? "Todas" : "Todas", counts[0]!], ["busy", tab === "tables" ? "Ocupadas" : "Em uso", counts[1]!], ["free", "Livres", counts[0]! - counts[1]!]] as const).map(([id, label, n]) => (
                 <button key={id} type="button" aria-pressed={show === id} onClick={() => setShow(id)} className={cx("h-8 rounded-full border px-3 text-[12.5px] font-semibold whitespace-nowrap", show === id ? "border-secondary bg-secondary text-on-secondary" : "border-line-strong bg-card text-body hover:border-secondary")}>{label} ({n})</button>
               ))}
+              {tab === "commands" && <Button size="sm" variant="secondary" icon="pi pi-list" data-action="command-lines" title="O que a comanda da pesagem (Balança Rápida) imprime para marcar à mão" onClick={() => setLinesOpen(true)}>Linhas da comanda</Button>}
               <button type="button" data-action="refresh" aria-label="Atualizar" title="Atualizar (Ctrl + R)" disabled={busy} onClick={() => void (tab === "tables" ? loadTables() : loadList())} className="grid size-8 place-items-center rounded-lg text-muted hover:bg-hover hover:text-strong"><i className={busy ? "pi pi-spin pi-spinner" : "pi pi-refresh"} /></button>
               <Input autoFocus data-search className="ml-auto max-w-[240px]" aria-label="Comanda" placeholder="Leia ou digite a comanda" value={text} autoComplete="off" onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void find(); } }} />

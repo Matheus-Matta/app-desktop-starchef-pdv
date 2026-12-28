@@ -329,6 +329,10 @@ export interface StarchefBridge {
     /** Observação do item ainda não enviado à cozinha. offline = vai pela fila. */
     editNote(id: string, itemId: string, note: string): Promise<Result<{ offline: boolean }>>;
     tables(): Promise<Result<Table[]>>;
+    /** Linhas da comanda da pesagem (do restaurante, no StarChef) e os produtos do catálogo para escolher. */
+    lines(): Promise<Result<{ lines: CommandLine[]; products: { id: string; name: string }[] }>>;
+    /** Grava no restaurante (precisa do StarChef); devolve como ficou guardado. */
+    saveLines(lines: CommandLine[]): Promise<Result<CommandLine[]>>;
     /** null desvincula. */
     linkTable(id: string, tableId: string | null): Promise<Result<null>>;
     transferTable(from: string, to: string): Promise<Result<null>>;

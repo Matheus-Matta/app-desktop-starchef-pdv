@@ -23,6 +23,7 @@ import { ApiError, OfflineError } from "./backend/api.ts";
 import * as sales from "./services/sales.ts";
 import { syncTerminal } from "./services/terminalSync.ts";
 import { listCloudPrinters, listSectors, saveCloudPrinter } from "./services/cloudPrinters.ts";
+import { loadCommandLines, saveCommandLines } from "./services/commandLines.ts";
 
 export type Register = (channel: string, fn: (...args: never[]) => unknown) => void;
 
@@ -184,6 +185,15 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
   handle("commands:note", (id: unknown, item: unknown, note: unknown) => resultAsync(() => later(commands.editNote(ctx(), id, item, note))));
   handle("commands:void", (id: unknown, item: unknown, i: { reason?: unknown; cashPassword?: unknown }) => resultAsync(() => later(none(commands.voidItem(ctx(), id, item, { reason: i?.reason, cashPassword: i?.cashPassword }, hooks.printCommand)))));
   handle("commands:tables", () => resultAsync(() => tables.tablesMap(ctx())));
+  // Linhas da comanda da pesagem: do restaurante, salvas no StarChef (quem pode alterar é ele que decide).
+  handle("commands:lines", () => resultAsync(() => loadCommandLines(remote())));
+  handle("commands:save-lines", (lines: unknown) => resultAsync(async () => {
+    const saved = await saveCommandLines(remote(), lines);
+    audit(db().db, "command_lines.saved", "restaurant", remote().restaurantId, `${saved.length} linha(s)`, who());
+    // A próxima comanda desta balança já sai com a lista nova (as outras recebem pelo aviso do StarChef).
+    await session.refreshReference().catch(() => undefined);
+    return saved;
+  }));
   // Pedido de mesa (sem comanda): tudo grava aqui primeiro e vai pela fila; por isso cada passo já pede o envio.
   handle("tables:open", (id: unknown) => resultAsync(() => tables.openTable(ctx(), id)));
   handle("tables:launch", (id: unknown, i: { productId?: unknown; qtyMilli?: unknown; options?: unknown }) => resultAsync(() => later(tables.launchTable(ctx(), id, { productId: i?.productId, qtyMilli: i?.qtyMilli, options: i?.options == null ? null : parseOptions(i.options) }))));
