@@ -116,7 +116,7 @@ export async function weighInto(c: Ctx, input: WeighInput, scaleId: string | nul
     const more = extras.length ? ` · + ${extras.length} ${extras.length === 1 ? "extra" : "extras"}` : "";
     audit(tx as unknown as Q, "scale.weighing", "command_item", itemId, `${label} · ${formatQty(grams as number, "KG")} kg · ${p.description}${more}`.slice(0, 200), c.operatorId);
   });
-  return { command: label, label: weighingLabel({ command: label, description: p.description, grams: grams as number, unitCents: p.unitCents, at: new Date(nowIso()), extras }), duplicate: false };
+  return { command: label, label: weighingLabel({ command: label, description: p.description, grams: grams as number, unitCents: p.unitCents, at: new Date(nowIso()), extras, marks: markTitles(c.h) }), duplicate: false };
 }
 
 /**
@@ -144,7 +144,29 @@ async function autoCommand(api: ApiClient, scaleId: string | null, w: { id: stri
 }
 
 /** A etiqueta que o cliente leva ao caixa: o número da comanda em destaque, peso, preço do kg e total. */
-export function weighingLabel(o: { command: string; description: string; grams: number; unitCents: number; at: Date; extras?: { description: string; qtyMilli: number; unitCents: number }[] }): string {
+/**
+ * As "Linhas da comanda" da loja já resolvidas: o nome de cada produto (do catálogo daqui) ou título, na ordem do
+ * cadastro, e null para cada linha em branco (essas saem no fim, como no StarChef). Produto que saiu do cardápio some
+ * do papel em silêncio: a pesagem não falha por causa do cadastro de uma bebida.
+ */
+export function markTitles(h: Handle): (string | null)[] {
+  const lines = loadReference(h).commandLines ?? [];
+  if (!lines.length) return [];
+  const ids = lines.flatMap((l) => (l.kind === "product" ? [l.productId] : []));
+  const names = new Map(ids.length ? (h.raw.prepare(`SELECT id, name FROM products WHERE id IN (${ids.map(() => "?").join(",")})`).all(...ids) as { id: string; name: string }[]).map((r) => [r.id, r.name]) : []);
+  const titles = lines.flatMap((l) => (l.kind === "text" ? [l.name] : l.kind === "product" && names.has(l.productId) ? [names.get(l.productId)!] : []));
+  return [...titles, ...lines.filter((l) => l.kind === "blank").map(() => null)];
+}
+
+/** A lista para marcar à mão, na largura da etiqueta (32): "Coca-Cola    ____ [  ] [  ] [  ]", com uma linha vazia entre elas. */
+function markBlock(marks: (string | null)[]): string[] {
+  const boxes = "[  ] [  ] [  ]", nameW = 12, write = "_".repeat(32 - nameW - boxes.length - 2);
+  const cut = (t: string) => { const x = t.replace(/\s+/g, " ").trim(); return x.length <= nameW ? x : `${x.slice(0, nameW - 1).trimEnd()}.`; };
+  const rows = marks.map((t) => (t === null ? `${"_".repeat(32 - boxes.length - 1)} ${boxes}` : `${cut(t).padEnd(nameW)} ${write} ${boxes}`));
+  return rows.flatMap((r, i) => (i ? ["", r] : [r]));
+}
+
+export function weighingLabel(o: { command: string; description: string; grams: number; unitCents: number; at: Date; extras?: { description: string; qtyMilli: number; unitCents: number }[]; marks?: (string | null)[] }): string {
   const when = `${o.at.toLocaleDateString("pt-BR")} ${o.at.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
   const plate = lineTotal(o.unitCents, o.grams), extras = o.extras ?? [];
   const total = extras.reduce((t, x) => t + lineTotal(x.unitCents, x.qtyMilli), plate);
@@ -160,6 +182,7 @@ export function weighingLabel(o: { command: string; description: string; grams: 
     ...(extras.length ? [`Prato                ${brl(plate)}`, ...extras.map((x) => line(`${x.qtyMilli / 1000}x ${x.description}`, brl(lineTotal(x.unitCents, x.qtyMilli))))] : []),
     `TOTAL                ${brl(total)}`,
     "-".repeat(32),
+    ...(o.marks?.length ? [...markBlock(o.marks), "-".repeat(32)] : []),
     when,
     "Apresente no caixa com a comanda.",
   ].join("\n");

@@ -1,5 +1,5 @@
 /** Cadastros da loja que o terminal usa sem rede: caixas, formas de pagamento, impressoras e balanças (backend v3). */
-import type { NfceMode, Reference, StationBusy } from "../../shared/ipc.ts";
+import type { CommandLine, NfceMode, Reference, StationBusy } from "../../shared/ipc.ts";
 import type { Handle } from "../database/index.ts";
 import { nowIso } from "../services/common.ts";
 import { type ApiClient, ApiError } from "./api.ts";
@@ -69,7 +69,20 @@ export async function fetchReference(api: ApiClient, restaurantId: string, userI
     scales: scales!.filter(here).map((s) => ({ id: text(s.id), name: text(s.name), port: text(s.port), protocol: text(s.protocol), baudRate: int((s.settings as Record<string, unknown> | null)?.baudrate, 9600), productId: text(s.product) || null })),
     // Os tempos da Balança Rápida são da loja (iguais em todas as estações); sem o campo, os padrões do StarChef.
     quickScale: quickScaleTimes(store.quick_scale_command_timeout_seconds, store.quick_scale_stability_seconds),
+    commandLines: commandLinesOf(store.linhas_da_comanda),
   };
+}
+
+/** `linhas_da_comanda` do StarChef (`apps/restaurants/linhas_da_comanda.py`): o que não for das três formas fica de fora. */
+export function commandLinesOf(v: unknown): CommandLine[] {
+  if (!Array.isArray(v)) return [];
+  const out: CommandLine[] = [];
+  for (const l of v.slice(0, 20) as Record<string, unknown>[]) {
+    if (l?.tipo === "branco") out.push({ kind: "blank" });
+    else if (l?.tipo === "texto" && text(l.nome)) out.push({ kind: "text", name: text(l.nome).replace(/\s+/g, " ").slice(0, 40) });
+    else if (l?.tipo === "produto" && text(l.produto)) out.push({ kind: "product", productId: text(l.produto) });
+  }
+  return out;
 }
 
 const toMethods = (rows: Record<string, unknown>[], restaurantId: string): Reference["methods"] =>

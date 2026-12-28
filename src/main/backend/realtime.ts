@@ -10,8 +10,19 @@ export const CATALOG_RESOURCES = new Set([
   "menu.product", "menu.productvariation", "menu.productaddon", "menu.productcategory",
   "promotions.promotion", "promotions.promotionproduct", "promotions.discounttable",
 ]);
-/** Perfil fiscal, cadastro fiscal ou opções da loja: relê tudo (kit da nota, série, /pdv/config/), não só os produtos. */
-export const STORE_RESOURCES = new Set(["invoices.fiscalprofile", "invoices.fiscalconfig", "restaurants.restaurant"]);
+/**
+ * O que muda a configuração do PDV: relê tudo (kit da nota, série, cadastros, /pdv/config/), não só os produtos.
+ * Perfil fiscal e cadastro fiscal (CRT/Simples, IBS/CBS, ambiente, contingência, perfil incompleto), opções da loja
+ * (emissão e impressão da NFC-e, recibo, taxa, troco, layout, Balança Rápida, cancelar sem senha), a senha do
+ * restaurante (`restaurants.cashauth`: evento sem a hash), a série deste terminal, impressoras, balanças e formas de
+ * pagamento. Os caixas (`payments.cashstation`) ficam de fora: mudam a cada abertura/fechamento em qualquer PDV, e
+ * abrir o caixa já relê os cadastros (`refreshReference`).
+ */
+export const STORE_RESOURCES = new Set([
+  "invoices.fiscalprofile", "invoices.fiscalconfig", "invoices.seriedoterminal",
+  "restaurants.restaurant", "restaurants.cashauth",
+  "printers.printer", "printers.scale", "payments.paymentmethod",
+]);
 /** Pedido, comanda e mesa mudaram (outro PDV, o StarChef, o garçom): as telas abertas relêem. Nada é baixado aqui. */
 export const ORDER_RESOURCES = new Set(["orders.order", "orders.orderitem", "orders.commanditem", "restaurants.command", "restaurants.table"]);
 /** Cupom criado, alterado ou usado: a cópia dos cupons entra na próxima carga. */

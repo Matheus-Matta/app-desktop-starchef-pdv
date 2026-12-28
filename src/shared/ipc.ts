@@ -43,6 +43,11 @@ export type Reference = {
   scales: { id: string; name: string; port: string; protocol: string; baudRate: number; productId?: string | null }[];
   /** Balança Rápida da loja (`quick_scale_command_timeout_seconds`, `quick_scale_stability_seconds`), já nos limites. */
   quickScale?: { commandTimeoutS: number; stabilityS: number };
+  /**
+   * "Linhas da comanda" da loja (`linhas_da_comanda`): o que a comanda da pesagem imprime para o atendente marcar à mão —
+   * produto do cardápio, título livre ou linha em branco. Ausente (StarChef antigo): nenhuma.
+   */
+  commandLines?: CommandLine[];
   /** Dados da loja para o cabeçalho dos comprovantes (como no StarChef). */
   establishment?: Establishment;
   /** `updated_at` do cadastro do restaurante que está valendo aqui (relatório do terminal ao StarChef). */
@@ -56,6 +61,7 @@ export type Reference = {
  * Quando a NFC-e da venda nasce (`nfce_emission_mode` da loja). always: na venda. on_print: só no "sim" do "Imprimir a
  * NFC-e?" (o "não" deixa a venda sem nota). never: só quando alguém pede, no botão Nota fiscal do pedido ou na retaguarda.
  */
+export type CommandLine = { kind: "product"; productId: string } | { kind: "text"; name: string } | { kind: "blank" };
 export type NfceMode = "always" | "on_print" | "never";
 /** A rede da loja deste caixa (lan/): ligada, porta, e cada colega (conectado agora, endereço, último contato). */
 export type LanStatus = { on: boolean; port: number | null; address: string | null; reason: string;
