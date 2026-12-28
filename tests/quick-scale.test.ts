@@ -232,6 +232,39 @@ test("pesagem recusada aqui: comanda que não existe, produto que não é por qu
   assert.equal(r.h.raw.prepare("SELECT count(*) n FROM sync_outbox").get()!.n, 0);
 });
 
+test("extras com o prato: entram na mesma comanda logo depois dele, pelo preço do catálogo daqui (com as escolhas), e não duplicam", async () => {
+  const r = rig();
+  r.h.raw.prepare("INSERT INTO products (id,code,ean,name,search,unit,unit_cents,category,requires_variation,counter,synced_at,options,sector_id,sector_name) VALUES ('suco','3','','Suco','suco','UN',900,'',1,1,'t',?,NULL,'')")
+    .run(JSON.stringify({ variations: [{ id: "g", name: "Grande", cents: 300 }], addons: [{ id: "gelo", name: "Gelo", cents: 50 }], notes: true }));
+  await C.refreshCommands(r.online);
+  const extras = [{ productId: "cola", quantity: 2, options: null }, { productId: "suco", quantity: 1, options: { variationIds: ["g"], addonIds: ["gelo"], note: "sem açúcar" }, unitCents: 1 }];
+  const w = await weighInto(r.c, { weighingId: W, code: "700", grams: 650, productId: "kilo", extras }, "bal-1");
+  const rows = (r.h.raw.prepare("SELECT payload p FROM sync_outbox WHERE event_type='command.items' ORDER BY seq").all() as { p: string }[]).map((x) => JSON.parse(x.p).item);
+  assert.deepEqual(rows.map((i) => [i.description, i.qtyMilli, i.unitCents, i.note]), [
+    ["Refeição por Kilo", 650, 7990, ""], ["Cola", 2000, 650, ""], ["Suco (Grande, +Gelo)", 1000, 1250, "sem açúcar"]], "o preço que a tela mandasse não vale");
+  assert.ok(w.label.split("\n").filter((l) => /^\d+x /.test(l)).every((l) => l.length === 32), w.label); // o valor no fim da linha de 32
+  assert.match(w.label, /Prato\s+R\$\s51,94[^]*2x Cola\s+R\$\s13,00[^]*1x Suco \(Grande[^\n]*R\$\s12,50[^]*TOTAL\s+R\$\s77,44/);
+  // a mesma pesagem de novo (resposta perdida): nem prato nem extras duplicam
+  assert.equal((await weighInto(r.c, { weighingId: W, code: "700", grams: 650, productId: "kilo", extras }, "bal-1")).duplicate, true);
+  assert.equal(r.h.raw.prepare("SELECT count(*) n FROM sync_outbox WHERE event_type='command.items'").get()!.n, 3);
+  await r.push();
+  assert.deepEqual(r.calls.map(([p]) => p), ["/scales/bal-1/checkout-command/", "/commands/ID/items/", "/commands/ID/items/"], "o prato pela balança, os extras como lançamento comum");
+});
+
+test("extras recusados aqui (nada entra, nem o prato): por quilo, quantidade inválida, variação obrigatória sem escolha, fora do catálogo", async () => {
+  const r = rig();
+  r.h.raw.prepare("INSERT INTO products (id,code,ean,name,search,unit,unit_cents,category,requires_variation,counter,synced_at,options,sector_id,sector_name) VALUES ('suco','3','','Suco','suco','UN',900,'',1,1,'t','{\"variations\":[{\"id\":\"g\",\"name\":\"Grande\",\"cents\":300}],\"addons\":[],\"notes\":true}',NULL,'')").run();
+  await C.refreshCommands(r.online);
+  const weigh = (extras: unknown) => weighInto(r.c, { weighingId: W, code: "700", grams: 650, productId: "kilo", extras }, "bal-1");
+  await assert.rejects(weigh([{ productId: "kilo", quantity: 1 }]), /por quilo/);
+  await assert.rejects(weigh([{ productId: "cola", quantity: 0 }]), /Quantidade inválida/);
+  await assert.rejects(weigh([{ productId: "cola", quantity: 1.5 }]), /Quantidade inválida/);
+  await assert.rejects(weigh([{ productId: "suco", quantity: 1, options: null }]), /exige variação/);
+  await assert.rejects(weigh([{ productId: "x", quantity: 1 }]), /não está mais no catálogo/);
+  await assert.rejects(weigh(Array.from({ length: 31 }, () => ({ productId: "cola", quantity: 1 }))), /No máximo 30/);
+  assert.equal(r.h.raw.prepare("SELECT count(*) n FROM sync_outbox").get()!.n, 0);
+});
+
 test("etiqueta: número da comanda em destaque e cabe em 32 colunas", () => {
   const t = weighingLabel({ command: "12", description: "Refeição por Kilo", grams: 1234, unitCents: 6990, at: new Date("2026-12-18T15:30:00Z") });
   assert.ok(t.split("\n").every((l) => l.length <= 34), t);

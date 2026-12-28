@@ -172,7 +172,7 @@ export function registerBusinessIpc(handle: Register, session: SessionService, h
   // Balança Rápida: lança a pesagem na comanda e imprime a etiqueta. Papel que não saiu não desfaz o lançamento.
   handle("quick-scale:info", () => resultAsync(async () => quickScaleInfo(db(), hooks.quickScale?.scaleId() ?? null)));
   handle("quick-scale:weigh", (i: Record<string, unknown> | null) => resultAsync(async () => {
-    const r = await later(weighInto(ctx(), { weighingId: i?.weighingId, code: i?.code, grams: i?.grams, tareGrams: i?.tareGrams, productId: i?.productId }, hooks.quickScale?.scaleId() ?? null));
+    const r = await later(weighInto(ctx(), { weighingId: i?.weighingId, code: i?.code, grams: i?.grams, tareGrams: i?.tareGrams, productId: i?.productId, extras: i?.extras }, hooks.quickScale?.scaleId() ?? null));
     let printError: string | null = null;
     if (r.label) {
       try { await (hooks.quickScale?.print(r.label) ?? Promise.reject(new DomainError("Sem impressora."))); }

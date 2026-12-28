@@ -302,7 +302,7 @@ export interface StarchefBridge {
   /** Balança Rápida: a estação desta balança e o lançamento da pesagem na comanda. */
   quickScale: {
     info(): Promise<Result<QuickScaleInfo>>;
-    weigh(input: { weighingId: string; code: string; grams: number; tareGrams: number; productId: string }): Promise<Result<{ command: string; duplicate: boolean; printError: string | null }>>;
+    weigh(input: { weighingId: string; code: string; grams: number; tareGrams: number; productId: string; extras?: { productId: string; quantity: number; options: ItemOptions | null }[] }): Promise<Result<{ command: string; duplicate: boolean; printError: string | null }>>;
   };
   commands: {
     list(input: { text?: string; occupied?: boolean }): Promise<Result<Command[]>>;

@@ -513,8 +513,10 @@ try {
     await app.key("Escape");
     assert.equal(await app.dialog(), null);
   });
-  await step("Balança Rápida: prato parado pede o cartão, entra na comanda pela fila e o mesmo prato não é cobrado de novo", async () => {
+  await step("Balança Rápida: prato parado pede o cartão; o prato e o extra do cardápio entram na comanda pela fila; o mesmo prato não é cobrado de novo", async () => {
     const step = (s) => app.until(`document.querySelector('[data-quick-step]')?.dataset.quickStep === '${s}'`, `balança rápida em ${s}`);
+    // CAPTURAS=<pasta>: imagem de cada etapa da tela (para conferir o desenho)
+    const shot = async (name) => { if (process.env.CAPTURAS) { await sleep(300); await app.shot(join(process.env.CAPTURAS, `balanca-${name}.png`)); } };
     const before = backend.notes.length;
     await app.key("F8");
     assert.equal(await app.dialog(), "Mais");
@@ -524,21 +526,30 @@ try {
     const kilo = await app.js("[...document.querySelectorAll('[aria-label=\"Produto por quilo\"] option')].map((o) => o.value).join(',')");
     assert.equal(kilo.split(",").length, 2, `só o produto por quilo: ${kilo}`);
     await app.js(`(() => { const e = document.querySelector('[aria-label="Produto por quilo"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(e, '${kilo.split(",")[1]}'); e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await shot("1-vazia");
+    // um extra tocado no cardápio do meio: entra com o prato; o foco continua no campo da comanda (o leitor é um teclado)
+    await app.js("document.querySelector('[data-product-grid] [data-product=\"101\"]').click()");
+    await app.until("!!document.querySelector('[data-extra=\"101\"]')", "extra na lista");
+    assert.equal(await app.focus(), "Comanda", "tocar o extra não tira o foco do campo da comanda");
     scale.frame = "U000300\r";
     await sleep(800);
     assert.equal(await app.js("document.querySelector('[data-quick-step]').dataset.quickStep"), "weight", "oscilando não pesa");
     scale.frame = "S000450\r";
     await step("command");
-    assert.match(await app.js("document.querySelector('[data-quick-total]').textContent"), /31,4[56]/);
+    assert.match(await app.js("document.querySelector('[data-quick-total]').textContent"), /37,9[56]/, "prato R$ 31,46 + refrigerante R$ 6,50");
     assert.equal(await app.focus(), "Comanda");
+    await shot("2-cartao");
     await app.burst("7000007"); // o leitor do cartão: rajada de teclas com Enter
     await step("done");
-    for (let i = 0; i < 60 && backend.notes.length === before; i++) await sleep(100);
-    assert.deepEqual([backend.notes.length, backend.notes.at(-1).quantity, backend.notes.at(-1).product], [before + 1, "0.450", kilo.split(",")[1]], "foi ao StarChef como item por quilo");
+    await shot("3-lancado");
+    for (let i = 0; i < 60 && backend.notes.length < before + 2; i++) await sleep(100);
+    assert.deepEqual(backend.notes.slice(before).map((n) => [n.product, n.quantity]), [[kilo.split(",")[1], "0.450"], ["cccccccc-0000-4000-8000-000000000101", "1.000"]], "o prato por quilo e o extra foram ao StarChef");
     await step("weight");
     assert.match(await app.js("document.querySelector('[data-quick-step]').textContent"), /Retire o prato/, "o prato lançado continua na balança");
+    assert.equal(await app.js("document.querySelectorAll('[data-extra]').length"), 0, "os extras eram do prato lançado");
+    await shot("4-retire");
     await sleep(800);
-    assert.equal(backend.notes.length, before + 1, "não pesa o mesmo prato de novo");
+    assert.equal(backend.notes.length, before + 2, "não pesa o mesmo prato de novo");
     scale.frame = "S000000\r";
     await app.until("/Coloque o prato/.test(document.querySelector('[data-quick-step]').textContent)", "prato retirado");
     scale.frame = null;

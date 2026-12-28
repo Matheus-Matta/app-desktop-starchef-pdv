@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 
 import type { QuickScaleInfo } from "../../shared/ipc.ts";
 import { brl, formatQty, lineTotal } from "../../shared/money.ts";
+import { configure, type ItemOptions, parseOptions } from "../../shared/sale.ts";
 import { getProduct } from "../backend/catalog.ts";
 import { loadReference } from "../backend/reference.ts";
 import type { Handle } from "../database/index.ts";
@@ -33,6 +34,13 @@ export function uuid5(namespace: string, name: string): string {
 /** O id da anotação que a pesagem vira no StarChef. */
 export const weighingItemId = (weighingId: string) => uuid5(PESAGEM_NS, `pesagem:${weighingId.toLowerCase()}`);
 
+/** Espaço dos ids dos extras (bebida, sobremesa...) lançados com o prato: calculados da pesagem, como o dela. */
+const EXTRAS_NS = "3f6b2c1e-9a47-4d0b-8e25-c71f4a9d6b08";
+/** O id do extra `n` da pesagem: lançar de novo a mesma pesagem (resposta perdida) não duplica os extras. */
+export const extraItemId = (weighingId: string, n: number) => uuid5(EXTRAS_NS, `extra:${weighingId.toLowerCase()}:${n}`);
+/** Extras por prato: mais do que isto não é um cliente do self-service. */
+const MAX_EXTRAS = 30;
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Acima disto não é prato (balança de bancada de self-service vai a 15 kg ou 30 kg). */
 const MAX_GRAMS = 30_000;
@@ -46,7 +54,28 @@ export function quickScaleInfo(h: Handle, scaleId: string | null): QuickScaleInf
     commandTimeoutS: ref.quickScale?.commandTimeoutS ?? 45, stabilityS: ref.quickScale?.stabilityS ?? 3 };
 }
 
-export type WeighInput = { weighingId: unknown; code: unknown; grams: unknown; tareGrams?: unknown; productId: unknown };
+/** Um extra tocado no cardápio da estação: produto por unidade, quantidade e as escolhas (variação, adicionais, observação). */
+export type ExtraInput = { productId?: unknown; quantity?: unknown; options?: unknown };
+export type WeighInput = { weighingId: unknown; code: unknown; grams: unknown; tareGrams?: unknown; productId: unknown; extras?: unknown };
+type Extra = { id: string; productId: string; description: string; unit: "UN"; qtyMilli: number; unitCents: number; note: string; options: ItemOptions | null };
+
+/** Os extras como itens de comanda. Preço e descrição saem do catálogo daqui (nunca da tela), como em `commands.launch`. */
+function extrasOf(h: Handle, weighingId: string, raw: unknown): Extra[] {
+  if (raw == null) return [];
+  if (!Array.isArray(raw) || raw.length > MAX_EXTRAS) throw new DomainError(`No máximo ${MAX_EXTRAS} extras por prato.`);
+  return (raw as ExtraInput[]).map((x, n) => {
+    const p = getProduct(h, typeof x?.productId === "string" ? x.productId : "");
+    if (!p) throw new DomainError("Um dos extras não está mais no catálogo. Sincronize e escolha de novo.");
+    if (p.unit !== "UN") throw new DomainError(`${p.description} é vendido por quilo: não entra como extra.`);
+    const quantity = x.quantity;
+    if (!Number.isSafeInteger(quantity) || (quantity as number) < 1 || (quantity as number) > 99) throw new DomainError(`Quantidade inválida de ${p.description}.`);
+    const o = x.options == null ? null : parseOptions(x.options);
+    if (p.requiresVariation && !o?.variationIds.length) throw new DomainError(`${p.description} exige variação.`);
+    const chosen = o ? configure(p, o) : { description: p.description, unitCents: p.unitCents };
+    if (chosen.unitCents < 0) throw new DomainError(`O preço de ${p.description} ficaria negativo.`);
+    return { id: extraItemId(weighingId, n), productId: p.id, description: chosen.description, unit: "UN", qtyMilli: (quantity as number) * 1000, unitCents: chosen.unitCents, note: o?.note ?? "", options: o };
+  });
+}
 export type Weighed = { command: string; label: string; duplicate: boolean };
 
 /** Lança a pesagem na comanda lida. A mesma pesagem de novo não cria outro item. */
@@ -57,6 +86,7 @@ export async function weighInto(c: Ctx, input: WeighInput, scaleId: string | nul
   if (!Number.isSafeInteger(grams) || (grams as number) <= 0 || (grams as number) > MAX_GRAMS) throw new DomainError("Peso inválido. Pese de novo.");
   const p = getProduct(c.h, typeof input.productId === "string" ? input.productId : "");
   if (!p || p.unit !== "KG") throw new DomainError("Escolha o produto por quilo desta pesagem.");
+  const extras = extrasOf(c.h, weighingId, input.extras);
   const cmd = await findCommand(c, input.code);
   const label = cmd.number || cmd.code;
   const itemId = weighingItemId(weighingId);
@@ -71,14 +101,21 @@ export async function weighInto(c: Ctx, input: WeighInput, scaleId: string | nul
   const weighing: WeighingPayload = { id: weighingId, scale: scaleId, code: cmd.code || cmd.number, grams: grams as number, tareGrams: tare };
   c.h.db.transaction((tx) => {
     enqueue(tx as unknown as Q, { eventType: "command.items", entityType: "command", entityId: cmd.id, operatorId: c.operatorId, payload: { item, weighing } });
-    audit(tx as unknown as Q, "scale.weighing", "command_item", itemId, `${label} · ${formatQty(grams as number, "KG")} kg · ${p.description}`.slice(0, 200), c.operatorId);
+    // Os extras logo depois do prato, na mesma transação: entram todos ou nenhum, e vão ao StarChef como qualquer lançamento.
+    for (const x of extras) enqueue(tx as unknown as Q, { eventType: "command.items", entityType: "command", entityId: cmd.id, operatorId: c.operatorId, payload: { item: x } });
+    const more = extras.length ? ` · + ${extras.length} ${extras.length === 1 ? "extra" : "extras"}` : "";
+    audit(tx as unknown as Q, "scale.weighing", "command_item", itemId, `${label} · ${formatQty(grams as number, "KG")} kg · ${p.description}${more}`.slice(0, 200), c.operatorId);
   });
-  return { command: label, label: weighingLabel({ command: label, description: p.description, grams: grams as number, unitCents: p.unitCents, at: new Date(nowIso()) }), duplicate: false };
+  return { command: label, label: weighingLabel({ command: label, description: p.description, grams: grams as number, unitCents: p.unitCents, at: new Date(nowIso()), extras }), duplicate: false };
 }
 
 /** A etiqueta que o cliente leva ao caixa: o número da comanda em destaque, peso, preço do kg e total. */
-export function weighingLabel(o: { command: string; description: string; grams: number; unitCents: number; at: Date }): string {
+export function weighingLabel(o: { command: string; description: string; grams: number; unitCents: number; at: Date; extras?: { description: string; qtyMilli: number; unitCents: number }[] }): string {
   const when = `${o.at.toLocaleDateString("pt-BR")} ${o.at.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
+  const plate = lineTotal(o.unitCents, o.grams), extras = o.extras ?? [];
+  const total = extras.reduce((t, x) => t + lineTotal(x.unitCents, x.qtyMilli), plate);
+  // "2x Refrigerante lata     R$ 12,00": a descrição corta para o valor caber na linha de 32
+  const line = (left: string, right: string) => `${left.slice(0, Math.max(1, 31 - right.length)).padEnd(32 - right.length)}${right}`;
   return [
     "             PESAGEM",
     "-".repeat(32),
@@ -86,7 +123,8 @@ export function weighingLabel(o: { command: string; description: string; grams: 
     o.description,
     `Peso                 ${formatQty(o.grams, "KG")} kg`,
     `Preco do kg          ${brl(o.unitCents)}`,
-    `TOTAL                ${brl(lineTotal(o.unitCents, o.grams))}`,
+    ...(extras.length ? [`Prato                ${brl(plate)}`, ...extras.map((x) => line(`${x.qtyMilli / 1000}x ${x.description}`, brl(lineTotal(x.unitCents, x.qtyMilli))))] : []),
+    `TOTAL                ${brl(total)}`,
     "-".repeat(32),
     when,
     "Apresente no caixa com a comanda.",
