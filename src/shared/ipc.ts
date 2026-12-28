@@ -101,6 +101,11 @@ export type SessionInfo = {
   /** "Gerenciar cardápio" (`menu.manage`): edita nome e preço do produto pelo PDV. */ canEditProducts: boolean;
   /** Gerente, administrador ou "Gerenciar equipamentos" (`devices.manage`): edita as impressoras do StarChef pelo PDV. */ canManageDevices?: boolean;
   /** Administrador: vê o valor da gaveta. */ isAdmin: boolean;
+  /**
+   * Perfil "Balança" do StarChef (`profile_type` scale): entra direto na Balança Rápida e não vê o PDV. É pelo perfil, não
+   * pela permissão `scale.operate`: o caixa também a tem, e para ele a balança é uma das telas.
+   */
+  scaleOnly?: boolean;
   /** Canal ao vivo do StarChef conectado: cadastro, comanda e mesa chegam sozinhos. Desligado, só o Sincronizar atualiza. */ live?: boolean;
   /** A loja tem senha do restaurante: quem não é gerente a digita para cancelar item ou venda. */ cashPassword: boolean; /** Código curto deste terminal. */ terminal: string;
   /** A loja ligou "Cancelar item e pedido sem senha" no StarChef: cancelar pede só o motivo, para qualquer usuário. */ cancelFree: boolean;
@@ -229,6 +234,8 @@ export interface StarchefBridge {
   app: {
     version(): Promise<string>;
     toggleFullscreen(): Promise<void>;
+    /** Liga ou desliga a tela cheia da janela; devolve como estava antes (para voltar ao sair da Balança Rápida). */
+    setFullscreen(on: boolean): Promise<boolean>;
     quit(): Promise<void>;
   };
   config: {

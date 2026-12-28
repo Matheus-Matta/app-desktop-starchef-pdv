@@ -24,6 +24,8 @@ const FINAL_WARNING_S = 5;
 const NO_STEP = { n: 0, delta: 0 };
 /** Cardápio dos extras à mostra ou escondido, por terminal (como no PDV antigo). */
 const CATALOG_KEY = "starchef.quickScale.catalog";
+/** O produto por quilo escolhido neste PC: vale sobre o da balança no StarChef enquanto existir no catálogo. */
+const PRODUCT_KEY = "starchef.quickScale.product";
 
 /** Bipe curto: o cliente não olha a tela o tempo todo. */
 function beep(ok: boolean) {
@@ -44,7 +46,13 @@ const extraKey = (p: Product, o: ItemOptions | null) => `${p.id}|${JSON.stringif
 
 let chain: Promise<unknown> = Promise.resolve();
 
-export function QuickScalePage({ open, onClose, say }: { open: boolean; onClose: () => void; say: (tone: "success" | "warning" | "danger", message: string) => void }) {
+/**
+ * `status`: a barra do PDV (conexão, balança, aviso, relógio) no cabeçalho, já que a estação ocupa a tela toda.
+ * `scaleOnly`: perfil Balança, sem Voltar para o PDV (o Esc pede para sair da sessão, por `onClose`).
+ */
+export function QuickScalePage({ open, onClose, say, status, scaleOnly = false }: {
+  open: boolean; onClose: () => void; say: (tone: "success" | "warning" | "danger", message: string) => void; status?: ReactNode; scaleOnly?: boolean;
+}) {
   const [info, setInfo] = useState<QuickScaleInfo | null>(null);
   const [productId, setProductId] = useState<string>("");
   const [event, setEvent] = useState<WeighEvent | null>(null);
@@ -83,7 +91,8 @@ export function QuickScalePage({ open, onClose, say }: { open: boolean; onClose:
       if (!alive) return;
       if (!r.ok) return setError(r.error);
       setInfo(r.data);
-      setProductId(r.data.productId ?? "");
+      const saved = localStorage.getItem(PRODUCT_KEY);
+      setProductId(saved && r.data.products.some((p) => p.id === saved) ? saved : (r.data.productId ?? ""));
       machine.current = new QuickScaleMachine({ commandTimeoutS: r.data.commandTimeoutS, newId: () => crypto.randomUUID() });
       refresh();
     });
@@ -202,7 +211,7 @@ export function QuickScalePage({ open, onClose, say }: { open: boolean; onClose:
 
   return (
     <Dialog open={open} title="Balança Rápida" onClose={onClose} width={1000} scan="allow"
-      page={{ full: true, hint: info ? `${info.scaleName || "Balança deste PC"} · peso parado ${info.stabilityS} s · cartão em até ${info.commandTimeoutS} s` : "Self-service por quilo: pese e passe o cartão da comanda." }}>
+      page={{ full: true, hint: info ? `${info.scaleName || "Balança deste PC"} · peso parado ${info.stabilityS} s · cartão em até ${info.commandTimeoutS} s` : "Self-service por quilo: pese e passe o cartão da comanda.", aside: status, back: !scaleOnly }}>
       {error && <p role="alert" className="m-3 mb-0 rounded-lg bg-danger-subtle px-3 py-2 text-[13px] font-semibold text-danger-text">{error}</p>}
       {info && (
         <div className={cx("grid min-h-0 flex-1 gap-3 bg-sunken/50 p-3", showCatalog ? "grid-cols-[minmax(300px,1fr)_minmax(0,2fr)_minmax(300px,1fr)]" : "grid-cols-2")}>
@@ -218,7 +227,7 @@ export function QuickScalePage({ open, onClose, say }: { open: boolean; onClose:
               </div>
             </div>
           )}>
-            <select aria-label="Produto por quilo" value={productId} disabled={!!m?.weighing} onChange={(e) => setProductId(e.target.value)}
+            <select aria-label="Produto por quilo" value={productId} disabled={!!m?.weighing} onChange={(e) => { setProductId(e.target.value); if (e.target.value) localStorage.setItem(PRODUCT_KEY, e.target.value); else localStorage.removeItem(PRODUCT_KEY); }}
               className="h-10 w-full min-w-0 rounded-lg border border-line bg-card px-2.5 text-[13px] font-semibold text-strong disabled:opacity-70">
               <option value="">Produto por quilo…</option>
               {info.products.map((p) => <option key={p.id} value={p.id}>{p.description} · {brl(p.unitCents)}/kg</option>)}

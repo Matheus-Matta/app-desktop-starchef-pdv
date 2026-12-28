@@ -31,7 +31,7 @@ async function fakeBackend() {
       if (path === "/auth/login/") {
         const { username, password } = JSON.parse(raw);
         if (username !== "ana" || password !== "segredo123") return send(401, { success: false, status_code: 401, error: { code: "authentication_failed", message: { detail: "No active account found with the given credentials" } } });
-        return send(200, { access: "acc", refresh: "ref", user: { id: "u1", username: "ana", email: "ana@x.com", name: "Ana Caixa", account_id: ACC, account_name: "Conta", restaurant_id: STORE, restaurant_name: "Cantina Teste", profile_type: "manager" } });
+        return send(200, { access: "acc", refresh: "ref", user: { id: "u1", username: "ana", email: "ana@x.com", name: "Ana Caixa", account_id: ACC, account_name: "Conta", restaurant_id: STORE, restaurant_name: "Cantina Teste", profile_type: b.profile ?? "manager" } });
       }
       if (req.headers.authorization !== "Bearer acc") return send(401, { success: false, status_code: 401, error: { code: "not_authenticated", message: "Autenticação necessária." } });
       if (path === "/menu/products/") return send(200, { count: b.products.length, next: null, results: b.products });
@@ -555,6 +555,7 @@ try {
     assert.equal(await app.dialog(), "Mais");
     await app.js("[...document.querySelectorAll('[data-dialog] button')].find((b) => b.textContent.includes('Balança Rápida')).click()");
     await step("weight");
+    assert.equal(await app.js("!document.querySelector('nav[aria-label=\"Páginas do PDV\"]') && !document.querySelector('header.app-drag')"), true, "a estação ocupa a tela toda");
     assert.match(await app.js("document.querySelector('[data-quick-step]').textContent"), /Escolha o produto/, "balança só deste PC: sem produto dela");
     const kilo = await app.js("[...document.querySelectorAll('[aria-label=\"Produto por quilo\"] option')].map((o) => o.value).join(',')");
     assert.equal(kilo.split(",").length, 2, `só o produto por quilo: ${kilo}`);
@@ -586,9 +587,17 @@ try {
     scale.frame = "S000000\r";
     await app.until("/Coloque o prato/.test(document.querySelector('[data-quick-step]').textContent)", "prato retirado");
     scale.frame = null;
+    // Reaberto o app (aqui, a tela recarregada), o PC volta na estação com o produto escolhido nele.
+    const origin = await app.js("performance.timeOrigin");
+    await app.js("void setTimeout(() => location.reload(), 0)");
+    for (let i = 0; i < 100 && (await app.js("performance.timeOrigin").catch(() => origin)) === origin; i++) await sleep(200);
+    await app.until("!!document.querySelector('[data-quick-step]')", "volta na balança rápida");
+    await app.until(`document.querySelector('[aria-label="Produto por quilo"]')?.value === '${kilo.split(",")[1]}'`, "o produto escolhido neste PC");
     await app.key("Escape");
     await app.until("!document.querySelector('[data-quick-step]')", "fechar a balança rápida");
     assert.equal(await app.dialog(), null);
+    assert.equal(await app.js("localStorage.getItem('starchef.quickScale.open')"), null, "fechada, o PDV abre na venda");
+    assert.equal(await app.js("!!document.querySelector('nav[aria-label=\"Páginas do PDV\"]')"), true, "o PDV volta com o menu");
   });
   await step("produtos: lista só para consulta; itens com ações no centro; teclas trocam de página", async () => {
     await app.key("F1");
@@ -901,6 +910,28 @@ try {
     await app.until("document.querySelector('[data-order]').dataset.order === 'oldest'", "mais antigas primeiro");
     await app.shot(join(tmpdir(), "starchef-fila-de-envio.png"));
     await app.key("Escape");
+  });
+  await step("perfil Balança: entra direto na Balança Rápida, sem Voltar nem atalhos do PDV; Esc pede para sair da sessão", async () => {
+    backend.profile = "scale";
+    await app.js("window.starchef.session.logout()");
+    await app.until("!!document.querySelector('[data-login=form]')", "sair");
+    await login("segredo123");
+    await app.until("!!document.querySelector('[data-quick-step]')", "abre na balança");
+    assert.equal(await app.js("!document.querySelector('[aria-label=\"Voltar (Esc)\"]') && !document.querySelector('nav[aria-label=\"Páginas do PDV\"]')"), true, "sem caminho para o PDV");
+    await app.key("F1");
+    await app.key("F8");
+    await sleep(300);
+    assert.equal(await app.js("!!document.querySelector('[data-quick-step]')"), true, "F1 e F8 não tiram da balança");
+    await app.key("Escape");
+    await app.until("document.querySelector('[data-dialog]:not([data-page]) h2')?.textContent === 'Sair da balança'", "Esc pede para sair");
+    await app.key("Escape");
+    await sleep(200);
+    assert.equal(await app.js("!!document.querySelector('[data-quick-step]')"), true, "desistir de sair fica na balança");
+    await app.js("[...document.querySelectorAll('[data-page] button')].find((b) => b.textContent.trim() === 'Sair').click()");
+    await app.until("document.querySelector('[data-dialog]:not([data-page]) h2')?.textContent === 'Sair da balança'", "botão Sair");
+    await app.js("[...document.querySelectorAll('[data-dialog]:not([data-page]) button')].find((b) => b.textContent.trim().startsWith('Sair')).click()");
+    await app.until("!!document.querySelector('[data-login=form]')", "sessão encerrada");
+    backend.profile = undefined;
   });
   console.log(`\n${steps.length} passos E2E ok`);
 } catch (error) {

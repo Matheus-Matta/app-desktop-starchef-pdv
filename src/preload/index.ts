@@ -13,6 +13,7 @@ const bridge: StarchefBridge = {
   app: {
     version: () => ipcRenderer.invoke("app:version"),
     toggleFullscreen: () => ipcRenderer.invoke("app:fullscreen"),
+    setFullscreen: (on) => ipcRenderer.invoke("app:set-fullscreen", on === true),
     quit: () => ipcRenderer.invoke("app:quit"),
   },
   config: {

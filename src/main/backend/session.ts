@@ -130,7 +130,7 @@ export class SessionService {
   info(): SessionInfo | null {
     if (!this.identity || !this.store) return null;
     const { userId, username, name, accountName, restaurantId, restaurantName } = this.identity;
-    return { userId, name: name || username, accountName, restaurantId, restaurantName, canDiscount: this.canDiscount, canEditProducts: this.can("menu.manage"), canManageDevices: this.canManageDevices, isAdmin: this.isAdmin, cashPassword: !!this.vault.cashAuth?.[restaurantId], terminal: this.d.installationId.replace(/-/g, "").slice(-6).toUpperCase(), cancelFree: this.cancelFree, mode: this.mode, catalog: catalogState(this.store), layout: loadReference(this.store).layout ?? "restaurant", live: this.liveUp };
+    return { userId, name: name || username, accountName, restaurantId, restaurantName, canDiscount: this.canDiscount, canEditProducts: this.can("menu.manage"), canManageDevices: this.canManageDevices, isAdmin: this.isAdmin, scaleOnly: this.identity?.role === "scale", cashPassword: !!this.vault.cashAuth?.[restaurantId], terminal: this.d.installationId.replace(/-/g, "").slice(-6).toUpperCase(), cancelFree: this.cancelFree, mode: this.mode, catalog: catalogState(this.store), layout: loadReference(this.store).layout ?? "restaurant", live: this.liveUp };
   }
 
   /** Ao abrir o app: retoma a sessão guardada, dentro da validade offline. */

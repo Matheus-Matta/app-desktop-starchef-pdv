@@ -241,6 +241,7 @@ function openStore(id: Identity): Handle {
 function registerIpc(s: SessionService) {
   handle("app:version", () => app.getVersion());
   handle("app:fullscreen", () => win?.setFullScreen(!win.isFullScreen()));
+  handle("app:set-fullscreen", (on: unknown) => { const was = win?.isFullScreen() ?? false; win?.setFullScreen(on === true); return was; });
   handle("app:quit", () => app.quit());
   handle("config:get", () => getConfig());
   handle("config:set", (patch: Partial<AppConfig>) => {

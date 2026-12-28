@@ -121,8 +121,11 @@ export function Dialog({ open, title, onClose, children, footer, width = 420, sc
   open: boolean; title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; width?: number;
   /** "allow": o leitor de código pode escrever neste diálogo. */
   scan?: "allow";
-  /** Ocupa o centro do PDV em vez de flutuar. Texto de apoio do cabeçalho; `full`: usa a largura toda. */
-  page?: { hint?: string; full?: boolean };
+  /**
+   * Ocupa o centro do PDV em vez de flutuar. Texto de apoio do cabeçalho; `full`: usa a largura toda; `aside`: o que vai
+   * à direita do título; `back: false` tira o Voltar (o Esc continua chamando `onClose`).
+   */
+  page?: { hint?: string; full?: boolean; aside?: ReactNode; back?: boolean };
 }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -153,9 +156,10 @@ export function Dialog({ open, title, onClose, children, footer, width = 420, sc
     return (
       <section data-dialog data-page data-scan={scan} ref={box} role="region" aria-label={typeof title === "string" ? title : undefined} className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-3">
         <header className="flex shrink-0 items-center gap-2.5">
-          <button type="button" aria-label="Voltar (Esc)" title="Voltar (Esc)" onClick={onClose}
-            className="grid size-9 shrink-0 place-items-center rounded-lg text-muted hover:bg-hover hover:text-strong"><i className="pi pi-arrow-left" /></button>
+          {page.back !== false && <button type="button" aria-label="Voltar (Esc)" title="Voltar (Esc)" onClick={onClose}
+            className="grid size-9 shrink-0 place-items-center rounded-lg text-muted hover:bg-hover hover:text-strong"><i className="pi pi-arrow-left" /></button>}
           <div className="min-w-0"><h2 className="panel-title truncate">{title}</h2>{page.hint && <p className="truncate text-[13px] text-muted">{page.hint}</p>}</div>
+          {page.aside}
         </header>
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[10px] border border-line bg-card">
           <div className={cx("min-h-0 flex-1 overflow-y-auto", page.full ? "flex flex-col" : "p-4")}><div className={page.full ? "flex min-h-0 flex-1 flex-col" : "mx-auto"} style={page.full ? undefined : { maxWidth: Math.max(width, 560) }}>{children}</div></div>

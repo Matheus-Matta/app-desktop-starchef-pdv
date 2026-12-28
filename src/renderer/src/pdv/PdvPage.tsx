@@ -167,6 +167,9 @@ const moneyField = (cents?: number) => (cents ? (cents / 100).toFixed(2).replace
 /** Vazio vale 0: confirmar o campo apagado tira o desconto ou o acréscimo. */
 const moneyOf = (text: string) => (text.trim() === "" ? 0 : parseMoney(text));
 
+/** A Balança Rápida estava aberta neste PC: o PDV volta direto nela (o operador da estação não precisa reabrir). */
+const STATION_KEY = "starchef.quickScale.open";
+
 const FEEDBACK_TONE = { info: "text-muted", success: "text-success-text", warning: "text-warning-text", danger: "text-danger-text" } as const;
 
 function Clock() {
@@ -250,6 +253,9 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
   }), []);
   const [view, setView] = useState<"sale" | "products">("sale");
   const isPage = PAGES.has(dlg);
+  /** A Balança Rápida ocupa a tela toda: sem cabeçalho, menu lateral e rodapé do PDV (a barra dela mostra o essencial). */
+  const station = dlg === "quickScale";
+  const [askExit, setAskExit] = useState(false);
   /** Sem caixa aberto a venda (e o que vende) fica bloqueada. */
   const locked = pdv.ready && !pdv.cash && !WITHOUT_CASH.has(dlg);
   const approvalLock = pdv.ready && !locked && pdv.openings.length > 0 && !WITHOUT_CASH.has(dlg);
@@ -271,6 +277,26 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
   const withFee = (s: S.Sale) => (s.fee || feeBp.current <= 0 ? s : S.setFee(s, { bp: feeBp.current, on: true }));
   const taken = useMemo(() => new Set(sale.items.flatMap((i) => (i.command && !i.cancelled ? [i.command.itemId] : []))), [sale]);
   const close = useCallback(() => { setDlg(ret.current); ret.current = null; }, []);
+
+  // Estação: o perfil Balança só tem ela; os demais voltam nela se o PC ficou na Balança Rápida da última vez.
+  const restored = useRef(false);
+  useEffect(() => {
+    if (!pdv.ready) return;
+    if (!restored.current) {
+      restored.current = true;
+      if (session.scaleOnly || localStorage.getItem(STATION_KEY) === "1") return setDlg("quickScale");
+    }
+    if (session.scaleOnly && dlg !== "quickScale") return setDlg("quickScale");
+    if (dlg === "quickScale") localStorage.setItem(STATION_KEY, "1");
+    else localStorage.removeItem(STATION_KEY);
+  }, [pdv.ready, dlg, session.scaleOnly, setDlg]);
+  // Tela cheia de verdade enquanto a estação está aberta; ao sair, a janela volta a como estava.
+  useEffect(() => {
+    if (!station) return;
+    let left = false, was: boolean | null = null;
+    void window.starchef.app.setFullscreen(true).then((w) => { was = w; if (left && !w) void window.starchef.app.setFullscreen(false); }, () => undefined);
+    return () => { left = true; if (was === false) void window.starchef.app.setFullscreen(false); };
+  }, [station]);
   const fromPay = (open: () => void) => { ret.current = "pay"; open(); };
   /** Diálogo aberto de dentro do pagamento: o pagamento continua na tela, por baixo. */
   const behindPay = ret.current === "pay" && dlg !== "pay" && !PAGES.has(dlg);
@@ -419,7 +445,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
     const el = document.activeElement;
     // O campo de leitura da venda está sempre focado: vazio, as teclas são do PDV.
     return { screen, hasOrder: t.count > 0, hasTextFocus: isTextField(el) && !(el === input.current && input.current?.value === ""), grid: gridOn };
-  }, {
+  }, session.scaleOnly ? {} : {
     "go-sale": () => show("sale"),
     "go-orders": () => go("orders"),
     "go-tables": () => go("tables"),
@@ -625,7 +651,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
   return (
     <div className="flex h-full flex-col bg-ground">
       {/* Cabeçalho compacto */}
-      <header className="app-drag flex h-11 shrink-0 items-center gap-2 overflow-hidden xl:gap-3 border-b border-nav-line bg-nav px-3.5 text-[12.5px] text-nav-text">
+      {!station && <header className="app-drag flex h-11 shrink-0 items-center gap-2 overflow-hidden xl:gap-3 border-b border-nav-line bg-nav px-3.5 text-[12.5px] text-nav-text">
         <img src={logo} alt="StarChef" className="size-5 shrink-0 rounded-md" draggable={false} />
         <strong className="max-w-[90px] min-w-0 truncate text-nav-strong xl:max-w-[200px]" title={session.restaurantName}>{session.restaurantName}</strong>
         {pdv.cash ? <span className="text-[12px] font-bold whitespace-nowrap text-success-text">{`${pdv.cash.station || "Caixa"} · aberto`}</span> : (
@@ -660,10 +686,10 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
             <i className="pi pi-window-maximize" />
           </button>
         </div>
-      </header>
+      </header>}
 
       <div className="flex min-h-0 flex-1">
-        <Rail active={active} onSelect={onRail} />
+        {!station && <Rail active={active} onSelect={onRail} />}
         <div className="relative flex min-h-0 min-w-0 flex-1">
         {locked && <CashLock onOpen={() => go("openCash")} onMore={() => go("more")} />}
         {approvalLock && <OpeningLock opening={pdv.openings[0]!} hasPassword={session.cashPassword} managerOnly={!session.cashPassword && !session.canDiscount} onDone={() => { pdv.say("success", "Autorizado: o envio continua."); void pdv.refresh(); }} onMore={() => go("more")} onSync={() => go("sync")} />}
@@ -724,7 +750,20 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
           onEdit={(order, s) => { ret.current = null; setDlg(null); setView("sale"); setEditError(null); setEditing({ order, sale: s }); }} />
         <KitchenDialog open={dlg === "kitchen"} onClose={close} />
         <ReportDialog open={dlg === "report"} onClose={close} />
-        <QuickScalePage open={dlg === "quickScale"} onClose={close} say={pdv.say} />
+        <QuickScalePage open={station} onClose={session.scaleOnly ? () => setAskExit(true) : close} say={pdv.say} scaleOnly={session.scaleOnly} status={station && (
+          <div className="ml-auto flex min-w-0 items-center gap-2.5 text-[12.5px]">
+            <span role="status" className={cx("min-w-0 max-w-[420px] truncate font-semibold", FEEDBACK_TONE[pdv.feedback.tone])} title={pdv.feedback.text}>{pdv.feedback.text}</span>
+            <span className={cx("inline-flex items-center gap-1.5 font-semibold whitespace-nowrap", session.mode === "online" ? "text-success-text" : session.mode === "offline" ? "text-warning-text" : "text-danger-text")}>
+              <i className={session.mode === "online" ? "pi pi-wifi" : "pi pi-exclamation-triangle"} /> {session.mode === "online" ? "Online" : session.mode === "offline" ? "Offline" : "Sessão vencida"}
+            </span>
+            <Tag tone={link.state === "connected" ? "success" : link.state === "disconnected" ? "neutral" : "warning"}><span title={link.message}>Balança: {link.state === "connected" ? "ok" : link.state === "disconnected" ? "—" : "erro"}</span></Tag>
+            <span className="hidden items-center gap-1.5 whitespace-nowrap text-muted xl:inline-flex"><i className="pi pi-user text-[11px]" />{session.name}</span>
+            <span className="font-semibold text-strong"><Clock /></span>
+            <button type="button" title="Tela cheia (F11)" aria-label="Tela cheia" onClick={() => void window.starchef.app.toggleFullscreen()}
+              className="grid size-9 place-items-center rounded-lg text-muted hover:bg-hover hover:text-strong"><i className="pi pi-window-maximize" /></button>
+            {session.scaleOnly && <Button variant="secondary" size="sm" icon="pi pi-sign-out" onClick={() => setAskExit(true)}>Sair</Button>}
+          </div>
+        )} />
         <SyncDialog open={dlg === "sync"} operatorId={session.userId} onClose={close} />
         <FiscalDialog open={dlg === "fiscal"} onClose={close} onSaved={(m) => pdv.say("success", m)} />
         <HardwareDialog open={dlg === "hardware"} link={link} canManage={session.canManageDevices === true} onClose={close}
@@ -756,14 +795,14 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
       </div>
 
       {/* Rodapé operacional */}
-      <footer className="flex h-8 shrink-0 items-center gap-4 border-t border-nav-line bg-nav px-3.5 text-[12px]">
+      {!station && <footer className="flex h-8 shrink-0 items-center gap-4 border-t border-nav-line bg-nav px-3.5 text-[12px]">
         <span role="status" className={cx("truncate font-semibold", FEEDBACK_TONE[pdv.feedback.tone])}>{pdv.feedback.text}</span>
         <span className="ml-auto hidden gap-3 whitespace-nowrap text-nav-muted md:flex">
           {update && <button type="button" className="font-semibold text-brand-text underline" onClick={() => void window.starchef.update.install().then((r) => { if (!r.ok) pdv.say("warning", r.error); })}>Atualizar para {update}</button>}
           <span><Kbd>{keyOf("find-product")}</Kbd> buscar</span><span className="hidden lg:inline"><Kbd>+ / −</Kbd> quantidade</span><span><Kbd>{keyOf("payment", "order")}</Kbd> pagamento</span><span><Kbd>{keyOf("help")}</Kbd> ajuda</span>
           <span className={session.catalog.products ? "" : "text-warning-text"}>{session.catalog.at ? `${session.catalog.products} produtos · ${new Date(session.catalog.at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}` : "Catálogo ainda não baixado"}</span>
         </span>
-      </footer>
+      </footer>}
 
       {/* Diálogos */}
       <HelpDialog open={dlg === "help"} screen={helpScreen.current} hasOrder={t.count > 0} lastCode={lastCode} onClose={close} />
@@ -794,6 +833,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
         onClose={() => setDlg((d) => (d === "approveDiscount" ? ret.current : d))}
         onApproved={(grant) => { pdv.apply((s) => ({ ...s, approval: grant })); setDlg("discount"); return null; }} />
       <DanfeQuestionDialog blocked={dlg !== null} say={pdv.say} />
+      <ConfirmDialog open={askExit} title="Sair da balança" message="Encerrar a sessão? A pesagem em andamento é descartada." confirmLabel="Sair" onConfirm={() => void window.starchef.session.logout()} onClose={() => setAskExit(false)} />
       <ConfirmDialog open={dlg === "exit"} title="Sair" message="Encerrar a sessão? A venda em andamento fica salva neste computador." confirmLabel="Sair" onConfirm={() => void window.starchef.session.logout()} onClose={close} />
       <PromptDialog open={dlg === "qty"} title={`Quantidade — item ${target?.seq ?? ""}`} label={target?.unit === "KG" ? "Peso (kg)" : "Quantidade"}
         initial={target ? String(target.qtyMilli / 1000).replace(".", ",") : ""} inputMode="decimal" onClose={close}
