@@ -10,10 +10,11 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import type { Product, QuickScaleInfo } from "../../../shared/ipc.ts";
 import { brl, formatQty, lineTotal } from "../../../shared/money.ts";
+import { BurstDetector } from "../../../shared/barcode.ts";
 import { QuickScaleMachine } from "../../../shared/quickScale.ts";
 import { configure, type ItemOptions } from "../../../shared/sale.ts";
 import type { WeighEvent } from "../../../shared/scale.ts";
-import { Button, cx, Dialog, Input } from "../ui";
+import { Button, cx, Dialog, Input, Kbd } from "../ui";
 import { OptionsDialog } from "./OptionsDialog.tsx";
 import ProductGrid from "./ProductGrid.tsx";
 
@@ -26,6 +27,10 @@ const NO_STEP = { n: 0, delta: 0 };
 const CATALOG_KEY = "starchef.quickScale.catalog";
 /** O produto por quilo escolhido neste PC: vale sobre o da balança no StarChef enquanto existir no catálogo. */
 const PRODUCT_KEY = "starchef.quickScale.product";
+/** "Ler comanda" ou "Comanda automática", por terminal (a escolha da estação no PDV antigo). */
+const AUTO_KEY = "starchef.quickScale.auto";
+/** O código do leitor aparece no campo da comanda por este tempo antes de ser lido (como se o Enter viesse dele). */
+const SHOW_SCAN_MS = 80;
 
 /** Bipe curto: o cliente não olha a tela o tempo todo. */
 function beep(ok: boolean) {
@@ -64,6 +69,8 @@ export function QuickScalePage({ open, onClose, say, status, scaleOnly = false }
   const [search, setSearch] = useState("");
   const [choosing, setChoosing] = useState<Product | null>(null);
   const [showCatalog, setShowCatalog] = useState(() => localStorage.getItem(CATALOG_KEY) !== "0");
+  const [autoMode, setAutoMode] = useState(() => localStorage.getItem(AUTO_KEY) === "1");
+  const [lastAuto, setLastAuto] = useState<string | null>(null);
   const machine = useRef<QuickScaleMachine | null>(null);
   const session = useRef<string | null>(null);
   const lastEvent = useRef<WeighEvent | null>(null);
@@ -94,6 +101,8 @@ export function QuickScalePage({ open, onClose, say, status, scaleOnly = false }
       const saved = localStorage.getItem(PRODUCT_KEY);
       setProductId(saved && r.data.products.some((p) => p.id === saved) ? saved : (r.data.productId ?? ""));
       machine.current = new QuickScaleMachine({ commandTimeoutS: r.data.commandTimeoutS, newId: () => crypto.randomUUID() });
+      // A automática precisa da balança no StarChef (é ele quem escolhe a comanda): sem ela, esta estação lê o cartão.
+      machine.current.auto = localStorage.getItem(AUTO_KEY) === "1" && !!r.data.scaleId;
       refresh();
     });
     return () => { alive = false; machine.current = null; setInfo(null); };
@@ -109,7 +118,7 @@ export function QuickScalePage({ open, onClose, say, status, scaleOnly = false }
       lastEvent.current = e;
       if (e.state !== "no_response") asks.current = 0;
       const m = machine.current, before = m?.weighing ?? null;
-      if (m && m.sample({ netGrams: e.netGrams, ready: e.canConfirm, at: Date.now() }, productRef.current)) { beep(true); setCode(""); }
+      if (m && m.sample({ netGrams: e.netGrams, ready: e.canConfirm, at: Date.now() }, productRef.current)) { beep(true); setCode(""); if (m.state === "launching") void launch(); }
       else if (before && !m?.weighing) { beep(false); setCode(""); dropExtras(); } // o prato saiu antes do cartão: pesagem descartada
       refresh();
     });
@@ -134,8 +143,8 @@ export function QuickScalePage({ open, onClose, say, status, scaleOnly = false }
       refresh();
     }, 250);
     // Leitor serial e leitor que cola na área de transferência: o cartão também chega por eles.
-    const offSerial = window.starchef.barcode.onSerial((c) => { if (alive) void read(c); });
-    const offClip = window.starchef.barcode.onClipboard((c) => { if (alive) void read(c); });
+    const offSerial = window.starchef.barcode.onSerial((c) => { if (alive) scanned(c); });
+    const offClip = window.starchef.barcode.onClipboard((c) => { if (alive) scanned(c); });
     return () => {
       alive = false;
       off();
@@ -147,17 +156,33 @@ export function QuickScalePage({ open, onClose, say, status, scaleOnly = false }
     };
   }, [open, info]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const read = async (raw: string) => {
+  /** Cartão lido (leitor, teclado ou toque): lança a pesagem nele. */
+  const read = (raw: string) => {
     const m = machine.current;
     if (!m || !m.read(raw)) { beep(false); setCode(""); return; }
-    const w = m.weighing!, sent = extrasRef.current;
     setCode("");
     refresh();
-    const r = await window.starchef.quickScale.weigh({ weighingId: w.id, code: m.command!, grams: w.grams, tareGrams: 0, productId: w.product.id,
+    void launch();
+  };
+  /** Leitor (serial, área de transferência ou rajada de teclado fora do campo): o código aparece no campo e é lido. */
+  const scanned = (raw: string) => {
+    const c = raw.trim().slice(0, 40);
+    if (!c) return;
+    setCode(c);
+    input.current?.focus();
+    setTimeout(() => read(c), SHOW_SCAN_MS);
+  };
+  /** Lança a pesagem: na comanda lida, ou (automática) na que o StarChef escolher. */
+  const launch = async () => {
+    const m = machine.current;
+    if (!m || m.state !== "launching" || !m.weighing) return;
+    const w = m.weighing, sent = extrasRef.current, auto = m.command === null;
+    const r = await window.starchef.quickScale.weigh({ weighingId: w.id, code: m.command ?? "", auto, grams: w.grams, tareGrams: 0, productId: w.product.id,
       extras: sent.map((x) => ({ productId: x.product.id, quantity: x.quantity, options: x.options })) })
       .catch(() => ({ ok: false as const, error: "Processo principal sem resposta." }));
     if (!r.ok) { m.failed(r.error, Date.now()); beep(false); if (!m.weighing) dropExtras(); refresh(); return; }
     m.launched(r.data.command);
+    if (auto) setLastAuto(r.data.command);
     beep(true);
     const total = sent.reduce((t, x) => t + lineTotal(x.unitCents, x.quantity * 1000), w.totalCents);
     setHistory((h) => [{ id: w.id, command: r.data.command, grams: w.grams, totalCents: total, at: new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }), printError: r.data.printError }, ...h.filter((x) => x.id !== w.id)].slice(0, 8));
@@ -193,6 +218,70 @@ export function QuickScalePage({ open, onClose, say, status, scaleOnly = false }
     setCode((c) => (k === "C" ? "" : k === "back" ? c.slice(0, -1) : `${c}${k}`.slice(0, 40)));
     input.current?.focus();
   };
+  const chooseAuto = (on: boolean) => {
+    const m = machine.current;
+    if (!m || m.weighing || (on && !info?.scaleId)) return;
+    setAutoMode(on);
+    localStorage.setItem(AUTO_KEY, on ? "1" : "0");
+    m.auto = on;
+    m.askCard = false;
+    refresh();
+  };
+
+  // Teclado sem precisar clicar no campo (como no pagamento): dígito ou letra fora de um campo de texto vai para a
+  // comanda; Enter lê. O leitor que digita como teclado com o foco em outro campo (a busca do cardápio): o código volta
+  // a ficar só no campo da comanda e é lido. F2: na automática, esta passagem pede o cartão.
+  const keys = useRef({ read, scanned, code, refresh });
+  keys.current = { read, scanned, code, refresh };
+  useEffect(() => {
+    if (!open) return;
+    const burst = new BurstDetector();
+    let before: { el: HTMLInputElement; value: string } | null = null;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.altKey || e.metaKey || e.isComposing || document.querySelector("[data-dialog]:not([data-page])")) return;
+      const k = keys.current, field = input.current, el = document.activeElement;
+      const typing = (el instanceof HTMLInputElement && el !== field && el.type !== "checkbox") || el instanceof HTMLTextAreaElement;
+      if (e.key === "F2") {
+        const m = machine.current;
+        if (!m?.auto) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        m.toggleAskCard();
+        k.refresh();
+        return;
+      }
+      if (e.key.length === 1) {
+        if (burst.char(e.key, e.timeStamp)) before = el instanceof HTMLInputElement && el !== field ? { el, value: el.value } : null;
+        if (typing || el === field || !field) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setCode((c) => `${c}${e.key}`.slice(0, 40));
+        field.focus();
+        return;
+      }
+      if (e.key !== "Enter" && e.key !== "Tab" && e.key !== "Backspace") return;
+      if (e.key === "Backspace") {
+        if (typing || el === field || !field) return;
+        e.preventDefault();
+        setCode((c) => c.slice(0, -1));
+        field.focus();
+        return;
+      }
+      const code = burst.end(e.timeStamp);
+      if (el === field) return; // o envio do formulário do campo
+      if (code) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (before?.el.isConnected) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(before.el, before.value); before.el.dispatchEvent(new Event("input", { bubbles: true })); }
+        k.scanned(code);
+      } else if (e.key === "Enter" && !typing && k.code.trim() && !(el instanceof HTMLButtonElement)) {
+        e.preventDefault();
+        k.read(k.code);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open]);
 
   const m = machine.current, now = Date.now();
   const left = m?.remaining(now) ?? null;
@@ -203,10 +292,12 @@ export function QuickScalePage({ open, onClose, say, status, scaleOnly = false }
   const reading = m?.state === "command" || m?.state === "failed";
   const stable = !!event && event.link.state === "connected" && event.state !== "unstable" && event.canConfirm;
   const step = !m ? "" : m.state === "weight" ? (m.holding ? "Retire o prato da balança" : !product ? "Escolha o produto por quilo" : event && event.link.state !== "connected" ? event.message : event?.state === "unstable" ? "Aguardando o peso parar…" : "Coloque o prato na balança")
-    : m.state === "command" ? "Passe o cartão da comanda" : m.state === "launching" ? "Lançando na comanda…" : m.state === "done" ? `Lançado na comanda ${m.command}` : "Não lançado: passe o cartão de novo";
+    : m.state === "command" ? "Passe o cartão da comanda" : m.state === "launching" ? (m.command === null ? "Lançando na próxima comanda livre…" : "Lançando na comanda…") : m.state === "done" ? `Lançado na comanda ${m.command}` : "Não lançado: passe o cartão de novo";
   const tone = !m ? "bg-sunken text-muted" : m.state === "done" ? "bg-success-subtle text-success-text" : m.state === "failed" || m.holding ? "bg-warning-subtle text-warning-text" : m.state === "command" || m.state === "launching" ? "bg-brand-subtle text-brand-text" : "bg-sunken text-strong";
   const icon = !m ? "pi-spinner pi-spin" : m.state === "done" ? "pi-check-circle" : m.state === "failed" ? "pi-exclamation-triangle" : m.state === "launching" ? "pi-spinner pi-spin" : m.state === "command" ? "pi-id-card" : m.holding ? "pi-arrow-up" : "pi-box";
   const locked = m?.state === "launching" || m?.state === "done";
+  /** Esta passagem é automática (sem cartão) e a estação está esperando o prato. */
+  const autoWaiting = !!m?.autoNow && m.state === "weight";
   const timeout = info?.commandTimeoutS ?? 45, warn = left !== null && left <= FINAL_WARNING_S;
 
   return (
@@ -321,11 +412,21 @@ export function QuickScalePage({ open, onClose, say, status, scaleOnly = false }
           )}
 
           {/* ── Comanda ──────────────────────────────────────────────────────────── */}
-          <Panel title="Comanda" subtitle={m?.command ? `Comanda ${m.command}` : code.trim() ? `Comanda ${code.trim()}` : "Comanda não lida"} footer={(
+          <Panel title="Comanda" subtitle={m?.command ? `Comanda ${m.command}` : m?.autoNow ? "Comanda automática" : code.trim() ? `Comanda ${code.trim()}` : "Comanda não lida"} aside={(
+            <div className="flex shrink-0 rounded-lg border border-line bg-card p-0.5" role="radiogroup" aria-label="Modo da comanda">
+              {([[false, "Ler", "pi-id-card", "Ler comanda: o cliente passa o cartão depois de pesar"], [true, "Automática", "pi-sort-numeric-up", info?.scaleId ? "Comanda automática: o prato vai para a próxima comanda livre, em ordem crescente (o StarChef escolhe, sem repetir entre as balanças)" : "A comanda automática precisa da balança cadastrada no StarChef (F8 › Equipamentos)"]] as const).map(([on, label, ic, tip]) => (
+                <button key={label} type="button" role="radio" aria-checked={(autoMode && !!info?.scaleId) === on} title={tip} disabled={!!m?.weighing || (on && !info?.scaleId)}
+                  onMouseDown={(e) => e.preventDefault()} onClick={() => chooseAuto(on)}
+                  className={cx("inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[12px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                    (autoMode && !!info?.scaleId) === on ? "bg-brand text-on-brand" : "text-muted hover:bg-hover hover:text-strong")}><i className={cx("pi text-[11px]", ic)} />{label}</button>
+              ))}
+            </div>
+          )} footer={(
             <div className="flex flex-col gap-2">
               {m?.state === "launching" ? <Button size="lg" loading disabled className="w-full">Lançando…</Button>
                 : m?.state === "done" ? <Button size="lg" variant="success" icon="pi pi-check" disabled className="w-full">Pedido lançado</Button>
-                  : <Button size="lg" icon="pi pi-check" className="w-full" disabled={!code.trim() || !reading} onClick={() => void read(code)}>Finalizar na comanda</Button>}
+                  : m?.auto && m.state === "failed" ? <Button size="lg" icon="pi pi-refresh" className="w-full" onClick={() => { if (m.retryAuto()) { refresh(); void launch(); } }}>Tentar de novo na automática</Button>
+                    : <Button size="lg" icon="pi pi-check" className="w-full" disabled={!code.trim() || !reading} onClick={() => read(code)}>Finalizar na comanda</Button>}
               {m?.weighing && m.state !== "launching" && m.state !== "done" && (
                 <Button variant="ghost" icon="pi pi-times" className="w-full" onClick={() => { m.cancel(); setCode(""); dropExtras(); refresh(); }}>Cancelar pesagem</Button>
               )}
@@ -340,7 +441,7 @@ export function QuickScalePage({ open, onClose, say, status, scaleOnly = false }
               )}
               <span className="mt-1 text-[13px] font-extrabold tracking-[0.3em] text-muted">{m?.command && (m.state === "launching" || m.state === "done") ? "TOTAL" : "TOTAL A LANÇAR"}</span>
               <strong className={cx("num leading-tight font-black text-strong", reading ? "text-[2.5rem]" : "text-[2.9rem]")}>{brl(totalCents)}</strong>
-              {m?.state === "launching" && <p className="mt-3 flex items-center gap-2 text-[15px] font-extrabold"><i className="pi pi-spin pi-spinner" />Finalizando. Não retire a comanda.</p>}
+              {m?.state === "launching" && <p className="mt-3 flex items-center gap-2 text-[15px] font-extrabold"><i className="pi pi-spin pi-spinner" />{m.command === null ? "Escolhendo a próxima comanda livre…" : "Finalizando. Não retire a comanda."}</p>}
               {m?.state === "done" && <p className="mt-3 flex items-center gap-2 text-[15px] font-extrabold text-success-text"><i className="pi pi-check-circle text-[1.6rem]" />Pedido lançado com sucesso.</p>}
             </div>
 
@@ -356,7 +457,24 @@ export function QuickScalePage({ open, onClose, say, status, scaleOnly = false }
             )}
             {m?.state === "failed" && m.message && <p className="rounded-lg bg-danger-subtle px-3 py-2 text-center text-[13px] font-bold text-danger-text">{m.message}</p>}
 
-            <form className={cx("flex flex-col gap-2.5", !reading && m?.state !== "weight" && "hidden")} onSubmit={(e) => { e.preventDefault(); void read(code); }}>
+            {m?.auto && m.state === "weight" && (
+              <div className="flex flex-col items-center gap-2 rounded-[12px] border border-dashed border-line px-3 py-4 text-center" data-auto-command>
+                {m.askCard ? (
+                  <p className="text-[12.5px] text-muted">Esta passagem pede o cartão: o prato vai para a comanda lida (o segundo prato do mesmo cliente).</p>
+                ) : (
+                  <>
+                    <i className="pi pi-sort-numeric-up text-[1.6rem] text-brand-text" />
+                    <p className="text-[12.5px] text-muted">Comanda automática: pese o prato e ele entra na próxima comanda livre, em ordem crescente.</p>
+                  </>
+                )}
+                {lastAuto && <p className="num text-[13px] font-bold text-strong">Última lançada: comanda {lastAuto}</p>}
+                <Button size="sm" variant={m.askCard ? "primary" : "secondary"} icon="pi pi-id-card" onClick={() => { m.toggleAskCard(); refresh(); }}>
+                  {m.askCard ? "Esta passagem pede a comanda" : "Pedir a comanda nesta passagem"} <Kbd>F2</Kbd>
+                </Button>
+              </div>
+            )}
+
+            <form className={cx("flex flex-col gap-2.5", ((!reading && m?.state !== "weight") || autoWaiting) && "hidden")} onSubmit={(e) => { e.preventDefault(); read(code); }}>
               {m?.state === "weight" && (
                 <p className="flex flex-col items-center gap-1 py-2 text-center text-[12.5px] text-muted"><i className="pi pi-id-card text-[1.5rem]" />Pese o prato para liberar a leitura da comanda.</p>
               )}

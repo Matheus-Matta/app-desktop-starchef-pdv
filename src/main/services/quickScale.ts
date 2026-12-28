@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import type { QuickScaleInfo } from "../../shared/ipc.ts";
 import { brl, formatQty, lineTotal } from "../../shared/money.ts";
 import { configure, type ItemOptions, parseOptions } from "../../shared/sale.ts";
+import { ApiError, type ApiClient, OfflineError, SessionExpired } from "../backend/api.ts";
 import { getProduct } from "../backend/catalog.ts";
 import { loadReference } from "../backend/reference.ts";
 import type { Handle } from "../database/index.ts";
@@ -56,7 +57,8 @@ export function quickScaleInfo(h: Handle, scaleId: string | null): QuickScaleInf
 
 /** Um extra tocado no cardápio da estação: produto por unidade, quantidade e as escolhas (variação, adicionais, observação). */
 export type ExtraInput = { productId?: unknown; quantity?: unknown; options?: unknown };
-export type WeighInput = { weighingId: unknown; code: unknown; grams: unknown; tareGrams?: unknown; productId: unknown; extras?: unknown };
+/** `auto`: comanda automática (sem cartão): o StarChef escolhe a comanda; `code` é ignorado. */
+export type WeighInput = { weighingId: unknown; code: unknown; grams: unknown; tareGrams?: unknown; productId: unknown; extras?: unknown; auto?: unknown };
 type Extra = { id: string; productId: string; description: string; unit: "UN"; qtyMilli: number; unitCents: number; note: string; options: ItemOptions | null };
 
 /** Os extras como itens de comanda. Preço e descrição saem do catálogo daqui (nunca da tela), como em `commands.launch`. */
@@ -79,7 +81,8 @@ function extrasOf(h: Handle, weighingId: string, raw: unknown): Extra[] {
 export type Weighed = { command: string; label: string; duplicate: boolean };
 
 /** Lança a pesagem na comanda lida. A mesma pesagem de novo não cria outro item. */
-export async function weighInto(c: Ctx, input: WeighInput, scaleId: string | null): Promise<Weighed> {
+/** `online`: o StarChef de verdade (a fila usa `c`, que pode ser só local); a comanda automática pergunta a ele. */
+export async function weighInto(c: Ctx, input: WeighInput, scaleId: string | null, online: ApiClient = c.api): Promise<Weighed> {
   const weighingId = typeof input.weighingId === "string" && UUID.test(input.weighingId) ? input.weighingId.toLowerCase() : null;
   if (!weighingId) throw new DomainError("Pesagem sem identificação. Pese de novo.");
   const grams = input.grams, tare = Number.isSafeInteger(input.tareGrams) ? Math.min(Math.max(input.tareGrams as number, 0), MAX_GRAMS) : 0; // leitura estranha da balança não vai ao StarChef
@@ -87,16 +90,23 @@ export async function weighInto(c: Ctx, input: WeighInput, scaleId: string | nul
   const p = getProduct(c.h, typeof input.productId === "string" ? input.productId : "");
   if (!p || p.unit !== "KG") throw new DomainError("Escolha o produto por quilo desta pesagem.");
   const extras = extrasOf(c.h, weighingId, input.extras);
-  const cmd = await findCommand(c, input.code);
-  const label = cmd.number || cmd.code;
   const itemId = weighingItemId(weighingId);
+  const auto = input.auto === true;
+  if (auto) {
+    // A mesma pesagem de novo (resposta perdida): já está na fila, com a comanda que o StarChef escolheu.
+    const queued = c.h.raw.prepare("SELECT json_extract(payload,'$.weighing.code') code FROM sync_outbox WHERE event_type='command.items' AND created_at >= ? AND json_extract(payload,'$.item.id')=?")
+      .get(new Date(Date.now() - 86_400_000).toISOString(), itemId) as { code: string | null } | undefined;
+    if (queued) return { command: queued.code ?? "", label: "", duplicate: true };
+  }
+  const cmd = auto ? await autoCommand(online, scaleId, { id: weighingId, grams: grams as number, tareGrams: tare, productId: p.id }) : await findCommand(c, input.code);
+  const label = cmd.number || cmd.code;
   // Em qualquer comanda (o mesmo prato não entra em duas), mas só no último dia: a mesma pesagem volta dentro do prazo do
   // cartão (10 min no máximo). Sem o recorte, cada prato lia todos os lançamentos de comanda da fila (300 ms com um ano
   // de loja neste PC, perto de 1 s num PC de caixa, com o caixa parado).
   const had = c.h.raw.prepare("SELECT 1 FROM sync_outbox WHERE event_type='command.items' AND created_at >= ? AND json_extract(payload,'$.item.id')=?")
     .get(new Date(Date.now() - 86_400_000).toISOString(), itemId);
   if (had) return { command: label, label: "", duplicate: true }; // reenvio do que já entrou: responde já lançado
-  assertOpenForLaunch(c.h, cmd.id); // o cliente desta comanda está pagando: um prato NOVO não entra na conta dele agora
+  if (!auto) assertOpenForLaunch(c.h, cmd.id); // o cliente desta comanda está pagando: um prato NOVO não entra na conta dele agora (a automática é uma livre)
   const item = { id: itemId, productId: p.id, description: p.description, unit: "KG" as const, qtyMilli: grams as number, unitCents: p.unitCents, note: "", options: null };
   const weighing: WeighingPayload = { id: weighingId, scale: scaleId, code: cmd.code || cmd.number, grams: grams as number, tareGrams: tare };
   c.h.db.transaction((tx) => {
@@ -107,6 +117,30 @@ export async function weighInto(c: Ctx, input: WeighInput, scaleId: string | nul
     audit(tx as unknown as Q, "scale.weighing", "command_item", itemId, `${label} · ${formatQty(grams as number, "KG")} kg · ${p.description}${more}`.slice(0, 200), c.operatorId);
   });
   return { command: label, label: weighingLabel({ command: label, description: p.description, grams: grams as number, unitCents: p.unitCents, at: new Date(nowIso()), extras }), duplicate: false };
+}
+
+/**
+ * Comanda automática (como no PDV antigo): o StarChef escolhe a PRÓXIMA comanda livre numa fila única de todas as
+ * balanças da loja (`fila_da_comanda.py`: nunca duas pesagens no mesmo número) e já lança o prato nela. Precisa do
+ * StarChef na hora: sem ele, esta passagem pede o cartão. Depois o prato entra na fila daqui como qualquer pesagem, com
+ * o número escolhido: o envio dela repete o mesmo id da pesagem, que o StarChef reconhece (não lança de novo).
+ */
+async function autoCommand(api: ApiClient, scaleId: string | null, w: { id: string; grams: number; tareGrams: number; productId: string }): Promise<{ id: string; number: string; code: string }> {
+  if (!scaleId) throw new DomainError("A comanda automática precisa da balança cadastrada no StarChef (F8 › Equipamentos). Passe o cartão da comanda.");
+  let r: unknown;
+  try {
+    r = await api.request("POST", `/scales/${scaleId}/checkout-command/`, { comanda_automatica: true, id: w.id, weight_kg: (w.grams / 1000).toFixed(3), tare_kg: (w.tareGrams / 1000).toFixed(3),
+      weighed_product: w.productId, print: false }, undefined);
+  } catch (e) {
+    if (e instanceof OfflineError || e instanceof SessionExpired) throw new DomainError("Sem conexão com o StarChef: a comanda automática precisa dele. Passe o cartão da comanda.");
+    if (e instanceof ApiError && [403, 404, 405].includes(e.status)) throw new DomainError("Esta balança não está no StarChef (ou o perfil não opera balança): passe o cartão da comanda.");
+    if (e instanceof ApiError) throw new DomainError(e.message);
+    throw e;
+  }
+  const x = (r as { command?: { id?: unknown; number?: unknown; code?: unknown } } | null)?.command;
+  const s = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
+  if (!x || !s(x.id) || !(s(x.number) || s(x.code))) throw new DomainError("O StarChef não disse a comanda escolhida. Passe o cartão da comanda.");
+  return { id: s(x.id), number: s(x.number), code: s(x.code) };
 }
 
 /** A etiqueta que o cliente leva ao caixa: o número da comanda em destaque, peso, preço do kg e total. */

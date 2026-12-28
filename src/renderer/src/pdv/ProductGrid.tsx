@@ -31,12 +31,22 @@ type Props = {
   /** Muda quando o catálogo é baixado de novo. */
   stamp: string | null;
   onPick: (p: Product) => void;
+  /** Colunas escolhidas no PC (PDV › Colunas); sem elas, quantas couberem. Mais colunas, cartões menores. */
+  columns?: number | null;
 };
 
 const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
 const fromCents = (p: Product) => p.unitCents + (p.requiresVariation && p.variations.length ? Math.min(...p.variations.map((v) => v.deltaCents)) : 0);
 
-const ProductGrid = forwardRef<ProductGridHandle, Props>(function ProductGrid({ text, step, stamp, onPick }, ref) {
+/** O tamanho do cartão pela quantidade de colunas: até 4, o de sempre; daí em diante, mais compacto. */
+function density(columns: number | null | undefined) {
+  if (!columns || columns <= 4) return { card: "min-h-[96px] gap-3 p-2.5", art: "size-[70px] text-[20px]", name: "text-[13.5px]", price: "text-[16px]", meta: true };
+  if (columns <= 6) return { card: "min-h-[80px] gap-2.5 p-2", art: "size-[52px] text-[16px]", name: "text-[12.5px]", price: "text-[14.5px]", meta: true };
+  return { card: "min-h-[68px] gap-2 p-1.5", art: "size-10 text-[13px]", name: "text-[12px]", price: "text-[13.5px]", meta: false };
+}
+
+const ProductGrid = forwardRef<ProductGridHandle, Props>(function ProductGrid({ text, step, stamp, onPick, columns: fixed }, ref) {
+  const d = density(fixed);
   const [category, setCategory] = useState<string | null>(null);
   const [data, setData] = useState<ProductPage | null>(null);
   /** A busca a que os cartões na tela pertencem: até a nova chegar, o Enter não lança o primeiro da anterior. */
@@ -125,21 +135,22 @@ const ProductGrid = forwardRef<ProductGridHandle, Props>(function ProductGrid({ 
               {text || category ? "Tente outro nome, código ou categoria." : "Cadastre produtos no StarChef para vender aqui."}
             </Empty>
           ) : (
-            <div ref={cards} role="listbox" aria-label="Produtos" className="grid auto-rows-fr grid-cols-[repeat(auto-fill,minmax(min(230px,100%),1fr))] gap-2">
+            <div ref={cards} role="listbox" aria-label="Produtos" data-columns={fixed ?? "auto"} className={cx("grid auto-rows-fr gap-2", !fixed && "grid-cols-[repeat(auto-fill,minmax(min(230px,100%),1fr))]")}
+              style={fixed ? { gridTemplateColumns: `repeat(${fixed}, minmax(0, 1fr))` } : undefined}>
               {items.map((p, i) => {
                 const on = i === highlight;
                 return (
                   <div key={p.id} role="option" aria-selected={on} data-index={i} data-product={p.code} title={p.description}
                     onMouseDown={(e) => e.preventDefault() /* o foco fica no campo de leitura */}
                     onClick={() => { setHighlight(i); onPick(p); }}
-                    className={cx("flex min-h-[96px] min-w-0 cursor-pointer items-center gap-3 overflow-hidden rounded-[10px] border bg-card p-2.5 text-left transition select-none active:scale-[0.985]",
+                    className={cx("flex min-w-0 cursor-pointer items-center overflow-hidden rounded-[10px] border bg-card text-left transition select-none active:scale-[0.985]", d.card,
                       on ? "border-brand shadow-[0_0_0_3px_color-mix(in_srgb,var(--ring)_25%,transparent)]" : "border-line hover:border-brand hover:shadow-sm")}>
-                    <span className={cx("grid size-[70px] shrink-0 place-items-center rounded-[10px] border text-[20px] font-extrabold",
+                    <span className={cx("grid shrink-0 place-items-center rounded-[10px] border font-extrabold", d.art,
                       on ? "border-brand bg-brand text-on-brand" : "border-brand-border bg-brand-subtle text-brand-text")}>{initials(p.description)}</span>
                     <span className="flex min-w-0 flex-1 flex-col gap-[3px] self-stretch">
-                      <strong className="line-clamp-2 text-[13.5px] leading-snug font-bold break-words text-strong">{p.description}</strong>
-                      <small className="truncate text-[11.5px] text-muted">{[p.code && `#${p.code}`, p.category || "Sem categoria", p.sector].filter(Boolean).join(" · ")}</small>
-                      <span className="num mt-auto text-[16px] font-extrabold whitespace-nowrap text-brand">
+                      <strong className={cx("line-clamp-2 leading-snug font-bold break-words text-strong", d.name)}>{p.description}</strong>
+                      <small className={cx("truncate text-[11.5px] text-muted", !d.meta && "hidden")}>{[p.code && `#${p.code}`, p.category || "Sem categoria", p.sector].filter(Boolean).join(" · ")}</small>
+                      <span className={cx("num mt-auto font-extrabold whitespace-nowrap text-brand", d.price)}>
                         {p.requiresVariation && <small className="text-[11px] font-semibold">a partir de </small>}{brl(fromCents(p))}{p.unit === "KG" && <small className="text-[11px] font-semibold"> / kg</small>}
                       </span>
                     </span>

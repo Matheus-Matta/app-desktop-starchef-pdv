@@ -169,6 +169,30 @@ const moneyOf = (text: string) => (text.trim() === "" ? 0 : parseMoney(text));
 
 /** A Balança Rápida estava aberta neste PC: o PDV volta direto nela (o operador da estação não precisa reabrir). */
 const STATION_KEY = "starchef.quickScale.open";
+/** Colunas da grade de produtos da venda, por PC (vazio: quantas couberem). */
+const COLUMNS_KEY = "starchef.pdv.columns";
+const COLUMN_CHOICES = [null, 2, 3, 4, 5, 6, 7, 8] as const;
+const savedColumns = () => { const n = Number(localStorage.getItem(COLUMNS_KEY)); return COLUMN_CHOICES.includes(n as never) ? n : null; };
+
+/** Quantas colunas de produtos na venda: a escolha fica neste PC. */
+function ColumnsDialog({ open, value, onPick, onClose }: { open: boolean; value: number | null; onPick: (n: number | null) => void; onClose: () => void }) {
+  return (
+    <Dialog open={open} title="Colunas dos produtos" onClose={onClose} width={520}>
+      <p className="mb-3 text-[13px] text-muted">Mais colunas deixam os cartões menores e mostram mais produtos de uma vez. Vale só neste computador.</p>
+      <div className="grid grid-cols-4 gap-2" role="radiogroup" aria-label="Colunas">
+        {COLUMN_CHOICES.map((n) => (
+          <button key={n ?? "auto"} type="button" role="radio" aria-checked={value === n} data-columns-choice={n ?? "auto"} onClick={() => onPick(n)}
+            className={cx("flex flex-col items-center gap-2 rounded-[10px] border p-2.5 transition-colors", value === n ? "border-brand bg-brand-subtle text-brand-text" : "border-line bg-card text-strong hover:border-brand-border hover:bg-hover")}>
+            <span className="grid h-9 w-full gap-[3px]" style={{ gridTemplateColumns: `repeat(${n ?? 3}, minmax(0, 1fr))` }} aria-hidden>
+              {Array.from({ length: (n ?? 3) * 2 }, (_, i) => <span key={i} className={cx("rounded-[3px]", value === n ? "bg-brand/60" : "bg-line-strong", n === null && "opacity-60")} />)}
+            </span>
+            <strong className="text-[13px]">{n === null ? "Automático" : `${n} colunas`}</strong>
+          </button>
+        ))}
+      </div>
+    </Dialog>
+  );
+}
 
 const FEEDBACK_TONE = { info: "text-muted", success: "text-success-text", warning: "text-warning-text", danger: "text-danger-text" } as const;
 
@@ -256,6 +280,8 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
   /** A Balança Rápida ocupa a tela toda: sem cabeçalho, menu lateral e rodapé do PDV (a barra dela mostra o essencial). */
   const station = dlg === "quickScale";
   const [askExit, setAskExit] = useState(false);
+  const [columns, setColumns] = useState<number | null>(savedColumns);
+  const [columnsOpen, setColumnsOpen] = useState(false);
   /** Sem caixa aberto a venda (e o que vende) fica bloqueada. */
   const locked = pdv.ready && !pdv.cash && !WITHOUT_CASH.has(dlg);
   const approvalLock = pdv.ready && !locked && pdv.openings.length > 0 && !WITHOUT_CASH.has(dlg);
@@ -427,7 +453,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
     if (sale.table) return pdv.say("success", `Enviado para os setores: ${r.data.queued} cupom(ns).`);
     pdv.park(`Enviado para os setores: ${r.data.queued} cupom(ns). Pedido em rascunho no F2 (Pedidos).`, sale.id);
   };
-  /** Sincronizar terminal (botão ao lado da leitura e Ctrl + R): envia a fila e baixa tudo o que o PDV usa. */
+  /** Sincronizar terminal (Ctrl + R e F8 › Sincronizar terminal): envia a fila e baixa tudo o que o PDV usa. */
   const [syncing, setSyncing] = useState(false);
   const refresh = async () => {
     press("refresh");
@@ -722,11 +748,11 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
                 </ul>
               )}
             </div>
-            <Button variant="secondary" size="lg" icon={cx("pi pi-sync", syncing && "pi-spin")} data-action="sync-terminal" disabled={syncing} onClick={() => void refresh()}
-              title="Envia o que está na fila e baixa de novo produtos, impressoras, balanças, comandas, mesas, pedidos e clientes">Sincronizar <Kbd>{keyOf("refresh")}</Kbd></Button>
+            {restaurant && <Button variant="secondary" size="lg" icon="pi pi-th-large" data-action="grid-columns" tabIndex={-1} onMouseDown={(e) => e.preventDefault() /* o foco fica no campo de leitura: Enter do leitor nunca abre esta janela */} onClick={() => setColumnsOpen(true)}
+              title="Quantas colunas de produtos (salvo neste computador). Sincronizar: Ctrl + R ou F8">Colunas <span className="num text-muted">{columns ?? "auto"}</span></Button>}
           </div>
 
-          {restaurant ? <ProductGrid ref={grid} text={term} step={category} stamp={session.catalog.at} onPick={onPick} /> : (
+          {restaurant ? <ProductGrid ref={grid} text={term} step={category} stamp={session.catalog.at} onPick={onPick} columns={columns} /> : (
             <SaleTable items={sale.items} lastItemId={sale.lastItemId} targetId={target?.id} lastRow={lastRow}
               onSelect={onSelectItem} onQty={onQtyItem} onDiscount={onDiscountItem} onOptions={onOptionsItem} onCancel={onCancelItem} />
           )}
@@ -833,6 +859,8 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
         onClose={() => setDlg((d) => (d === "approveDiscount" ? ret.current : d))}
         onApproved={(grant) => { pdv.apply((s) => ({ ...s, approval: grant })); setDlg("discount"); return null; }} />
       <DanfeQuestionDialog blocked={dlg !== null} say={pdv.say} />
+      <ColumnsDialog open={columnsOpen} value={columns} onClose={() => setColumnsOpen(false)}
+        onPick={(n) => { setColumns(n); if (n) localStorage.setItem(COLUMNS_KEY, String(n)); else localStorage.removeItem(COLUMNS_KEY); setColumnsOpen(false); }} />
       <ConfirmDialog open={askExit} title="Sair da balança" message="Encerrar a sessão? A pesagem em andamento é descartada." confirmLabel="Sair" onConfirm={() => void window.starchef.session.logout()} onClose={() => setAskExit(false)} />
       <ConfirmDialog open={dlg === "exit"} title="Sair" message="Encerrar a sessão? A venda em andamento fica salva neste computador." confirmLabel="Sair" onConfirm={() => void window.starchef.session.logout()} onClose={close} />
       <PromptDialog open={dlg === "qty"} title={`Quantidade — item ${target?.seq ?? ""}`} label={target?.unit === "KG" ? "Peso (kg)" : "Quantidade"}

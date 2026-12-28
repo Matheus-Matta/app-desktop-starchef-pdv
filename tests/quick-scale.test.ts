@@ -57,6 +57,45 @@ test("Balança Rápida: a mesma pesagem não vira dois itens; falhou, o cartão 
   assert.deepEqual([m.state, m.command], ["done", "701"]);
 });
 
+test("comanda automática: o peso parado vai direto ao lançamento, sem cartão nem prazo; F2 faz esta passagem pedir o cartão", () => {
+  const m = machine(30);
+  m.auto = true;
+  assert.equal(m.sample({ netGrams: 480, ready: true, at: at(0) }, KILO), true);
+  assert.deepEqual([m.state, m.command, m.deadline], ["launching", null, null], "lança já, o StarChef escolhe a comanda");
+  assert.equal(m.read("700"), false, "cartão lido na automática não tem para onde ir");
+  m.launched("12");
+  assert.deepEqual([m.state, m.command], ["done", "12"]);
+  m.next();
+  m.sample({ netGrams: 0, ready: true, at: at(1) }, KILO);
+  m.toggleAskCard();
+  assert.equal(m.autoNow, false);
+  m.sample({ netGrams: 300, ready: true, at: at(2) }, KILO);
+  assert.equal(m.state, "command", "o segundo prato do mesmo cliente: pede o cartão");
+  assert.equal(m.read("12"), true);
+  m.launched("12");
+  m.next();
+  assert.equal(m.autoNow, true, "vale uma passagem só");
+});
+
+test("comanda automática que falha: esta passagem pede o cartão com o prazo inteiro, ou tenta de novo a MESMA pesagem; cancelada, o prato fica retido", () => {
+  const m = machine(30);
+  m.auto = true;
+  m.sample({ netGrams: 480, ready: true, at: at(0) }, KILO);
+  m.failed("Sem conexão com o StarChef: a comanda automática precisa dele. Passe o cartão da comanda.", at(1));
+  assert.deepEqual([m.state, m.askCard, m.remaining(at(1))], ["failed", true, 30]);
+  assert.equal(m.retryAuto(), true);
+  assert.deepEqual([m.state, m.command, m.weighing!.id], ["launching", null, "w1"]);
+  m.failed("Nenhuma comanda livre.", at(2));
+  assert.equal(m.read("33"), true, "o cliente passa o cartão");
+  assert.equal(m.weighing!.id, "w1");
+  m.failed("Comanda 33 não encontrada.", at(3));
+  m.cancel();
+  assert.equal(m.holding, true, "o prato ainda está na balança: Retire o prato");
+  assert.equal(m.sample({ netGrams: 480, ready: true, at: at(4) }, KILO), false, "cancelado na automática: não lança sozinho de novo");
+  m.sample({ netGrams: 0, ready: true, at: at(5) }, KILO);
+  assert.equal(m.sample({ netGrams: 520, ready: true, at: at(6) }, KILO), true, "saiu e veio outro: lança");
+});
+
 test("Balança Rápida: o prato lançado que ficou na balança não é cobrado do próximo; saiu (ou 'é outro prato'), volta a pesar", () => {
   const m = machine();
   m.sample({ netGrams: 650, ready: true, at: at(0) }, KILO);
@@ -148,7 +187,7 @@ test("o prato tem aqui o MESMO id que o StarChef dá a ele: a venda, o cancelame
   assert.equal(weighingItemId(W.toUpperCase()), ITEM);
   assert.equal(uuid5("6ba7b810-9dad-11d1-80b4-00c04fd430c8", "python.org"), "886313e1-3b8a-5372-9b90-0c9aee199e5d", "exemplo da documentação do Python");
 });
-function rig(o: { scaleStatus?: number } = {}) {
+function rig(o: { scaleStatus?: number; autoStatus?: number } = {}) {
   const h = open(":memory:"), calls: [string, Record<string, unknown>][] = [], b = { offline: false };
   saveReference(h, { stations: [], scales: [{ id: "bal-1", name: "Balança do salão", port: "COM3", protocol: "toledo", baudRate: 9600, productId: "kilo" }], methods: [], printers: [], quickScale: { commandTimeoutS: 30, stabilityS: 2 } });
   const insert = h.raw.prepare("INSERT INTO products (id,code,ean,name,search,unit,unit_cents,category,requires_variation,counter,synced_at,options,sector_id,sector_name) VALUES (?,?,'',?,?,?,?,'',0,1,'t','{\"variations\":[],\"addons\":[],\"notes\":true}',NULL,'')");
@@ -160,6 +199,10 @@ function rig(o: { scaleStatus?: number } = {}) {
     if (m === "GET") return { command: { id: ID, number: 7 }, items: [] };
     calls.push([path.replace(ID, "ID"), body]);
     if (path.includes("/checkout-command/") && o.scaleStatus) throw new ApiError(o.scaleStatus, "x");
+    if (path.includes("/checkout-command/") && body.comanda_automatica) {
+      if (o.autoStatus) throw new ApiError(o.autoStatus, "Nenhuma comanda livre para a comanda automática.");
+      return { command: { id: ID, number: 7, code: "700", status: "occupied" } };
+    }
     return {};
   } } as unknown as ApiClient;
   const c = { h, api, operatorId: "u", restaurantId: "R" };
@@ -189,6 +232,33 @@ test("pesagem na comanda: pela fila, sem esperar a rede; a mesma pesagem não en
   await r.push();
   assert.deepEqual(r.calls, [["/scales/bal-1/checkout-command/", { command_code: "700", weight_kg: "0.650", tare_kg: "0.000", id: W, weighed_product: "kilo", print: false }]]);
   assert.equal(r.h.raw.prepare("SELECT action FROM audit_logs WHERE action='scale.weighing'").all().length, 1);
+});
+
+test("comanda automática: o StarChef escolhe a comanda (fila de todas as balanças) e o prato entra na fila daqui com ela; repetido, não pergunta de novo", async () => {
+  const r = rig();
+  await C.refreshCommands(r.online);
+  r.calls.length = 0;
+  const w = await weighInto(r.c, { weighingId: W, code: "", auto: true, grams: 650, productId: "kilo", extras: [{ productId: "cola", quantity: 1 }] }, "bal-1", r.online.api);
+  assert.equal(w.command, "7");
+  assert.match(w.label, /COMANDA 7/);
+  assert.deepEqual(r.calls, [["/scales/bal-1/checkout-command/", { comanda_automatica: true, id: W, weight_kg: "0.650", tare_kg: "0.000", weighed_product: "kilo", print: false }]], "sem command_code: quem escolhe é o StarChef");
+  const again = await weighInto(r.c, { weighingId: W, code: "", auto: true, grams: 650, productId: "kilo" }, "bal-1", r.online.api);
+  assert.deepEqual([again.duplicate, again.command, r.calls.length], [true, "700", 1], "resposta perdida: a mesma pesagem não anda a fila");
+  assert.deepEqual((await C.commandItems(r.c, ID)).items.map((i) => i.qtyMilli), [650, 1000], "o prato e o extra na comanda escolhida");
+  r.calls.length = 0;
+  await r.push();
+  assert.deepEqual(r.calls.map(([p, b]) => [p, b.command_code ?? null, p.includes("/scales/") ? b.id : null]), [["/scales/bal-1/checkout-command/", "700", W], ["/commands/ID/items/", null, null]],
+    "o envio repete o id da pesagem (o StarChef a reconhece) na comanda escolhida");
+});
+
+test("comanda automática recusada: sem balança do StarChef, sem rede ou sem comanda livre; nada entra na fila", async () => {
+  const r = rig({ autoStatus: 409 });
+  const one = { weighingId: W, code: "", auto: true, grams: 650, productId: "kilo" };
+  await assert.rejects(weighInto(r.c, one, null, r.online.api), /precisa da balança cadastrada no StarChef/);
+  await assert.rejects(weighInto(r.c, one, "bal-1", r.online.api), /Nenhuma comanda livre/);
+  r.b.offline = true;
+  await assert.rejects(weighInto(r.c, one, "bal-1", r.online.api), /Sem conexão com o StarChef: a comanda automática/);
+  assert.equal(r.h.raw.prepare("SELECT count(*) n FROM sync_outbox").get()!.n, 0);
 });
 
 test("pesagem repetida: a conferência lê só os lançamentos do último dia, não todos os de comanda da história", async () => {

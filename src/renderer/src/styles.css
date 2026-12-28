@@ -158,3 +158,18 @@
 
 /* Tecla dentro de botão colorido: a cor padrão some no fundo. */
 button.bg-success .kbd, button.bg-brand .kbd, button.bg-danger .kbd { color: inherit; background: transparent; border-color: currentColor; }
+
+/*
+ * Seta dos selects com folga da borda: a nativa do Chromium fica colada no fim do campo. Fora das camadas de propósito:
+ * vale sobre o `px-*` de cada tela, em todos os selects.
+ */
+select {
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238b93a1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 14px 14px;
+  padding-right: 36px;
+  text-overflow: ellipsis;
+}
+select:disabled { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23c2c7cf' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E"); }

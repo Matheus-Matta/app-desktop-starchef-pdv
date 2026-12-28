@@ -13,7 +13,10 @@
  *   sair (zero ou outro peso) ou até o operador dizer que é outro prato ("Pesar de novo");
  * - a pesagem é do prato que está na balança: saiu (zero ou outro peso) antes do cartão, ou depois de um lançamento
  *   recusado, ela é descartada — o cartão do próximo cliente nunca leva o prato de quem foi embora. Recusado, o cartão
- *   pode ser lido de novo até o fim do prazo (com pelo menos `RETRY_MS` depois da recusa).
+ *   pode ser lido de novo até o fim do prazo (com pelo menos `RETRY_MS` depois da recusa);
+ * - comanda automática (`auto`): o peso parado vai direto ao lançamento, sem cartão nem prazo — o StarChef escolhe a
+ *   próxima comanda livre. `askCard` faz UMA passagem pedir o cartão (o segundo prato do mesmo cliente); a automática que
+ *   falha (sem rede, nenhuma livre) também passa a pedir o cartão nesta passagem, com o prazo inteiro.
  */
 import { lineTotal } from "./money.ts";
 
@@ -48,6 +51,10 @@ export class QuickScaleMachine {
   command: string | null = null;
   message = "";
   current: { grams: number | null; ready: boolean } = { grams: null, ready: false };
+  /** Comanda automática, escolhida na estação. */
+  auto = false;
+  /** Na automática, esta passagem pede o cartão. Vale até o prato ser lançado ou descartado. */
+  askCard = false;
   /** Peso do prato lançado que pode ainda estar na balança; enquanto ele aparecer, nada é pesado. */
   private retained: number | null = null;
   private removed = false;
@@ -58,6 +65,12 @@ export class QuickScaleMachine {
     this.timeoutMs = o.commandTimeoutS * 1000;
     this.newId = o.newId;
   }
+
+  /** Esta passagem lança sozinha, na comanda que o StarChef escolher. */
+  get autoNow(): boolean { return this.auto && !this.askCard; }
+
+  /** F2 na automática: esta passagem pede o cartão (ou volta ao automático). Só antes do peso. */
+  toggleAskCard() { if (this.auto && this.state === "weight") this.askCard = !this.askCard; }
 
   /** O prato lançado ainda está na balança: a tela mostra "Retire o prato" e o botão "Pesar de novo". */
   get holding(): boolean { return this.state === "weight" && this.retained !== null; }
@@ -80,6 +93,13 @@ export class QuickScaleMachine {
     if (empty || !s.ready || !product) return false;
     this.weighing = { id: this.newId(), grams, product, totalCents: lineTotal(product.unitCents, grams), at: s.at };
     this.removed = false;
+    this.message = "";
+    if (this.autoNow) { // sem cartão: a tela lança já
+      this.state = "launching";
+      this.deadline = null;
+      this.command = null;
+      return true;
+    }
     this.state = "command";
     this.deadline = s.at + this.timeoutMs;
     this.message = "";
@@ -102,7 +122,7 @@ export class QuickScaleMachine {
   /** Cartão lido. true = lançar agora (a mesma pesagem, se for uma nova tentativa depois de falhar). */
   read(code: string): boolean {
     const c = code.trim();
-    if (!c || !this.weighing || (this.state !== "command" && this.state !== "failed")) return false;
+    if (!c || this.autoNow || !this.weighing || (this.state !== "command" && this.state !== "failed")) return false;
     this.command = c;
     this.state = "launching";
     this.message = "";
@@ -119,8 +139,11 @@ export class QuickScaleMachine {
   /** Não entrou: a pesagem fica e o cartão pode ser lido de novo (recusa da comanda, por exemplo) até o fim do prazo. */
   failed(message: string, now: number) {
     if (this.state !== "launching") return;
+    const auto = this.autoNow;
     this.state = "failed";
-    this.deadline = Math.max(this.deadline ?? 0, now + RETRY_MS);
+    // A automática não lançou: esta passagem pede o cartão, com o prazo inteiro (o cliente não estava com ele na mão).
+    if (auto) this.askCard = true;
+    this.deadline = auto ? now + this.timeoutMs : Math.max(this.deadline ?? 0, now + RETRY_MS);
     this.message = message;
     this.command = null;
     // O prato saiu durante o lançamento (balança que só manda o zero uma vez): não espera o cartão de ninguém.
@@ -138,10 +161,24 @@ export class QuickScaleMachine {
     this.retained = still;
   }
 
+  /** Automática que falhou: tenta de novo a MESMA pesagem (outra comanda livre pode ter aparecido), sem cartão. */
+  retryAuto(): boolean {
+    if (!this.auto || this.state !== "failed" || !this.weighing) return false;
+    this.askCard = false;
+    this.state = "launching";
+    this.deadline = null;
+    this.command = null;
+    this.message = "";
+    return true;
+  }
+
   /** Esc: descarta a pesagem (não durante o lançamento). */
   cancel() {
     if (this.state === "launching") return;
+    // Na automática o prato cancelado, ainda na balança, seria lançado na próxima leitura: fica retido até sair.
+    const still = this.auto && this.weighing && !this.removed ? this.weighing.grams : null;
     this.reset();
+    if (still !== null) this.retained = still;
   }
 
   /** O peso na balança é OUTRO prato, de peso igual ao lançado (balança que não manda o zero). */
@@ -154,5 +191,6 @@ export class QuickScaleMachine {
     this.command = null;
     this.message = "";
     this.removed = false;
+    this.askCard = false;
   }
 }

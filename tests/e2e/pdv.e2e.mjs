@@ -573,8 +573,18 @@ try {
     assert.match(await app.js("document.querySelector('[data-quick-total]').textContent"), /37,9[56]/, "prato R$ 31,46 + refrigerante R$ 6,50");
     assert.equal(await app.focus(), "Comanda");
     await shot("2-cartao");
-    await app.burst("7000007"); // o leitor do cartão: rajada de teclas com Enter
+    // digitar sem clicar no campo (como no pagamento): o número vai para a comanda
+    await app.js("document.activeElement.blur()");
+    await app.key("1");
+    await app.type("2");
+    assert.equal(await app.js("document.querySelector('input[aria-label=Comanda]').value"), "12", "tecla fora do campo vai para a comanda");
+    assert.equal(await app.focus(), "Comanda");
+    await app.js("document.querySelector('[aria-label=Limpar]').click()");
+    // o leitor do cartão (rajada de teclas com Enter) com o foco na busca do cardápio: vai para a comanda e é lido
+    await app.js("document.querySelector('[aria-label=\"Buscar extra\"]').focus()");
+    await app.burst("7000007");
     await step("done");
+    assert.equal(await app.js("document.querySelector('[aria-label=\"Buscar extra\"]').value"), "", "o código não fica na busca");
     await shot("3-lancado");
     for (let i = 0; i < 60 && backend.notes.length < before + 2; i++) await sleep(100);
     assert.deepEqual(backend.notes.slice(before).map((n) => [n.product, n.quantity]), [[kilo.split(",")[1], "0.450"], ["cccccccc-0000-4000-8000-000000000101", "1.000"]], "o prato por quilo e o extra foram ao StarChef");
@@ -736,9 +746,9 @@ try {
     backend.layout = "restaurant";
     const pizza = backend.products.find((x) => x.internal_code === "900");
     pizza.name = "Pizza com variação grande de calabresa, queijo e borda recheada";
-    // O botão Sincronizar (no lugar do Buscar) traz o layout novo, junto com o resto do cadastro.
+    // Sincronizar (Ctrl + R) traz o layout novo, junto com o resto do cadastro.
     assert.equal(await app.js("!![...document.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith('Buscar'))"), false, "sem o botão Buscar");
-    await app.js("document.querySelector('[data-action=sync-terminal]').click()");
+    await app.key("r", 2, 82); // Ctrl + R: Sincronizar terminal
     await app.until("/Terminal sincronizado|Sincronizado às/.test(document.querySelector('[role=status]').textContent)", "terminal sincronizado");
     await app.until(`${cards} === 4`, "grade com os 4 produtos");
     // Nome em duas linhas: nada do cartão cortado (nome, código e preço inteiros dentro dele).
@@ -747,6 +757,24 @@ try {
     assert.deepEqual(clipped, [], "texto cortado no cartão");
     assert.ok(await app.js("[...document.querySelectorAll('[data-product-grid] strong')].every((e) => e.scrollHeight <= e.clientHeight + 1 || getComputedStyle(e).webkitLineClamp === '2')"));
     assert.equal(await app.js("!!document.querySelector('table')"), false, "sem a tabela da frente de caixa");
+    // Colunas (no lugar do Sincronizar): a escolha encolhe os cartões e fica neste PC
+    assert.equal(await app.js("!!document.querySelector('[data-action=sync-terminal]')"), false, "sem o botão Sincronizar na venda");
+    const listbox = "document.querySelector('[data-product-grid] [role=listbox]')";
+    await app.js("document.querySelector('[data-action=grid-columns]').click()");
+    await app.until("document.querySelector('[data-dialog] h2')?.textContent === 'Colunas dos produtos'", "janela das colunas");
+    if (process.env.CAPTURAS) await app.shot(join(process.env.CAPTURAS, "colunas-janela.png"));
+    await app.js("document.querySelector('[data-columns-choice=\"6\"]').click()");
+    await app.until(`${listbox}?.dataset.columns === '6' && getComputedStyle(${listbox}).gridTemplateColumns.split(' ').length === 6`, "6 colunas");
+    assert.equal(await app.js("localStorage.getItem('starchef.pdv.columns')"), "6");
+    const sizes = await app.js(`JSON.stringify([...${listbox}.querySelectorAll('[data-index]')].map((c) => [Math.round(c.getBoundingClientRect().width), Math.round(c.getBoundingClientRect().height), Math.round(c.querySelector('span').getBoundingClientRect().width)]))`);
+    console.log("   cartões com 6 colunas [largura, altura, ícone]:", sizes);
+    assert.ok(JSON.parse(sizes).every(([, , art]) => art < 70), "cartões menores");
+    if (process.env.CAPTURAS) await app.shot(join(process.env.CAPTURAS, "colunas-6.png"));
+    await app.js("document.querySelector('[data-action=grid-columns]').click()");
+    await app.until("!!document.querySelector('[data-columns-choice=auto]')", "janela de novo");
+    await app.js("document.querySelector('[data-columns-choice=auto]').click()");
+    await app.until(`${listbox}?.dataset.columns === 'auto'`, "volta ao automático");
+    assert.equal(await app.js("localStorage.getItem('starchef.pdv.columns')"), null);
     await app.js("document.querySelector('[role=combobox]').focus()");
     // em ordem de nome: Água, Buffet (kg), Pizza, Refrigerante
     await app.key("ArrowRight");
@@ -838,7 +866,7 @@ try {
     backend.tables = [{ id: T5, number: "5", sector_name: "Salão", status: "free", capacity: 4, active_commands: [], current_order: null }];
     const card = "document.querySelector('[data-table=\"5\"]')";
     // A operação não pergunta ao StarChef: a mesa nova chega pelo Sincronizar (ou pelo canal ao vivo).
-    await app.js("document.querySelector('[data-action=sync-terminal]').click()");
+    await app.key("r", 2, 82); // Ctrl + R: Sincronizar terminal
     await sleep(300);
     await app.until("!/Sincronizando/.test(document.querySelector('[role=status]')?.textContent ?? '')", "terminal sincronizado");
     const money = "Number(document.querySelector('[aria-live=polite]').textContent.replace(/[^0-9]/g, ''))";
