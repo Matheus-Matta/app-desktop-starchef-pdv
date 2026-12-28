@@ -72,6 +72,8 @@ let lanCapture: (() => void) | null = null;
 let couponsDue = false;
 function pushNow() { void sync?.run().catch((e: unknown) => console.error("[sync]", e)); }
 
+/** Depois do login, a cópia do dia espera isto (a entrada e a primeira sincronização vêm antes). */
+const MAINTAIN_DELAY_MS = 3 * 60_000;
 /** Cópia do dia e limpeza técnica. A limpeza só roda depois da cópia. */
 function maintain() {
   if (!operator?.info()) return;
@@ -447,7 +449,9 @@ if (!app.requestSingleInstanceLock()) {
         lastMode = info?.mode ?? null;
         if (info && store !== info.restaurantId) {
           hardware?.load(operator!.handle());
-          maintain();
+          // A cópia do dia lê o banco inteiro: logo no login ela disputava o disco com a primeira sincronização (e, num PC de
+          // disco mecânico, deixava a entrada lenta). Fica para daqui a pouco; a limpeza vem depois dela, como sempre.
+          setTimeout(maintain, MAINTAIN_DELAY_MS).unref();
         }
         else if (info && operator!.handle()) hardware?.refreshSources(operator!.handle()); // cadastro baixado de novo
         if (!info) {

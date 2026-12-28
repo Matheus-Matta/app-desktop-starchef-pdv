@@ -1,5 +1,23 @@
 # Instalação e primeiro uso
 
+## Requisitos do computador
+
+| | Mínimo | Recomendado |
+|---|---|---|
+| Sistema | Windows 10 de 64 bits; Linux de 64 bits (x64) recente, `.deb` para Debian/Ubuntu | Windows 10 ou 11 de 64 bits |
+| Processador | 64 bits, 2 núcleos | 4 núcleos |
+| Memória | 4 GB | 8 GB |
+| Disco livre | 2 GB | 5 GB ou mais, de preferência SSD |
+| Tela | 1366 × 768 | 1920 × 1080 |
+| Internet | Só no primeiro acesso e para enviar ao StarChef (o PDV vende sem rede por 7 dias) | Estável, para a nota fiscal e a comanda automática da balança |
+
+- **Não roda** em Windows 7, 8 ou 8.1, nem em sistemas de 32 bits: o Electron, base do app, exige Windows 10 de 64 bits.
+- **Medido no app 0.1.18** (Windows, tela de entrada): abre em 0,4 a 1,4 s; usa uns 145 MB de memória própria (todos os processos do app, sem o Comunicador Fiscal); processador parado abaixo de 1%. Instalado, ocupa uns 370 MB.
+- **Disco ao longo do tempo:** o banco cresce com as vendas (perto de 750 MB num ano de loja movimentada) e há as cópias dos últimos 7 dias (a mais nova inteira, as outras compactadas). Disco mecânico funciona; SSD deixa a abertura depois de queda de energia e a cópia diária bem mais rápidas.
+- **Equipamentos:** balança serial ou USB-serial, impressora térmica (rede, serial ou fila do Windows) e leitor de código que digita como teclado ou serial (ver `04-equipamentos.md`).
+
+## Passo a passo
+
 1. Baixe da release da versão no GitHub (gerada pelo workflow **Build** a cada tag `v*`):
    - **Windows:** `StarChef-Desktop-Setup-x.y.z.exe` (instalador) ou `StarChef-Desktop-x.y.z-win-x64-portatil.zip` (descompacte e abra `StarChef Desktop.exe`). Sem assinatura digital, o Windows avisa "editor desconhecido": confira a origem do arquivo.
    - **Linux:** `StarChef-Desktop-x.y.z-linux-amd64.deb` (`sudo apt install ./arquivo.deb`) ou `StarChef-Desktop-x.y.z-linux-x64-portatil.zip` (descompacte e abra `starchef-desktop`). No Linux não há a fila de impressão do Windows: use impressora de rede ou serial.

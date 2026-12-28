@@ -10,6 +10,7 @@ import { brl, formatQty, parseQty } from "../../../shared/money.ts";
 import { configure, type ItemOptions } from "../../../shared/sale.ts";
 import { Button, cx, Dialog, Empty, Input, Kbd, Tag } from "../ui";
 import { keyOf } from "../lib/pdvShortcuts.ts";
+import { useStable } from "../lib/stable.ts";
 import { OptionsDialog } from "./OptionsDialog.tsx";
 import ProductGrid, { type ProductGridHandle, useGridKeys } from "./ProductGrid.tsx";
 import { TableOrderPage, VoidItemDialog } from "./TableOrderPage.tsx";
@@ -237,6 +238,7 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
     else await launch(p, null);
   };
   /** Clique ou Espaço num cartão: o mesmo caminho do código digitado (sem lançar duas vezes com o Espaço preso). */
+  const onCard = useStable((p: Product) => void pickCard(p)); // o mesmo sempre: a grade é memo
   const pickCard = async (p: Product) => {
     if (working.current || choosing || weighing || !current) return;
     working.current = true;
@@ -332,7 +334,7 @@ export function CommandsDialog({ open, start, taken, stamp, onCharge, onPay, onT
                   <Input ref={qtyInput} aria-label="Quantidade da comanda" placeholder="Qtd / kg" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} onKeyDown={enter} />
                   <Button loading={busy} onClick={() => void submitProduct()}>Lançar</Button>
                 </div>
-                <ProductGrid ref={grid} text={product.trim()} step={NO_STEP} stamp={stamp} onPick={(p) => void pickCard(p)} />
+                <ProductGrid ref={grid} text={product.trim()} step={NO_STEP} stamp={stamp} onPick={onCard} />
               </div>
               <aside aria-label="Itens da comanda" className="flex w-[340px] shrink-0 flex-col border-l border-line bg-sunken/40 xl:w-[400px]">
                 <div className="flex shrink-0 items-center gap-2 border-b border-line-subtle px-3 py-2.5">

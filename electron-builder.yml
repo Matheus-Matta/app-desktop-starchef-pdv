@@ -11,6 +11,10 @@ files:
   - "!node_modules/better-sqlite3/prebuilds/{darwin,linuxmusl,win32-arm64,linux-arm64}*"
   - "!**/*.{ts,map,md}"
 asar: true
+# Só as traduções do Chromium que o app usa (menus nativos, diálogos): as outras 53 somavam 47 MB no disco do caixa
+electronLanguages:
+  - pt-BR
+  - en-US
 # .node precisa existir como arquivo para o sistema carregar
 asarUnpack:
   - "**/*.node"
@@ -50,6 +54,8 @@ win:
     - out/**/*
     - package.json
     - "!node_modules/better-sqlite3/prebuilds/linux*"
+    # porta serial: só o binário do Windows x64 (o pacote traz Android, Mac, Linux e ARM)
+    - "!node_modules/@serialport/bindings-cpp/prebuilds/{android,darwin,linux,win32-arm64,win32-ia32}*/**"
   # o Comunicador Fiscal deste sistema (scripts/comunicador.mjs): o PDV o abre de resources/comunicador
   extraResources:
     - from: resources/comunicador/win
@@ -81,6 +87,8 @@ linux:
     - out/**/*
     - package.json
     - "!node_modules/better-sqlite3/prebuilds/win32*"
+    - "!node_modules/@serialport/bindings-cpp/prebuilds/{android,darwin,win32,linux-arm}*/**"
+    - "!node_modules/@serialport/bindings-cpp/prebuilds/linux-x64/*musl*"
   extraResources:
     - from: resources/comunicador/linux
       to: comunicador

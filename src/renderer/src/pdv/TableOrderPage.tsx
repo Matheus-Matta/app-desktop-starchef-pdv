@@ -9,6 +9,7 @@ import type { Product, TableOrderView } from "../../../shared/ipc.ts";
 import { brl, formatQty, parseQty } from "../../../shared/money.ts";
 import { configure, type ItemOptions, netOf, type SaleItem } from "../../../shared/sale.ts";
 import { keyOf } from "../lib/pdvShortcuts.ts";
+import { useStable } from "../lib/stable.ts";
 import { Button, cx, Dialog, Empty, Input, Kbd, Tag } from "../ui";
 import { ApprovalDialog } from "./Dialogs.tsx";
 import { OptionsDialog } from "./OptionsDialog.tsx";
@@ -99,6 +100,8 @@ export function TableOrderPage({ view, stamp, onView, onPay, onBack }: Props) {
   /** O texto do campo agora (a busca de um nome espera os cartões: o operador pode ter digitado outro no meio). */
   const typed = useRef(product);
   typed.current = product;
+  // O mesmo `onPick` sempre (a grade é memo); antes do retorno sem mesa, como todo hook.
+  const onCard = useStable((p: Product) => void once(() => choose(p)));
   if (!view) return <Dialog open={false} title="Mesa" onClose={onBack}>{null}</Dialog>;
   const id = view.table.id, sale = view.sale, items = sale.items.filter((i) => !i.cancelled);
   const sentQty = (i: SaleItem) => sale.kitchen?.[i.id] ?? 0;
@@ -190,7 +193,7 @@ export function TableOrderPage({ view, stamp, onView, onPay, onBack }: Props) {
               <Input ref={qtyInput} aria-label="Quantidade da mesa" disabled={locked} placeholder="Qtd / kg" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} onKeyDown={enter} />
               <Button loading={busy} disabled={locked} onClick={() => void submitProduct()}>Lançar</Button>
             </div>
-            <ProductGrid ref={grid} text={product.trim()} step={NO_STEP} stamp={stamp} onPick={(p) => void once(() => choose(p))} />
+            <ProductGrid ref={grid} text={product.trim()} step={NO_STEP} stamp={stamp} onPick={onCard} />
           </div>
           <aside aria-label="Itens da mesa" className="flex w-[340px] shrink-0 flex-col border-l border-line bg-sunken/40 xl:w-[400px]">
             <div className="flex shrink-0 flex-col gap-2 border-b border-line-subtle px-3 py-2.5">

@@ -15,6 +15,7 @@ import { QuickScaleMachine } from "../../../shared/quickScale.ts";
 import { configure, type ItemOptions } from "../../../shared/sale.ts";
 import type { WeighEvent } from "../../../shared/scale.ts";
 import { Button, cx, Dialog, Input, Kbd } from "../ui";
+import { useStable } from "../lib/stable.ts";
 import { OptionsDialog } from "./OptionsDialog.tsx";
 import ProductGrid from "./ProductGrid.tsx";
 
@@ -129,6 +130,9 @@ export function QuickScalePage({ open, onClose, say, status, scaleOnly = false }
       if (alive) session.current = r.data;
       return r.data;
     }).catch(() => null));
+    // O relógio anda a cada 250 ms, mas só redesenha quando algo na tela muda (o segundo da contagem, a etapa): a estação
+    // fica aberta o dia todo, e redesenhar a página inteira 4 vezes por segundo pesava num PC de caixa fraco.
+    let shown = "";
     const clock = setInterval(() => {
       const m = machine.current, now = Date.now();
       if (m?.tick(now)) { beep(false); setCode(""); dropExtras(); }
@@ -140,7 +144,8 @@ export function QuickScalePage({ open, onClose, say, status, scaleOnly = false }
         askedAt.current = now;
         void window.starchef.scale.request(session.current).catch(() => undefined);
       }
-      refresh();
+      const seen = `${m?.state}|${m?.remaining(now)}|${m?.holding}|${m?.weighing?.id}|${m?.message}`;
+      if (seen !== shown) { shown = seen; refresh(); }
     }, 250);
     // Leitor serial e leitor que cola na área de transferência: o cartão também chega por eles.
     const offSerial = window.starchef.barcode.onSerial((c) => { if (alive) scanned(c); });
@@ -206,6 +211,8 @@ export function QuickScalePage({ open, onClose, say, status, scaleOnly = false }
     if (p.variations.length || p.addons.length) setChoosing(p);
     else addExtra(p, null);
   };
+  /** O mesmo `onPick` sempre: a grade (memo) não se redesenha a cada mudança da estação. */
+  const onPick = useStable(pick);
   const changeQty = (key: string, delta: number) => setExtras((list) => list.flatMap((x) => (x.key !== key ? [x] : x.quantity + delta <= 0 ? [] : [{ ...x, quantity: Math.min(99, x.quantity + delta) }])));
   const toggleCatalog = () => setShowCatalog((v) => { localStorage.setItem(CATALOG_KEY, v ? "0" : "1"); return !v; });
 
@@ -407,7 +414,7 @@ export function QuickScalePage({ open, onClose, say, status, scaleOnly = false }
               <Input aria-label="Buscar extra" placeholder="Buscar bebida, sobremesa…" value={search} autoComplete="off" onChange={(e) => setSearch(e.target.value.slice(0, 60))}
                 onKeyDown={(e) => { if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); if (e.key === "Escape") setSearch(""); input.current?.focus(); } }} className="h-9 max-w-[260px] text-[13px]" />
             )} body="flex min-h-0 flex-1 flex-col p-3">
-              <ProductGrid text={search.trim()} step={NO_STEP} stamp={null} onPick={pick} />
+              <ProductGrid text={search.trim()} step={NO_STEP} stamp={null} onPick={onPick} />
             </Panel>
           )}
 
