@@ -162,6 +162,11 @@ function OpeningLock({ opening, hasPassword, managerOnly, onDone, onMore, onSync
 }
 const IN_MORE = new Set<unknown>(["hardware", "kitchen", "fiscal", "sync", "report", "more", "update", "quickScale"]);
 
+/** Valor já aplicado no campo do diálogo ("12,50"); sem valor, campo vazio. */
+const moneyField = (cents?: number) => (cents ? (cents / 100).toFixed(2).replace(".", ",") : "");
+/** Vazio vale 0: confirmar o campo apagado tira o desconto ou o acréscimo. */
+const moneyOf = (text: string) => (text.trim() === "" ? 0 : parseMoney(text));
+
 const FEEDBACK_TONE = { info: "text-muted", success: "text-success-text", warning: "text-warning-text", danger: "text-danger-text" } as const;
 
 function Clock() {
@@ -587,6 +592,17 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
   const onRail = (a: RailAction) => ((ret.current = null), a === "sale" || a === "products" ? show(a) : setDlg(a === "service" ? "customers" : a));
 
   const NUM_ERR = "Valor inválido.";
+  // Desconto e acréscimo do item: o campo abre com o valor aplicado; 0 (ou vazio) tira.
+  const setDiscount = (c: number) => {
+    if (!target) return NUM_ERR;
+    if (c === target.discountCents) return null;
+    return pdv.apply((s) => S.setDiscount(s, target.id, c), c ? (target.discountCents ? "Desconto alterado." : "Desconto aplicado.") : "Desconto removido.", discountUndo(target.id));
+  };
+  const setSurcharge = (c: number) => {
+    if (!target) return NUM_ERR;
+    if (c === target.surchargeCents) return null;
+    return pdv.apply((s) => S.setSurcharge(s, target.id, c), c ? (target.surchargeCents ? "Acréscimo alterado." : "Acréscimo aplicado.") : "Acréscimo removido.");
+  };
 
   // Funções de identidade fixa para os painéis memorizados (tabela, itens, resumo, grade): sem isso cada tecla do campo de
   // leitura redesenhava a venda inteira (medido: ~3 ms por tecla com 40 itens neste PC; num PC de caixa, 4 a 6 vezes mais).
@@ -782,12 +798,16 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
       <PromptDialog open={dlg === "qty"} title={`Quantidade — item ${target?.seq ?? ""}`} label={target?.unit === "KG" ? "Peso (kg)" : "Quantidade"}
         initial={target ? String(target.qtyMilli / 1000).replace(".", ",") : ""} inputMode="decimal" onClose={close}
         onSubmit={(text) => { const q = parseQty(text); if (!q || !target) return NUM_ERR; return pdv.apply((s) => S.setQuantity(s, target.id, q), "Quantidade alterada."); }} />
-      <PromptDialog open={dlg === "discount"} title={`Desconto — item ${target?.seq ?? ""}`} label="Desconto em R$" hint="Não pode passar do valor do item."
-        initial="" inputMode="decimal" onClose={close}
-        onSubmit={(text) => { const c = parseMoney(text); if (c === null || !target) return NUM_ERR; if (c > S.grossOf(target)) return "Maior que o valor do item."; return pdv.apply((s) => S.setDiscount(s, target.id, c), "Desconto aplicado.", discountUndo(target.id)); }} />
+      <PromptDialog open={dlg === "discount"} title={`Desconto — item ${target?.seq ?? ""}`} label="Desconto em R$"
+        hint={target?.discountCents ? "Altere o valor, ou deixe 0 para tirar o desconto." : "Não pode passar do valor do item."}
+        initial={moneyField(target?.discountCents)} inputMode="decimal" onClose={close}
+        onRemove={target?.discountCents ? () => setDiscount(0) : undefined} removeLabel="Remover desconto"
+        onSubmit={(text) => { const c = moneyOf(text); if (c === null || !target) return NUM_ERR; if (c > S.grossOf(target)) return "Maior que o valor do item."; return setDiscount(c); }} />
       <PromptDialog open={dlg === "surcharge"} title={`Acréscimo — item ${target?.seq ?? ""}`} label="Acréscimo em R$"
-        initial="" inputMode="decimal" onClose={close}
-        onSubmit={(text) => { const c = parseMoney(text); if (c === null || !target) return NUM_ERR; return pdv.apply((s) => S.setSurcharge(s, target.id, c), "Acréscimo aplicado."); }} />
+        hint={target?.surchargeCents ? "Altere o valor, ou deixe 0 para tirar o acréscimo." : undefined}
+        initial={moneyField(target?.surchargeCents)} inputMode="decimal" onClose={close}
+        onRemove={target?.surchargeCents ? () => setSurcharge(0) : undefined} removeLabel="Remover acréscimo"
+        onSubmit={(text) => { const c = moneyOf(text); if (c === null || !target) return NUM_ERR; return setSurcharge(c); }} />
       <PromptDialog open={dlg === "document"} title="CPF/CNPJ na nota" label="CPF ou CNPJ" hint="Deixe em branco para remover." inputMode="text"
         initial={sale.document ?? ""} onClose={close}
         onSubmit={(text) => {

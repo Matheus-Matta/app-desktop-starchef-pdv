@@ -5,10 +5,13 @@ import { brl } from "../../../shared/money.ts";
 import { type PayMethod, type Sale, totals } from "../../../shared/sale.ts";
 import { Button, cx, Dialog, Input, Kbd, Table } from "../ui";
 
-/** Pergunta de um único valor. `onSubmit` devolve texto de erro (fica aberto) ou null (fecha). */
-export function PromptDialog({ open, title, label, hint, initial = "", inputMode, onSubmit, onClose }: {
+/**
+ * Pergunta de um único valor. `onSubmit` devolve texto de erro (fica aberto) ou null (fecha). `onRemove` põe no rodapé
+ * um botão rápido para tirar o que já está aplicado (o desconto ou o acréscimo do item), com o mesmo retorno.
+ */
+export function PromptDialog({ open, title, label, hint, initial = "", inputMode, onSubmit, onRemove, removeLabel = "Remover", onClose }: {
   open: boolean; title: string; label: string; hint?: ReactNode; initial?: string; inputMode?: "decimal" | "numeric" | "text";
-  onSubmit: (text: string) => string | null; onClose: () => void;
+  onSubmit: (text: string) => string | null; onRemove?: () => string | null; removeLabel?: string; onClose: () => void;
 }) {
   const [text, setText] = useState(initial);
   const [error, setError] = useState<string | null>(null);
@@ -17,12 +20,19 @@ export function PromptDialog({ open, title, label, hint, initial = "", inputMode
     const err = onSubmit(text);
     if (err) setError(err); else onClose();
   };
+  const remove = () => {
+    const err = onRemove?.() ?? null;
+    if (err) setError(err); else onClose();
+  };
   return (
     <Dialog open={open} title={title} onClose={onClose} width={380}
-      footer={<><Button variant="secondary" onClick={onClose}>Cancelar <Kbd>Esc</Kbd></Button><Button onClick={submit}>Confirmar <Kbd>Enter</Kbd></Button></>}>
+      footer={<>
+        {onRemove && <Button variant="ghost" icon="pi pi-trash" className="mr-auto text-danger-text" onClick={remove}>{removeLabel}</Button>}
+        <Button variant="secondary" onClick={onClose}>Cancelar <Kbd>Esc</Kbd></Button><Button onClick={submit}>Confirmar <Kbd>Enter</Kbd></Button>
+      </>}>
       <label className="flex flex-col gap-1">
         <span className="label">{label}</span>
-        <Input autoFocus value={text} inputMode={inputMode} invalid={!!error} autoComplete="off"
+        <Input autoFocus value={text} inputMode={inputMode} invalid={!!error} autoComplete="off" onFocus={(e) => e.currentTarget.select()}
           onChange={(e) => { setText(e.target.value); setError(null); }}
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } }} />
         {error ? <small role="alert" className="text-[12px] font-semibold text-danger-text">{error}</small>

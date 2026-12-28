@@ -401,6 +401,39 @@ try {
     await app.key("Enter");
     await total("18,50");
   });
+  await step("desconto e acréscimo do item abrem com o valor aplicado: editar, 0 ou o botão remover tiram", async () => {
+    const field = () => app.js("document.querySelector('[data-dialog] input').value");
+    const removeBtn = (label) => app.js(`(() => { const b = [...document.querySelectorAll('[data-dialog] button')].find((b) => b.textContent.includes('${label}')); if (!b) return 'sem botão'; b.click(); return 'ok'; })()`);
+    await app.key("d", 2, 68);
+    await app.until("/^Desconto — item/.test(document.querySelector('[data-dialog] h2')?.textContent ?? '')", "desconto de novo");
+    assert.equal(await field(), "1,00", "abre com o desconto aplicado");
+    await app.type("2,50"); // o valor vem selecionado: digitar troca
+    await app.key("Enter");
+    await total("17,00");
+    await app.key("d", 2, 68);
+    assert.equal(await field(), "2,50");
+    assert.notEqual(await removeBtn("Remover desconto"), "sem botão");
+    await total("19,50");
+    await app.key("d", 2, 68);
+    assert.equal(await field(), "", "sem desconto, campo vazio");
+    assert.equal(await removeBtn("Remover desconto"), "sem botão", "nada a remover");
+    await app.key("Escape");
+    await app.key("D", 10, 68); // Ctrl+Shift+D: acréscimo
+    await app.until("/^Acréscimo — item/.test(document.querySelector('[data-dialog] h2')?.textContent ?? '')", "acréscimo");
+    await app.type("1,50");
+    await app.key("Enter");
+    await total("21,00");
+    await app.key("D", 10, 68);
+    assert.equal(await field(), "1,50", "abre com o acréscimo aplicado");
+    await app.type("0");
+    await app.key("Enter");
+    await total("19,50");
+    assert.match(await app.footer(), /Acréscimo removido/);
+    await app.key("d", 2, 68); // volta o desconto de R$ 1,00 que os passos seguintes contam
+    await app.type("1,00");
+    await app.key("Enter");
+    await total("18,50");
+  });
   await step("pesagem passiva: peso ao vivo, instável não confirma, estável confirma", async () => {
     await configure(false);
     await app.scan("301");
