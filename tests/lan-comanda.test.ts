@@ -97,7 +97,11 @@ test("comanda fechada no StarChef por outro caminho (app do garçom): o item som
   r.h.raw.prepare("UPDATE lan_events SET received_at='2026-12-19T10:00:00.000Z' WHERE item='prato'").run();
   // o garçom fechou a 150 pelo app: o StarChef não lista mais o prato
   r.b.server = [];
-  await C.commandItems(r.c, ID);
+  // já na leitura que percebeu: sem o prato e sem pedir reserva (o aviso ao grupo só sai na próxima captura, até 2 s
+  // depois, e a tela aberta não relê: o prato pago ficava ali "de um colega" e a reserva o levaria de novo)
+  const d = await C.commandItems(r.c, ID);
+  assert.deepEqual(d.items, [], "o prato fechado no StarChef não volta pela rede");
+  assert.equal(d.command.hold, undefined);
   const me = identityFrom("b-pdv02", newIdentityPem());
   const told = publishCloudClosed(r.h, me);
   assert.deepEqual(told.map((e) => [e.type, e.item, e.state]), [["void", "prato", "cloud"]], "o grupo é avisado");

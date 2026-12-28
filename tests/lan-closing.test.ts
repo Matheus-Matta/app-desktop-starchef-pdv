@@ -252,3 +252,14 @@ test("comandas reservadas por este caixa e sem desfecho (para avisar ao sair do 
   await C.finish(s.boxes.pdv03.h, s.net("pdv03"), CMD, (r as { slot: number }).slot, { released: "op" });
   assert.equal(C.heldBy(s.boxes.pdv03.h, "pdv03"), 0);
 });
+
+test("o item que este caixa acabou de ver fechado no StarChef não entra na reserva, mesmo antes de o aviso sair ao grupo", async () => {
+  const s = store();
+  s.launch("pdv01", "prato", 5194, ["pdv02", "pdv03"]);
+  s.launch("pdv01", "suco", 900, ["pdv02", "pdv03"]);
+  // a leitura do StarChef no PDV 03 não trouxe o prato (pago sem internet em outro caixa): anotado para avisar na próxima captura
+  s.boxes.pdv03.h.raw.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('lan.cloudclosed',?,'')").run(JSON.stringify([{ command: CMD, item: "prato" }]));
+  const r = await s.reserve("pdv03");
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.deepEqual((r as { items: LanEvent[] }).items.map((e) => e.item), ["suco"], "o prato pago não é cobrado de novo");
+});

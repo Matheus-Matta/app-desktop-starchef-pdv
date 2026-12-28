@@ -23,7 +23,7 @@
  */
 import type { Handle } from "../database/index.ts";
 import { nowIso } from "../services/common.ts";
-import { type LanEvent, prunedSlots } from "./store.ts";
+import { closedInCloud, type LanEvent, prunedSlots } from "./store.ts";
 
 /** O grupo: quem são os membros e como perguntar a cada um (o próprio caixa responde direto, sem rede). */
 export type Net = {
@@ -361,10 +361,10 @@ export async function reserve(h: Handle, net: Net, command: string, attempt: str
     const r = await decide(h, net, `res:${command}:${k}`, (promises) => {
       const events = promises.flatMap((p) => p.events ?? []);
       accept(events);
-      const paid = paidItems(h, command);
+      const paid = paidItems(h, command), closed = closedInCloud(h, command);
       const voids = new Set(events.filter((e) => e.type === "void").map((e) => e.item));
       const seen = new Map<string, { origin: string; seq: number; item: string }>();
-      for (const e of events) if (e.type === "items" && !voids.has(e.item) && !paid.has(e.item)) seen.set(e.item, { origin: e.origin, seq: e.seq, item: e.item });
+      for (const e of events) if (e.type === "items" && !voids.has(e.item) && !paid.has(e.item) && !closed.has(e.item)) seen.set(e.item, { origin: e.origin, seq: e.seq, item: e.item });
       return { holder: net.self, attempt, at: nowIso(), items: [...seen.values()] } satisfies Reservation;
     });
     if (!("decided" in r)) return { ok: false, reason: r.fail === "quorum" ? quorum : "outro caixa está reservando esta comanda agora; tente de novo" };

@@ -279,6 +279,16 @@ export function cloudClosed(h: Handle, command: string, fetched: Set<string>, st
   put(h, "lan.cloudclosed", JSON.stringify(list.slice(-500)));
 }
 
+/**
+ * Os itens desta comanda que ESTE caixa já viu fechados no StarChef e ainda vai avisar ao grupo (`publishCloudClosed`, na
+ * próxima captura). Contam como fechados desde já: senão a leitura que percebeu mostrava o item de volta "de um colega",
+ * pedindo reserva, e a reserva feita antes do aviso o levaria para ser cobrado de novo.
+ */
+export function closedInCloud(h: Handle, command: string): Set<string> {
+  const raw = h.raw.open ? setting(h, "lan.cloudclosed") : null;
+  try { return new Set((raw ? (JSON.parse(raw) as { command: string; item: string }[]) : []).filter((x) => x.command === command).map((x) => x.item)); } catch { return new Set(); }
+}
+
 /** Avisa o grupo (eventos assinados por este caixa, como um cancelamento) dos itens fechados na nuvem. */
 export function publishCloudClosed(h: Handle, me: { id: string; key: KeyObject }): LanEvent[] {
   const raw = h.raw.open ? setting(h, "lan.cloudclosed") : null;

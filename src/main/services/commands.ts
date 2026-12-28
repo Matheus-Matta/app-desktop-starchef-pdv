@@ -15,7 +15,7 @@ import type { Handle } from "../database/index.ts";
 import { saleBody } from "../sync/body.ts";
 import { audit, DomainError, enqueue, nowIso, type Q } from "./common.ts";
 import { loadPeers } from "../lan/peers.ts";
-import { cloudClosed, type PeerItem, peerItems, selfOf, voidedByPeers } from "../lan/store.ts";
+import { closedInCloud, cloudClosed, type PeerItem, peerItems, selfOf, voidedByPeers } from "../lan/store.ts";
 import { confirmedHere, holderOf, lastPaidAt, paidItems } from "../lan/closing.ts";
 
 export type Ctx = { h: Handle; api: ApiClient; operatorId: string; restaurantId: string };
@@ -338,7 +338,8 @@ function lanState(h: Handle, items: CommandItem[]): CommandItem[] {
 function withPeers(h: Handle, key: string, command: Command, raw: CommandItem[]): { command: Command; items: CommandItem[] } {
   const items = lanState(h, raw);
   const gone = voidedByPeers(h, key), paid = paidItems(h, key), known = new Set(items.map((i) => i.id)), lateAt = lastPaidAt(h, key);
-  const unseen = peerItems(h, key).filter((p) => !known.has(p.id) && !paid.has(p.id));
+  // e o que esta leitura acabou de ver fechado no StarChef (o aviso ao grupo sai na próxima captura)
+  const closed = closedInCloud(h, key), unseen = peerItems(h, key).filter((p) => !known.has(p.id) && !paid.has(p.id) && !closed.has(p.id));
   // lançado antes do pagamento da vez anterior e fora dela: conferir (não é do próximo cliente do cartão)
   const late = new Set(unseen.filter((p) => lateAt && p.at <= lateAt).map((p) => p.id));
   let list = [...items.filter((i) => !gone.has(i.id) && !paid.has(i.id)), ...unseen.map((p) => ({ ...fromPeer(h, p), ...(late.has(p.id) ? { late: true } : {}) }))];
