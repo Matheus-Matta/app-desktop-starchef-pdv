@@ -8,7 +8,7 @@
  * PDV foi fechado à força e ele ficou segurando a porta) e de reabrir quando cai (no máximo 5 vezes por minuto).
  * Porta: 8031 (a 8030 é a do Comunicador instalado à parte, que pode continuar existindo); ocupada, a próxima livre.
  */
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -59,17 +59,18 @@ export function portFree(port: number, host = "127.0.0.1"): Promise<boolean> {
   });
 }
 
-/** O PID ainda é um processo com este executável? (o PID pode ter sido reaproveitado) */
-function sameImage(pid: number, name: string): boolean {
-  try {
-    if (process.platform === "win32") {
-      return execFileSync("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { encoding: "utf8", windowsHide: true }).toLowerCase().includes(`"${name.toLowerCase()}"`);
-    }
-    const cmd = readFileSync(`/proc/${pid}/comm`, "utf8").trim();
-    return name.startsWith(cmd);
-  } catch {
-    return false;
+/**
+ * O PID ainda é um processo com este executável? (o PID pode ter sido reaproveitado) No Windows pelo tasklist, sem
+ * esperar parado: síncrono, ele segurava o processo principal (a tela e o caixa) de 0,2 s a 0,5 s na abertura.
+ */
+function sameImage(pid: number, name: string): Promise<boolean> {
+  if (process.platform !== "win32") {
+    try { return Promise.resolve(name.startsWith(readFileSync(`/proc/${pid}/comm`, "utf8").trim())); } catch { return Promise.resolve(false); }
   }
+  return new Promise((resolve) => {
+    execFile("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { encoding: "utf8", windowsHide: true, timeout: 10_000 },
+      (e, out) => resolve(!e && out.toLowerCase().includes(`"${name.toLowerCase()}"`)));
+  });
 }
 
 export type ManagedOptions = {
@@ -156,7 +157,7 @@ export class ManagedCommunicator {
     try { pid = Number(readFileSync(this.pidFile, "utf8")); } catch { return; }
     rmSync(this.pidFile, { force: true });
     const name = basename(this.o.exe);
-    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || !sameImage(pid, name)) return;
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || !(await sameImage(pid, name))) return;
     this.record(`--- encerrando o comunicador anterior que ficou aberto (PID ${pid}) ---`);
     try { process.kill(pid); } catch { return; }
     // Espera ele sair sem abrir o tasklist a cada volta (síncrono: segurava a abertura do PDV até 5 s). O PID já foi
