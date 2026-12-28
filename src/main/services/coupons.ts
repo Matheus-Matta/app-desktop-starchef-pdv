@@ -71,9 +71,14 @@ export async function suggestCoupons(c: Ctx, text: unknown): Promise<CouponSugge
   const now = Date.now();
   // só o que pode valer agora: vencido, esgotado ou de entrega grátis (a venda do caixa não cobra frete) só dava recusa no toque
   const usable = (x: SavedCoupon) => x.enabled && x.kind !== "free_delivery" && !(x.startsAt && now < Date.parse(x.startsAt)) && !(x.endsAt && now > Date.parse(x.endsAt)) && !(x.remaining !== null && x.remaining <= 0);
-  // o texto primeiro: os usos restantes são uma consulta por cupom, e a lista guardada chega a 5 mil (a cada tecla)
-  return saved(c).filter((x) => !q || x.code.includes(q) || x.name.toUpperCase().includes(q)).map((x) => left(c, x)).filter(usable)
-    .sort((a, b) => b.uses - a.uses).slice(0, 5).map((x) => ({ code: x.code, name: x.name }));
+  // o texto e as regras baratas primeiro, já na ordem; os usos restantes (uma consulta por cupom) só até achar os 5: com o
+  // campo vazio a lista guardada inteira (até 5 mil) batia, e cada abertura do cupom consultava todos
+  const out: CouponSuggestion[] = [];
+  for (const x of saved(c).filter((x) => (!q || x.code.includes(q) || x.name.toUpperCase().includes(q)) && usable(x)).sort((a, b) => b.uses - a.uses)) {
+    if (usable(left(c, x))) out.push({ code: x.code, name: x.name });
+    if (out.length === 5) break;
+  }
+  return out;
 }
 
 const when = (iso: string) => new Date(iso).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
