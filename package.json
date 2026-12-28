@@ -23,6 +23,10 @@
     "test:e2e:3pdv": "electron-vite build && node --no-warnings tests/e2e/operacao-3pdv.e2e.mjs",
     "test:e2e:sync": "electron-vite build && node --no-warnings tests/e2e/sync-offline.e2e.mjs",
     "test:e2e:aviso": "electron-vite build && node --no-warnings tests/e2e/aviso-banco.e2e.mjs",
+    "test:e2e:rede": "node --no-warnings tests/e2e/rede-processos.e2e.mjs",
+    "test:e2e:tela": "electron-vite build && node --no-warnings tests/e2e/tela-morre.e2e.mjs",
+    "test:e2e:fonte": "node --no-warnings tests/e2e/comunicador-fonte.e2e.mjs",
+    "test:nota:real": "node --no-warnings tests/e2e/nota-real.e2e.mjs",
     "comunicador": "node scripts/comunicador.mjs",
     "dist": "npm run build && node scripts/instalador.mjs"
   },
@@ -53,6 +57,11 @@
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "7.8.6"
+    }
   },
   "author": "StarChef"
 }
