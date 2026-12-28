@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { gunzipSync } from "node:zlib";
 
 import { open } from "../src/main/database/index.ts";
 import { dailyBackup, KEEP, prune } from "../src/main/database/maintenance.ts";
@@ -51,16 +52,25 @@ test("retenção: caixa aberto não perde nada; pendência parada segura só o q
   t.end();
 });
 
-test("cópia diária: uma por dia, abre íntegra com os dados, mantém só as últimas", async () => {
+test("cópia diária: uma por dia, abre íntegra com os dados, mantém só as últimas; as anteriores à de hoje ficam compactadas", async () => {
   const s = store(), dir = join(s.dir, "backups");
   for (let i = 1; i <= KEEP.daily + 3; i++) assert.ok(await dailyBackup(s.h, new Date(2026, 0, i)));
   assert.equal(await dailyBackup(s.h, new Date(2026, 0, KEEP.daily + 3)), null);
   const files = readdirSync(dir).sort();
   assert.equal(files.length, KEEP.daily);
-  assert.equal(files.at(-1), "diario-2026-01-10.sqlite");
+  assert.equal(files.at(-1), "diario-2026-01-10.sqlite", "a de hoje: banco pronto para abrir");
+  assert.deepEqual(files.slice(0, -1), Array.from({ length: KEEP.daily - 1 }, (_, i) => `diario-2026-01-${String(i + 4).padStart(2, "0")}.sqlite.gz`), "as anteriores: compactadas");
+  const plain = statSync(join(dir, files.at(-1)!)).size;
+  assert.ok(statSync(join(dir, files[0]!)).size < plain / 2, "a compactada ocupa bem menos");
   const copy = open(join(dir, files.at(-1)!));
   assert.equal((copy.raw.prepare("SELECT count(*) n FROM sales").get() as { n: number }).n, 1);
   copy.raw.close();
+  // a compactada, descompactada, é o mesmo banco íntegro
+  writeFileSync(join(s.dir, "volta.sqlite"), gunzipSync(readFileSync(join(dir, files[0]!))));
+  const back = open(join(s.dir, "volta.sqlite"));
+  assert.equal((back.raw.prepare("PRAGMA integrity_check").get() as { integrity_check: string }).integrity_check, "ok");
+  assert.equal((back.raw.prepare("SELECT count(*) n FROM sales").get() as { n: number }).n, 1);
+  back.raw.close();
   s.end();
 });
 

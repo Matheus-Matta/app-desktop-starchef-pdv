@@ -2,12 +2,15 @@
  * Retenção e cópia de segurança. Venda, caixa, auditoria, nota e XML NUNCA são apagados aqui (guarda fiscal de anos).
  * Só sai o que é técnico e já cumpriu o papel: corpo de evento confirmado pelo StarChef e cupom de cozinha impresso.
  */
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { createGzip } from "node:zlib";
 
 import type { Handle } from "./index.ts";
 
-const DAY = 86_400_000, DAILY = /^diario-(\d{4}-\d{2}-\d{2})\.sqlite$/;
+/** A cópia do dia: a mais nova fica como banco pronto para abrir; as anteriores, compactadas (`.sqlite.gz`). */
+const DAY = 86_400_000, DAILY = /^diario-(\d{4}-\d{2}-\d{2})\.sqlite(\.gz)?$/, PLAIN = /^diario-\d{4}-\d{2}-\d{2}\.sqlite$/;
 export const KEEP = { outboxDays: 90, kitchenDays: 30, daily: 7, migration: 5 };
 
 export function prune(h: Handle, now = Date.now()): { events: number; tickets: number } {
@@ -45,11 +48,27 @@ async function copyOfDay(h: Handle, now: Date): Promise<string | null> {
   const part = join(dir, "diario.part");
   rmSync(part, { force: true });
   await h.raw.backup(part);
-  const { renameSync } = await import("node:fs");
   renameSync(part, file); // nome definitivo só com a cópia completa
+  // Só os últimos `KEEP.daily` dias (compactados ou não). A de hoje fica como banco, pronta para recuperar; as anteriores
+  // viram .gz (de 4 a 6 vezes menores): sete cópias inteiras de um banco de um ano passavam de 5 GB no disco do caixa.
+  const days = readdirSync(dir).filter((x) => DAILY.test(x)).sort();
+  const keep = new Set([...new Set(days.map((x) => x.slice(7, 17)))].slice(-KEEP.daily));
+  for (const f of days.filter((x) => !keep.has(x.slice(7, 17)))) rmSync(join(dir, f), { force: true });
+  for (const f of days.filter((x) => keep.has(x.slice(7, 17)) && PLAIN.test(x) && x !== `diario-${day}.sqlite`)) await compress(join(dir, f));
   const names = readdirSync(dir);
-  for (const f of names.filter((x) => DAILY.test(x)).sort().slice(0, -KEEP.daily)) rmSync(join(dir, f), { force: true });
   const old = names.filter((x) => x.endsWith(".bak")).sort((a, b) => statSync(join(dir, a)).mtimeMs - statSync(join(dir, b)).mtimeMs);
   for (const f of old.slice(0, -KEEP.migration)) rmSync(join(dir, f), { force: true });
   return file;
+}
+
+/** `x.sqlite` → `x.sqlite.gz`, sem travar o processo (zlib em outra thread). O original só sai com o .gz completo. */
+async function compress(file: string) {
+  const part = `${file}.gz.part`;
+  try {
+    await pipeline(createReadStream(file), createGzip({ level: 6 }), createWriteStream(part));
+    renameSync(part, `${file}.gz`);
+    rmSync(file, { force: true });
+  } catch {
+    rmSync(part, { force: true }); // sem espaço ou arquivo preso: a cópia fica inteira, tenta de novo amanhã
+  }
 }

@@ -11,7 +11,9 @@
 
 Os dados ficam em `%APPDATA%` e não são apagados ao desinstalar. Antes de cada mudança de banco e uma vez por dia é feita uma cópia em `backups`, na pasta da loja.
 
-**Recuperar uma cópia:** feche o app; na pasta da loja, guarde à parte `starchef.sqlite`, `-wal` e `-shm`; copie o `diario-AAAA-MM-DD.sqlite` como `starchef.sqlite` e abra. Vendas e **números de nota** posteriores à cópia somem daqui: antes de vender, confira em F8 › Nota fiscal se o próximo número é maior que o último emitido.
+Ficam as cópias dos últimos 7 dias: a mais nova como `diario-AAAA-MM-DD.sqlite` e as anteriores compactadas (`diario-AAAA-MM-DD.sqlite.gz`, de 4 a 6 vezes menores).
+
+**Recuperar uma cópia:** feche o app; na pasta da loja, guarde à parte `starchef.sqlite`, `-wal` e `-shm`; copie o `diario-AAAA-MM-DD.sqlite` como `starchef.sqlite` e abra. Para uma cópia mais antiga, descompacte antes o `.sqlite.gz` (7-Zip no Windows; `gunzip` no Linux) e use o `.sqlite` que sair dele. Vendas e **números de nota** posteriores à cópia somem daqui: antes de vender, confira em F8 › Nota fiscal se o próximo número é maior que o último emitido.
 
 ## Requer no servidor
 - StarChef v3.2.1 ou mais novo para guardar e cancelar as notas do desktop. Em versão mais antiga a nota espera e o cancelamento é recusado.
