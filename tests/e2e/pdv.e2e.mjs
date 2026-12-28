@@ -120,6 +120,8 @@ const openCashNow = async (value) => {
   await app.until("!document.querySelector('[data-dialog]')", "caixa aberto");
 };
 // A busca do produto é assíncrona (e mais lenta logo depois de recarregar a tela): espera a pesagem abrir em vez de olhar uma vez só.
+// telas carregadas na primeira abertura (lazy): esperam o arquivo chegar
+const shown = (title) => app.until(`document.querySelector('[data-dialog] h2')?.textContent === ${JSON.stringify(title)}`, `abrir ${title}`);
 const weighing = () => app.until("document.querySelector('[data-dialog] h2')?.textContent === 'Pesagem — Buffet por kg'", "abrir a pesagem");
 const inPdv = () => app.until("!!document.querySelector('[role=status]') && !document.querySelector('[role=status]').textContent.includes('Carregando')", "entrar no PDV");
 const files = () => ["vault.bin", "config.json"].map((f) => (existsSync(join(profile, f)) ? readFileSync(join(profile, f)).toString("latin1") : "")).join("");
@@ -649,7 +651,7 @@ try {
     await app.key("Escape");
     await app.key("F8");
     await app.js("[...document.querySelectorAll('[data-dialog] button')].find((b) => b.textContent.includes('Equipamentos')).click()");
-    assert.equal(await app.dialog(), "Equipamentos");
+    await shown("Equipamentos");
     await app.key("d", 2, 68); // Ctrl + D é da venda
     assert.equal(await app.dialog(), "Equipamentos");
     await app.key("F3");
@@ -657,7 +659,7 @@ try {
     await app.key("F4");
     assert.equal(await app.dialog(), "Comandas");
     await app.key("F5");
-    assert.equal(await app.dialog(), "Clientes", "F5 é a página de clientes, não o diálogo da venda");
+    await shown("Clientes"); // F5 é a página de clientes, não o diálogo da venda
     await app.key("F3");
     await app.key("F12");
     assert.equal(await app.dialog(), "Ajuda · Comandas e mesas");
@@ -694,14 +696,14 @@ try {
   await step("tela de equipamentos abre e mostra a configuração salva", async () => {
     await app.key("F8");
     await app.js("[...document.querySelectorAll('[data-dialog] button')].find((b) => b.textContent.includes('Equipamentos')).click()");
-    assert.equal(await app.dialog(), "Equipamentos");
+    await shown("Equipamentos");
     await app.until("document.querySelector('[aria-label=\"Porta da balança\"]')?.value === 'COM9' && !!document.querySelector('[data-origin=custom]')", "porta salva, personalizada");
     await app.key("Escape");
   });
   await step("F8 › Nota fiscal mostra o diagnóstico e Revalidar configuração lista o que conferiu; F8 › Atualização tem a bandeja", async () => {
     await app.key("F8");
     await app.js("[...document.querySelectorAll('[data-dialog] button')].find((b) => b.textContent.includes('Nota fiscal')).click()");
-    assert.equal(await app.dialog(), "Nota fiscal (NFC-e)");
+    await shown("Nota fiscal (NFC-e)");
     await app.until("!!document.querySelector('[data-fiscal-diagnosis]')", "linha de diagnóstico");
     await app.js("[...document.querySelectorAll('[data-fiscal-diagnosis] button')].find((b) => b.textContent.includes('Revalidar')).click()");
     await app.until("document.querySelectorAll('[data-revalidate] li').length >= 2", "o que a revalidação conferiu");

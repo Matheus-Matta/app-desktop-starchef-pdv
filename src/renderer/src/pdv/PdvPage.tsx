@@ -2,7 +2,7 @@
  * Tela do PDV (frente de caixa). Regras de venda ficam em `shared/sale.ts`; aqui só layout e teclado.
  * Em telas estreitas o cabeçalho mostra primeiro o que pede atenção; o resto aparece a partir de 1280 px.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { OrderDetail, Product, SaleSummary, SessionInfo, TerminalSync } from "../../../shared/ipc.ts";
 import { brl, formatQty, parseMoney, parseQty } from "../../../shared/money.ts";
@@ -22,25 +22,28 @@ import Rail, { type RailAction } from "./Rail.tsx";
 import SummaryPanel from "./SummaryPanel.tsx";
 import SaleTable from "./SaleTable.tsx";
 import { CashOpDialog, CashPage } from "./CashDialog.tsx";
-import { CustomersPage } from "./CustomersPage.tsx";
 import { CancelOrderDialog } from "./CancelOrder.tsx";
 import { OrderEditor } from "./OrderEditor.tsx";
 import { HelpDialog } from "./HelpDialog.tsx";
 import { ApprovalDialog, ConfirmDialog, DanfeQuestionDialog, PromptDialog, RecoverDialog, SearchDialog } from "./Dialogs.tsx";
-import { FiscalDialog } from "./FiscalDialog.tsx";
-import { OrdersDialog } from "./OrdersDialog.tsx";
 import { OptionsDialog } from "./OptionsDialog.tsx";
 import { CommandsDialog } from "./CommandsDialog.tsx";
-import { KitchenDialog, ReportDialog } from "./KitchenReports.tsx";
-import { QuickScalePage } from "./QuickScalePage.tsx";
 import { ServiceDialog } from "./ServiceDialog.tsx";
-import { SyncDialog } from "./SyncDialog.tsx";
-import { HardwareDialog } from "./HardwareDialog.tsx";
 import { UpdateDialog } from "./UpdateDialog.tsx";
 import { printNote } from "./printNote.ts";
 import { usePdv } from "./usePdv.ts";
 import { WeighDialog } from "./WeighDialog.tsx";
 import logo from "../assets/logo.png";
+
+// Telas de uso eventual: carregadas só na primeira vez que abrem (a abertura do PDV fica mais leve)
+const CustomersPage = lazy(() => import("./CustomersPage.tsx").then((m) => ({ default: m.CustomersPage })));
+const FiscalDialog = lazy(() => import("./FiscalDialog.tsx").then((m) => ({ default: m.FiscalDialog })));
+const OrdersDialog = lazy(() => import("./OrdersDialog.tsx").then((m) => ({ default: m.OrdersDialog })));
+const KitchenDialog = lazy(() => import("./KitchenReports.tsx").then((m) => ({ default: m.KitchenDialog })));
+const ReportDialog = lazy(() => import("./KitchenReports.tsx").then((m) => ({ default: m.ReportDialog })));
+const QuickScalePage = lazy(() => import("./QuickScalePage.tsx").then((m) => ({ default: m.QuickScalePage })));
+const SyncDialog = lazy(() => import("./SyncDialog.tsx").then((m) => ({ default: m.SyncDialog })));
+const HardwareDialog = lazy(() => import("./HardwareDialog.tsx").then((m) => ({ default: m.HardwareDialog })));
 
 type Dlg = null | "customers" | "help" | "search" | "document" | "qty" | "discount" | "approveDiscount" | "openCash" | "surcharge" | "pay" | "recover" | "cancelSale" | "cash" | "hardware" | "fiscal" | "sync" | "commands" | "tables" | "cancelItem" | "orders" | "service" | "kitchen" | "report" | "more" | "update" | "exit" | "quickScale" | { weight: Product; options?: S.ItemOptions } | { manual: Product; options?: S.ItemOptions } | { options: Product; qtyMilli?: number; itemId?: string; current?: S.ItemOptions | null };
 
@@ -772,11 +775,11 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
           onCancel={() => editing.sale && setCancelling(editing.sale)} />}
         <CancelOrderDialog sale={cancelling} needPassword={!session.cancelFree} noPassword={!session.cashPassword} onClose={() => setCancelling(null)} onDone={(m) => { pdv.say("success", m); setEditing(null); void pdv.refresh(); }} />
         <ServiceDialog open={dlg === "service"} service={sale.service ?? null} onClose={close} onPick={(x) => pdv.apply((s) => S.setService(s, x), x ? "Cliente definido." : "Cliente retirado.")} />
-        <OrdersDialog open={dlg === "orders"} needPassword={!session.cancelFree} noPassword={!session.cashPassword} drafts={pdv.parked} onDraft={(id) => { if (sale.items.length > 0) return pdv.say("warning", "Guarde (Ctrl + G) ou finalize a venda atual antes de abrir o rascunho."); pdv.recover(id); show("sale"); }} onClose={close} onDone={(m) => { pdv.say("success", m); void pdv.refresh(); }}
-          onEdit={(order, s) => { ret.current = null; setDlg(null); setView("sale"); setEditError(null); setEditing({ order, sale: s }); }} />
-        <KitchenDialog open={dlg === "kitchen"} onClose={close} />
-        <ReportDialog open={dlg === "report"} onClose={close} />
-        <QuickScalePage open={station} onClose={session.scaleOnly ? () => setAskExit(true) : close} say={pdv.say} scaleOnly={session.scaleOnly} status={station && (
+        {dlg === "orders" && <Suspense fallback={null}><OrdersDialog open needPassword={!session.cancelFree} noPassword={!session.cashPassword} drafts={pdv.parked} onDraft={(id) => { if (sale.items.length > 0) return pdv.say("warning", "Guarde (Ctrl + G) ou finalize a venda atual antes de abrir o rascunho."); pdv.recover(id); show("sale"); }} onClose={close} onDone={(m) => { pdv.say("success", m); void pdv.refresh(); }}
+          onEdit={(order, s) => { ret.current = null; setDlg(null); setView("sale"); setEditError(null); setEditing({ order, sale: s }); }} /></Suspense>}
+        {dlg === "kitchen" && <Suspense fallback={null}><KitchenDialog open onClose={close} /></Suspense>}
+        {dlg === "report" && <Suspense fallback={null}><ReportDialog open onClose={close} /></Suspense>}
+        {station && <Suspense fallback={null}><QuickScalePage open onClose={session.scaleOnly ? () => setAskExit(true) : close} say={pdv.say} scaleOnly={session.scaleOnly} status={(
           <div className="ml-auto flex min-w-0 items-center gap-2.5 text-[12.5px]">
             <span role="status" className={cx("min-w-0 max-w-[420px] truncate font-semibold", FEEDBACK_TONE[pdv.feedback.tone])} title={pdv.feedback.text}>{pdv.feedback.text}</span>
             <span className={cx("inline-flex items-center gap-1.5 font-semibold whitespace-nowrap", session.mode === "online" ? "text-success-text" : session.mode === "offline" ? "text-warning-text" : "text-danger-text")}>
@@ -789,14 +792,14 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
               className="grid size-9 place-items-center rounded-lg text-muted hover:bg-hover hover:text-strong"><i className="pi pi-window-maximize" /></button>
             {session.scaleOnly && <Button variant="secondary" size="sm" icon="pi pi-sign-out" onClick={() => setAskExit(true)}>Sair</Button>}
           </div>
-        )} />
-        <SyncDialog open={dlg === "sync"} operatorId={session.userId} onClose={close} />
-        <FiscalDialog open={dlg === "fiscal"} onClose={close} onSaved={(m) => pdv.say("success", m)} />
-        <HardwareDialog open={dlg === "hardware"} link={link} canManage={session.canManageDevices === true} onClose={close}
-          onSaved={(s) => { pdv.setBarcode(s.barcode); pdv.say("success", "Equipamentos salvos."); }} />
+        )} /></Suspense>}
+        {dlg === "sync" && <Suspense fallback={null}><SyncDialog open operatorId={session.userId} onClose={close} /></Suspense>}
+        {dlg === "fiscal" && <Suspense fallback={null}><FiscalDialog open onClose={close} onSaved={(m) => pdv.say("success", m)} /></Suspense>}
+        {dlg === "hardware" && <Suspense fallback={null}><HardwareDialog open link={link} canManage={session.canManageDevices === true} onClose={close}
+          onSaved={(s) => { pdv.setBarcode(s.barcode); pdv.say("success", "Equipamentos salvos."); }} /></Suspense>}
         {dlg === "cash" && <CashPage cash={pdv.cash} operator={session.name} isAdmin={session.isAdmin} needPassword={session.cashPassword} managerOnly={!session.cashPassword && !session.canDiscount} saleInProgress={t.count > 0} onClose={close} onReport={() => go("report")}
           onDone={(message, ok) => { pdv.say(ok === false ? "warning" : "success", message); void pdv.refresh(); }} />}
-        {dlg === "customers" && <CustomersPage onClose={close} onUse={(c) => { pdv.apply((s) => S.setService(s, S.customerService("counter", c, c.addresses.find((a) => a.isDefault))), `Cliente ${c.name} na venda.`); show("sale"); }} />}
+        {dlg === "customers" && <Suspense fallback={null}><CustomersPage onClose={close} onUse={(c) => { pdv.apply((s) => S.setService(s, S.customerService("counter", c, c.addresses.find((a) => a.isDefault))), `Cliente ${c.name} na venda.`); show("sale"); }} /></Suspense>}
         <CashOpDialog op={dlg === "openCash" ? "open" : null} saleInProgress={t.count > 0} needPassword={session.cashPassword} isAdmin={session.isAdmin} managerOnly={!session.cashPassword && !session.canDiscount} onClose={close} onDone={(message) => { pdv.say("success", message); void pdv.refresh(); }} />
         {(dlg === "pay" || behindPay) && <Checkout sale={sale} operator={session.name} onClose={close} onUndo={() => pdv.undo("pay")}
           onAdd={(m, cents, ref, tefId, nonCash) => pdv.apply((s) => S.addPayment(s, m, cents, crypto.randomUUID(), ref, tefId, nonCash), undefined, paymentUndo)}

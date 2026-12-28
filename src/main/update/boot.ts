@@ -1,5 +1,6 @@
 /** Primeira coisa a rodar, antes de carregar banco, serial e o resto: é o que percebe uma versão que não abre. */
 import { spawn } from "node:child_process";
+import module from "node:module";
 import { join } from "node:path";
 
 import { app, dialog } from "electron";
@@ -39,4 +40,7 @@ try {
 } catch (e) {
   console.error("[update]", e instanceof Error ? e.message : "erro"); // nunca impede de abrir
 }
-if (!back) void import("../index.ts");
+// Guarda o código já compilado do processo principal na pasta do app: da segunda abertura em diante o Node não
+// recompila o arquivo inteiro (~0,8 MB). Se a pasta não puder ser usada, abre do jeito normal.
+try { if (!back) module.enableCompileCache?.(join(app.getPath("userData"), "compile-cache")); } catch { /* segue sem o cache */ }
+if (!back) void import("../index.ts").then(() => { try { module.flushCompileCache?.(); } catch { /* fica para a saída */ } });
