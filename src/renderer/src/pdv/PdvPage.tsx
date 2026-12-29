@@ -36,14 +36,20 @@ import { WeighDialog } from "./WeighDialog.tsx";
 import logo from "../assets/logo.png";
 
 // Telas de uso eventual: carregadas só na primeira vez que abrem (a abertura do PDV fica mais leve)
-const CustomersPage = lazy(() => import("./CustomersPage.tsx").then((m) => ({ default: m.CustomersPage })));
-const FiscalDialog = lazy(() => import("./FiscalDialog.tsx").then((m) => ({ default: m.FiscalDialog })));
-const OrdersDialog = lazy(() => import("./OrdersDialog.tsx").then((m) => ({ default: m.OrdersDialog })));
-const KitchenDialog = lazy(() => import("./KitchenReports.tsx").then((m) => ({ default: m.KitchenDialog })));
-const ReportDialog = lazy(() => import("./KitchenReports.tsx").then((m) => ({ default: m.ReportDialog })));
-const QuickScalePage = lazy(() => import("./QuickScalePage.tsx").then((m) => ({ default: m.QuickScalePage })));
-const SyncDialog = lazy(() => import("./SyncDialog.tsx").then((m) => ({ default: m.SyncDialog })));
-const HardwareDialog = lazy(() => import("./HardwareDialog.tsx").then((m) => ({ default: m.HardwareDialog })));
+/**
+ * Carrega a tela de uso eventual; falhou (no `npm run dev` o arquivo vem do Vite pela rede do Chromium, que pode estar
+ * reiniciando), tenta de novo duas vezes antes de deixar o erro para a tela de erro.
+ */
+const retry = <T,>(load: () => Promise<T>, left = 2): Promise<T> =>
+  load().catch((e: unknown) => (left > 0 ? new Promise<T>((r) => setTimeout(() => r(retry(load, left - 1)), 700)) : Promise.reject(e)));
+const CustomersPage = lazy(() => retry(() => import("./CustomersPage.tsx")).then((m) => ({ default: m.CustomersPage })));
+const FiscalDialog = lazy(() => retry(() => import("./FiscalDialog.tsx")).then((m) => ({ default: m.FiscalDialog })));
+const OrdersDialog = lazy(() => retry(() => import("./OrdersDialog.tsx")).then((m) => ({ default: m.OrdersDialog })));
+const KitchenDialog = lazy(() => retry(() => import("./KitchenReports.tsx")).then((m) => ({ default: m.KitchenDialog })));
+const ReportDialog = lazy(() => retry(() => import("./KitchenReports.tsx")).then((m) => ({ default: m.ReportDialog })));
+const QuickScalePage = lazy(() => retry(() => import("./QuickScalePage.tsx")).then((m) => ({ default: m.QuickScalePage })));
+const SyncDialog = lazy(() => retry(() => import("./SyncDialog.tsx")).then((m) => ({ default: m.SyncDialog })));
+const HardwareDialog = lazy(() => retry(() => import("./HardwareDialog.tsx")).then((m) => ({ default: m.HardwareDialog })));
 
 type Dlg = null | "customers" | "help" | "search" | "document" | "qty" | "discount" | "approveDiscount" | "openCash" | "surcharge" | "pay" | "recover" | "cancelSale" | "cash" | "hardware" | "fiscal" | "sync" | "commands" | "tables" | "cancelItem" | "orders" | "service" | "kitchen" | "report" | "more" | "update" | "exit" | "quickScale" | { weight: Product; options?: S.ItemOptions } | { manual: Product; options?: S.ItemOptions } | { options: Product; qtyMilli?: number; itemId?: string; current?: S.ItemOptions | null };
 

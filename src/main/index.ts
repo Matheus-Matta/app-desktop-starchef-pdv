@@ -168,6 +168,10 @@ function createWindow() {
     if (d.reason !== "clean-exit" && win && !win.isDestroyed()) setTimeout(() => win?.webContents.reload(), 500);
   });
   win.webContents.on("unresponsive", () => console.error("[tela] sem resposta"));
+  // Erro da tela vai para o terminal (`npm run dev`) e para o log: antes só aparecia no DevTools, e a janela branca parecia queda.
+  win.webContents.on("console-message", (e) => {
+    if (e.level === "error") console.error("[tela]", e.message.slice(0, 2000), e.sourceId ? `(${e.sourceId.replace(/^.*\/src\//, "src/")}:${e.lineNumber})` : "");
+  });
   win.webContents.on("will-attach-webview", (event) => event.preventDefault());
 
   // A tela pede para não fechar no meio de uma venda.
