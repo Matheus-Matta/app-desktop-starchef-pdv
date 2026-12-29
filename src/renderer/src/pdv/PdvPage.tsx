@@ -49,17 +49,18 @@ const KitchenDialog = lazy(() => retry(() => import("./KitchenReports.tsx")).the
 const ReportDialog = lazy(() => retry(() => import("./KitchenReports.tsx")).then((m) => ({ default: m.ReportDialog })));
 const QuickScalePage = lazy(() => retry(() => import("./QuickScalePage.tsx")).then((m) => ({ default: m.QuickScalePage })));
 const SyncDialog = lazy(() => retry(() => import("./SyncDialog.tsx")).then((m) => ({ default: m.SyncDialog })));
+const LanDialog = lazy(() => retry(() => import("./LanDialog.tsx")).then((m) => ({ default: m.LanDialog })));
 const HardwareDialog = lazy(() => retry(() => import("./HardwareDialog.tsx")).then((m) => ({ default: m.HardwareDialog })));
 
-type Dlg = null | "customers" | "help" | "search" | "document" | "qty" | "discount" | "approveDiscount" | "openCash" | "surcharge" | "pay" | "recover" | "cancelSale" | "cash" | "hardware" | "fiscal" | "sync" | "commands" | "tables" | "cancelItem" | "orders" | "service" | "kitchen" | "report" | "more" | "update" | "exit" | "quickScale" | { weight: Product; options?: S.ItemOptions } | { manual: Product; options?: S.ItemOptions } | { options: Product; qtyMilli?: number; itemId?: string; current?: S.ItemOptions | null };
+type Dlg = null | "customers" | "help" | "search" | "document" | "qty" | "discount" | "approveDiscount" | "openCash" | "surcharge" | "pay" | "recover" | "cancelSale" | "cash" | "hardware" | "fiscal" | "sync" | "commands" | "tables" | "cancelItem" | "orders" | "service" | "kitchen" | "report" | "more" | "update" | "lan" | "exit" | "quickScale" | { weight: Product; options?: S.ItemOptions } | { manual: Product; options?: S.ItemOptions } | { options: Product; qtyMilli?: number; itemId?: string; current?: S.ItemOptions | null };
 
 /** Telas que ocupam o centro; as demais são diálogos (o cliente, F5, é diálogo). */
-const PAGES = new Set<unknown>(["pay", "customers", "orders", "commands", "tables", "cash", "kitchen", "fiscal", "sync", "report", "hardware", "more", "update", "quickScale"]);
+const PAGES = new Set<unknown>(["pay", "customers", "orders", "commands", "tables", "cash", "kitchen", "fiscal", "sync", "report", "hardware", "more", "update", "lan", "quickScale"]);
 const HAS_LETTER = /[a-zà-ú]/i;
 /** Código interno digitado (1, 2, 99…): abre a lista também. Código de barras (8+ dígitos, vindo do leitor) não abre. */
 const SHORT_CODE = /^\d{1,6}$/;
 /** Com o caixa fechado só estas telas abrem (configurar o terminal e abrir o caixa); o resto fica bloqueado, como no pdv_desktop. */
-const WITHOUT_CASH = new Set<unknown>(["customers", "cash", "openCash", "more", "hardware", "fiscal", "kitchen", "sync", "report", "help", "exit", "update", "quickScale"]);
+const WITHOUT_CASH = new Set<unknown>(["customers", "cash", "openCash", "more", "hardware", "fiscal", "kitchen", "sync", "report", "help", "exit", "update", "lan", "quickScale"]);
 
 /** Caixa fechado: cobre a área de trabalho e pede para abrir o caixa. Enter ou F6 abre; F8 vai às configurações. */
 function CashLock({ onOpen, onMore }: { onOpen: () => void; onMore: () => void }) {
@@ -169,7 +170,7 @@ function OpeningLock({ opening, hasPassword, managerOnly, onDone, onMore, onSync
     </div>
   );
 }
-const IN_MORE = new Set<unknown>(["hardware", "kitchen", "fiscal", "sync", "report", "more", "update", "quickScale"]);
+const IN_MORE = new Set<unknown>(["hardware", "kitchen", "fiscal", "sync", "report", "more", "update", "lan", "quickScale"]);
 
 /** Valor já aplicado no campo do diálogo ("12,50"); sem valor, campo vazio. */
 const moneyField = (cents?: number) => (cents ? (cents / 100).toFixed(2).replace(".", ",") : "");
@@ -214,7 +215,7 @@ function Clock() {
 const MORE = [
   ["hardware", "Equipamentos", "pi pi-desktop", "Balança, impressora, gaveta, leitor e visor", ""], ["fiscal", "Nota fiscal", "pi pi-receipt", "Certificado, CSC, série e notas", ""], ["kitchen", "Cozinha", "pi pi-print", "Cupons de cozinha e impressoras", ""],
   ["quickScale", "Balança Rápida", "pi pi-gauge", "Self-service por quilo: pesa e lança na comanda", ""],
-  ["sync", "Envio ao StarChef", "pi pi-cloud-upload", "O que falta enviar e recusas", keyOf("notifications")], ["report", "Relatório", "pi pi-chart-bar", "Vendas deste terminal", ""], ["update", "Atualização", "pi pi-sync", "Versão do app e buscar atualização", ""], ["help", "Ajuda", "pi pi-question-circle", "Todos os atalhos", keyOf("help")],
+  ["sync", "Envio ao StarChef", "pi pi-cloud-upload", "O que falta enviar e recusas", keyOf("notifications")], ["lan", "Rede da loja", "pi pi-sitemap", "Outros caixas da loja e se estão conectados", ""], ["report", "Relatório", "pi pi-chart-bar", "Vendas deste terminal", ""], ["update", "Atualização", "pi pi-sync", "Versão do app e buscar atualização", ""], ["help", "Ajuda", "pi pi-question-circle", "Todos os atalhos", keyOf("help")],
 ] as const;
 
 /** O aviso do "Sincronizar terminal": o que veio, o que ficou com a cópia guardada e o que ainda falta enviar. */
@@ -822,6 +823,7 @@ export default function PdvPage({ session, theme, onToggleTheme }: { session: Se
           }); } }} />}
         <MoreDialog open={dlg === "more"} onClose={close} onPick={setDlg} onCatalog={() => void pdv.refresh()} />
         <UpdateDialog open={dlg === "update"} onClose={close} />
+        {dlg === "lan" && <Suspense fallback={null}><LanDialog open onClose={close} /></Suspense>}
         {!isPage && !behindPay && !editing && view === "sale" && <SummaryPanel sale={sale} totals={t} parked={pdv.parked.length} items={itemsPanel}
           onTableBack={panel.tableBack} onCustomer={panel.customer} onDocument={panel.document} onCancel={panel.cancel}
           toSectors={toSectors} sending={sending} onSectors={panel.sectors}

@@ -114,7 +114,8 @@ Não há nada para digitar: os caixas se acham sozinhos. Basta que:
    - instalado **para todos os usuários** (pede administrador): o instalador já cria a regra "StarChef Desktop - rede
      da loja", só para redes privadas e de domínio;
    - instalado **só para o usuário**: o Windows pergunta na primeira vez. Responda **Permitir** em redes privadas.
-5. **Confira na F9**, no quadro "Rede da loja": cada colega aparece com o nome e se está conectado.
+5. **Confira em F8 › Rede da loja:** cada caixa aparece com o nome, o endereço, se está conectado agora (ou o último
+   contato) e se, sem internet, já dá para cobrar comanda (maioria dos caixas se enxergando). A F9 mostra o mesmo, resumido.
 
 Só roda no app **instalado**. No `npm run dev` a rede fica desligada, a não ser com `STARCHEF_REDE=1`.
 
@@ -263,7 +264,7 @@ Ver `05-atualizacao.md` para os detalhes.
 | Sintoma | Onde ver |
 |---|---|
 | Venda ou caixa não chegou ao StarChef | **F9** (fila, motivo de cada recusa, Reenviar tudo) |
-| Caixa não enxerga o outro | **F9 › Rede da loja**; firewall (porta 47815); rede do Windows como Privada; terminal ativo no StarChef |
+| Caixa não enxerga o outro | **F8 › Rede da loja**; firewall (porta 47815); rede do Windows como Privada; terminal ativo no StarChef |
 | Nota não saiu | **F8 › Nota fiscal** (fila de notas, Refazer) |
 | Balança sem peso | **F8 › Equipamentos › Balança** (porta, protocolo, teste); cabo; emulador para descartar o PDV |
 | Atualização não instala | **F8 › Atualização**; `updates/atualizacao.log` na pasta de dados |
