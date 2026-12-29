@@ -161,11 +161,22 @@ function createWindow() {
   });
   // Recarregou ou morreu: nenhuma pesagem nem captura continua sem tela.
   win.webContents.on("did-start-loading", () => hardware?.resetContext());
+  // A tela caiu: a venda está em disco, a tela volta sozinha e recupera, em vez de o caixa ficar com janela branca. Caindo
+  // sem parar (falta de memória, driver de vídeo), no máximo 3 recargas por minuto, como o visor: recarregar a cada meio
+  // segundo prendia o PC inteiro (memória enchendo e esvaziando sem fim). Passou disso, uma página simples explica.
+  const crashes: number[] = [];
   win.webContents.on("render-process-gone", (_e, d) => {
     console.error("[tela] processo da tela terminou:", d.reason, d.exitCode);
     hardware?.resetContext();
-    // A venda está em disco: a tela volta sozinha e recupera, em vez de o caixa ficar com janela branca.
-    if (d.reason !== "clean-exit" && win && !win.isDestroyed()) setTimeout(() => win?.webContents.reload(), 500);
+    if (d.reason === "clean-exit" || !win || win.isDestroyed()) return;
+    const now = Date.now();
+    crashes.push(now);
+    while (crashes.length && now - crashes[0]! > 60_000) crashes.shift();
+    if (crashes.length <= 3) return void setTimeout(() => win?.webContents.reload(), 500);
+    console.error("[tela] caiu", crashes.length, "vezes em 1 minuto: parou de recarregar");
+    const page = `<!doctype html><meta charset="utf-8"><body style="font-family:Segoe UI,sans-serif;padding:48px;background:#f8fafc;color:#0f172a"><h2>A tela do PDV caiu várias vezes seguidas</h2>
+<p>Motivo: ${String(d.reason).replace(/[^a-z-]/gi, "")}. A venda em andamento está guardada neste PC.</p><p>Feche e abra o StarChef Desktop. Se repetir, desligue a aceleração de vídeo em F8 › Atualização.</p>`;
+    void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(page)}`).catch(() => undefined);
   });
   win.webContents.on("unresponsive", () => console.error("[tela] sem resposta"));
   // Erro da tela vai para o terminal (`npm run dev`) e para o log: antes só aparecia no DevTools, e a janela branca parecia queda.
