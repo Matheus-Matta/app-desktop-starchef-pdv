@@ -428,6 +428,9 @@ if (!app.requestSingleInstanceLock()) {
   app.on("second-instance", () => showWindow());
   // Daqui em diante é saída de verdade: o "x" não esconde mais, e a bandeja some.
   app.on("before-quit", () => { quitting = true; tray?.disable(); });
+  // Processo auxiliar do Chromium que caiu (rede, GPU, utilitário): o Chromium sobe outro sozinho e nada do PDV depende
+  // dele (a rede do PDV é do processo principal). Só registra, para saber o motivo se voltar a acontecer.
+  app.on("child-process-gone", (_e, d) => { if (d.reason !== "clean-exit") console.error("[chromium] processo auxiliar terminou:", d.type, d.name ?? "", d.reason, d.exitCode); });
   void app.whenReady().then(() => {
     app.setAppUserModelId("br.com.starchef.desktop");
     Menu.setApplicationMenu(null);
