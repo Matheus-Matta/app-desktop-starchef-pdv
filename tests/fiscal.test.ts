@@ -8,6 +8,7 @@ import { documentsPage, getDoc, setNextNumber } from "../src/main/fiscal/documen
 import { accessKey, buildIni, cfopFor, FiscalDocumentError, snapshot, taxOf } from "../src/main/fiscal/ini.ts";
 import { type FiscalKit, missing, rate4, saveKit, emissionFor } from "../src/main/fiscal/kit.ts";
 import { answerRedo } from "../src/main/fiscal/redo.ts";
+import { DEFAULT_OPTIONS } from "../src/main/fiscal/ibscbs.ts";
 import { FiscalService } from "../src/main/fiscal/service.ts";
 import { openCash } from "../src/main/services/cash.ts";
 import { completeSale, loadSale } from "../src/main/services/sales.ts";
@@ -408,11 +409,11 @@ test("perfil fiscal com problema não bloqueia a nota: usa o padrão da loja ou 
   assert.equal(snapshot(sale("v"), KIT, () => null).warnings, undefined, "perfil certo: sem aviso");
 
   const ibs = structuredClone(KIT);
-  ibs.ibsCbs = true; ibs.strict = true;
+  ibs.ibsCbs = true; ibs.strict = true; ibs.ibsOptions = { ...DEFAULT_OPTIONS, defaultCode: "exigir" };
   // a loja recusa nota com perfil incompleto (configuração do StarChef): sem o grupo IBS/CBS a nota não sai
-  assert.throws(() => snapshot(sale("v"), ibs, () => null), /sem CST e cClassTrib de IBS\/CBS[^]*recusa nota com perfil incompleto/);
+  assert.throws(() => snapshot(sale("v"), ibs, () => null, new Date(2026, 5, 1)), /sem CST e cClassTrib de IBS\/CBS[^]*recusa nota com perfil incompleto/);
   ibs.strict = false; ibs.profiles.p!.ibsCbs = { cst: "550", cclass: "550001", reduction: 0, deferral: 0 };
-  assert.match(snapshot(sale("v"), ibs, () => null).warnings!.join(), /CST 550/);
+  assert.match(snapshot(sale("v"), ibs, () => null, new Date(2026, 5, 1)).warnings!.join(), /CST 550/);
 
   const none = structuredClone(k);
   none.profiles.p!.ncm = "1";

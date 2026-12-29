@@ -237,7 +237,7 @@ export class FiscalService {
   private snapshot(h: Handle, sale: Sale, kit: FiscalKit): Snapshot {
     if (kit.environment === "1" && !this.d.allowProduction) throw new FiscalDocumentError("Versão de desenvolvimento não emite em produção.");
     const profile = h.raw.prepare("SELECT fiscal_profile_id p FROM products WHERE id=?");
-    const s = snapshot(sale, kit, (id) => (profile.get(id) as { p: string | null } | undefined)?.p ?? null);
+    const s = snapshot(sale, kit, (id) => (profile.get(id) as { p: string | null } | undefined)?.p ?? null, this.now());
     s.payments.forEach((p, i) => { // a ordem é a da venda
       const id = sale.payments[i]?.tefId, a = id ? tefApproval(h, id) : null;
       if (a) p.card = { acquirerCnpj: a.acquirerCnpj, brand: a.brand, authorization: a.authorization };

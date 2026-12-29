@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ibsCbsSections, ratesOf, ruleProblem } from "../src/main/fiscal/ibscbs.ts";
+import { DEFAULT_OPTIONS, ibsCbsSections, ratesOf, ruleProblem } from "../src/main/fiscal/ibscbs.ts";
 import { buildIni, type DocLine, type Snapshot, snapshot } from "../src/main/fiscal/ini.ts";
 import type { FiscalKit } from "../src/main/fiscal/kit.ts";
 import { addItem, addPayment, newSale } from "../src/shared/sale.ts";
 
 const rule = (cst = "000", cclass = "000001", reduction = 0, deferral = 0) => ({ cst, cclass, reduction, deferral });
 const get = (secs: [string, Record<string, string>][], name: string) => secs.find(([n]) => n === name)?.[1];
-const one = (base: number, r: ReturnType<typeof rule>) => ibsCbsSections([{ base, ibsCbs: r }], 2026);
+const JUN = new Date(2026, 5, 1), CTX = { crt: "3" };
+const one = (base: number, r: ReturnType<typeof rule>) => ibsCbsSections([{ base, ibsCbs: r }], JUN, CTX);
 
 // Os mesmos números dos testes do backend (test_ibs_cbs.py).
 test("R$ 100: CBS 0,90 e IBS 0,10; R$ 25: 0,23 e 0,03", () => {
@@ -30,18 +31,18 @@ test("redução, diferimento e CST sem valor", () => {
 });
 
 test("total é a soma dos itens arredondados; item sem regra fica de fora", () => {
-  const s = ibsCbsSections([{ base: 160, ibsCbs: rule() }, { base: 160, ibsCbs: rule() }, { base: 999, ibsCbs: null }], 2026);
+  const s = ibsCbsSections([{ base: 160, ibsCbs: rule() }, { base: 160, ibsCbs: rule() }, { base: 999, ibsCbs: null }], JUN, CTX);
   assert.equal(get(s.totals, "gCBSTot")!.vCBS, "0.02"); // 1,44 → 0,01 + 0,01, e não 0,03 de 3,20
   assert.equal(get(s.totals, "IBSCBSTot")!.vBCIBSCBS, "3.20");
   assert.deepEqual(s.items[2], []);
-  assert.deepEqual(ibsCbsSections([{ base: 1 }], 2030).totals, [], "sem grupo não precisa de alíquota");
+  assert.deepEqual(ibsCbsSections([{ base: 1 }], new Date(2030, 5, 1), CTX).totals, [], "sem grupo não precisa de alíquota");
 });
 
 test("regra impossível e ano sem alíquota são recusados", () => {
   for (const [r, re] of [[rule("550", "550001"), /550/], [rule("000", "200001"), /não pertence/], [rule("000", "1"), /cClassTrib/], [rule("000", "000001", 1), /redução/], [rule("200", "200001", 0, 1), /diferimento/]] as const) assert.match(ruleProblem(r)!, re);
   assert.equal(ruleProblem(rule("515", "515001", 1, 1)), null);
-  assert.throws(() => ratesOf(2027), /2027/);
-  assert.throws(() => ibsCbsSections([{ base: 1, ibsCbs: rule() }], 2027), /2027/);
+  assert.throws(() => ratesOf(2031), /2031/);
+  assert.throws(() => ibsCbsSections([{ base: 1, ibsCbs: rule() }], new Date(2031, 0, 10), { crt: "3", options: { ...DEFAULT_OPTIONS, afterCharge: "sem_grupo" as const, chargeFrom: "2099-01-01" } }), /2031/);
 });
 
 const KIT = (profile = {}, over = {}) => ({ restaurantId: "r", environment: "2", crt: "1", cscId: "1", offlineContingency: true, ibsCbs: true, strict: false, backendSeries: [1], provider: "manual", portalUrl: "", defaultProfile: "p", fetchedAt: "",
@@ -51,10 +52,10 @@ const sale = addPayment(addItem(newSale("v"), { productId: "a", code: "1", descr
 const ini = (s: Snapshot, at = new Date(2026, 5, 1)) => buildIni(s, { series: 1, number: 1, cNF: "1", issuedAt: at, tpEmis: "1" });
 
 test("nota: grupo só com a loja ligada; perfil sem regra no modo estrito da loja: a nota não sai", () => {
-  assert.match(ini(snapshot(sale, KIT(), () => null)), /\[gCBS001\]\npCBS=0\.9000\nvCBS=0\.23/);
+  assert.match(ini(snapshot(sale, KIT(), () => null, JUN)), /\[gCBS001\]\npCBS=0\.9000\nvCBS=0\.23/);
   assert.ok(!ini(snapshot(sale, KIT({}, { ibsCbs: false }), () => null)).includes("IBSCBS"));
-  assert.ok(!ini(snapshot(sale, KIT({ ibsCbs: null }), () => null)).includes("IBSCBS"));
-  assert.throws(() => snapshot(sale, KIT({ ibsCbs: null }, { strict: true }), () => null), /cClassTrib[^]*recusa nota com perfil incompleto/);
+  assert.ok(!ini(snapshot(sale, KIT({ ibsCbs: null }, { ibsOptions: { ...DEFAULT_OPTIONS, defaultCode: "exigir" } }), () => null, JUN)).includes("IBSCBS"));
+  assert.throws(() => snapshot(sale, KIT({ ibsCbs: null }, { strict: true, ibsOptions: { ...DEFAULT_OPTIONS, defaultCode: "exigir" } }), () => null, JUN), /cClassTrib[^]*recusa nota com perfil incompleto/);
 });
 
 test("CSOSN 900 e CST 90 destacam ICMS; CST 60 com alíquota sobrando não", () => {

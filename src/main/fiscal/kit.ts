@@ -4,7 +4,7 @@
  */
 import { createHash } from "node:crypto";
 
-import type { IbsCbsRule } from "./ibscbs.ts";
+import { type IbsCbsRule, type IbsOptions, optionsOf } from "./ibscbs.ts";
 import type { Handle } from "../database/index.ts";
 import { nowIso } from "../services/common.ts";
 import { type ApiClient, ApiError } from "../backend/api.ts";
@@ -20,6 +20,8 @@ export type FiscalKit = {
   restaurantId: string; environment: "1" | "2"; crt: string; issuer: Issuer; cscId: string; offlineContingency: boolean; ibsCbs: boolean; /** Perfil incompleto bloqueia a nota (cadastro do StarChef). */ strict?: boolean;
   /** Séries que o backend usa (loja e nuvem): o desktop não pode emitir em nenhuma delas. */
   backendSeries: number[];
+  /** Opções de IBS/CBS da loja (Configuração fiscal › Reforma tributária), com o padrão por baixo. Ausente: kit anterior (o padrão). */
+  ibsOptions?: IbsOptions;
   /** Provedor do cadastro. Só "manual" não transmite: com outro, o StarChef emite sozinho quando a venda chega paga. */
   provider: string;
   /**
@@ -83,7 +85,7 @@ export async function fetchKit(api: ApiClient, restaurantId: string): Promise<Fi
   const pick = (a: unknown, b: unknown) => text(a) || text(b);
   const series = [c.series, c.cloud_series].filter((s): s is number => Number.isSafeInteger(s));
   return {
-    restaurantId, environment: c.environment, crt: text(c.crt), cscId: text(c.csc_id), offlineContingency: c.offline_contingency === true, ibsCbs: c.ibs_cbs_enabled === true, strict: c.strict_fiscal_profile === true,
+    restaurantId, environment: c.environment, crt: text(c.crt), cscId: text(c.csc_id), offlineContingency: c.offline_contingency === true, ibsCbs: c.ibs_cbs_enabled === true, strict: c.strict_fiscal_profile === true, ibsOptions: optionsOf(c.ibs_cbs_opcoes),
     issuer: { cnpj: cleanCnpj(pick(c.cnpj, r.cnpj)), ie: digits(pick(c.ie, r.state_registration)), legalName: pick(c.corporate_name, r.legal_name), tradeName: pick(c.trade_name, r.trade_name),
       street: pick(c.address_line, r.address), number: text(c.address_number) || "SN", district: pick(c.district, r.district), city: pick(c.city, r.city), cityIbge: digits(c.city_ibge),
       uf: pick(c.uf, r.state).toUpperCase(), zip: digits(pick(c.zip_code, r.zip_code)) },

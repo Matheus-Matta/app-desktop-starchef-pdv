@@ -64,7 +64,7 @@ Legenda: ✅ feito e validado · 🟡 parcial · ⬜ não iniciado. Nada é marc
 - ✅ Número reservado na transação da venda; fila com contingência, consulta antes de reenviar e recuperação após queda
 - 🟡 Autorização testada só com SEFAZ **simulada**. **Nada foi enviado à SEFAZ**: falta homologação com certificado real
 - 🟡 Emite Simples/MEI (inclusive CSOSN 900 com ICMS) e regime normal com CST 00, 40, 41, 60 e 90; o resto é bloqueado com motivo
-- ✅ IBS/CBS pelas regras do StarChef (CST 000, 200, 410, 510, 515), aceito pelo schema oficial da ACBrLib. Só as alíquotas de **2026**: outro ano é recusado
+- ✅ IBS/CBS pelas regras do StarChef (CST 000, 200, 410, 510, 515), aceito pelo schema oficial da ACBrLib. Alíquotas de **2026** e **2027** (CBS 10,4%, IBS 0,05% + 0,05%), pelo dia de Brasília; as opções da loja vêm do StarChef (Configuração fiscal › Reforma tributária): alíquotas por ano, código padrão do perfil em branco, base sem ICMS/PIS/COFINS a partir de 2027, taxa de serviço repassada fora da base, Simples/MEI sem o grupo em 2027 e, a partir de 01/03/2027 (cobrança "por fora"), nota recusada com o motivo ou sem o grupo. Ano sem alíquota é recusado
 - ✅ Exportação dos XMLs do mês (F8 › Nota fiscal); o XML do evento de cancelamento não é devolvido pelo comunicador e não vai junto
 - ✅ DANFE impresso (contingência em duas vias)
 - ✅ Recusa emitir se o provedor fiscal da loja não for Manual: o StarChef emitiria uma segunda nota

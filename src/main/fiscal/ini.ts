@@ -5,7 +5,7 @@
 import { lineTotal } from "../../shared/money.ts";
 import { type Address, grossOf, type Sale, totals } from "../../shared/sale.ts";
 import { FiscalDocumentError } from "./error.ts";
-import { ibsCbsSections, type IbsCbsRule, ratesOf, ruleProblem } from "./ibscbs.ts";
+import { brasiliaDay, chargeProblem, DEFAULT_OPTIONS, defaultRule, groupOn, ibsCbsSections, type IbsCbsRule, type IbsOptions, ratesOf, ruleProblem } from "./ibscbs.ts";
 import { type FiscalKit, missing, type TaxProfile } from "./kit.ts";
 
 export { FiscalDocumentError } from "./error.ts";
@@ -15,6 +15,8 @@ export type DocLine = {
   ncm: string; cest: string; cfop: string; origin: string; icmsCode: string; icmsRate: number; icmsValue: number;
   pisCst: string; pisRate: number; pisValue: number; cofinsCst: string; cofinsRate: number; cofinsValue: number; approx: number; base: number;
   ibsCbs?: IbsCbsRule | null;
+  /** Taxa de serviço repassada aos funcionários: sai da base do IBS/CBS (LC 214/2025, art. 274). */
+  tip?: number;
 };
 type Customer = { name: string; phone: string; address: Address | null; text: string };
 /** Retrato fiscal da venda: mudança posterior de cadastro não altera a nota. */
@@ -26,6 +28,8 @@ export type Snapshot = {
   customer?: Customer;
   /** Perfil com problema que foi trocado (pelo padrão da loja, ou sem IBS/CBS) para a nota não ficar bloqueada. */
   warnings?: string[];
+  /** Opções de IBS/CBS da loja na hora da venda. Ausente: nota anterior a elas (vale o padrão). */
+  ibsOptions?: IbsOptions;
   payments: { tPag: string; cents: number; /** Só pagamento integrado (TEF). */ card?: { acquirerCnpj: string; brand: string; authorization: string } }[]; change: number; total: number;
 };
 
@@ -76,14 +80,18 @@ function coreProblem(p: TaxProfile, simple: boolean): string | null {
   return null;
 }
 
-/** IBS/CBS do perfil: a regra, null (sem o grupo) ou o problema. */
-function ibsCbsOf(kit: FiscalKit, p: TaxProfile, year: number): { rule: IbsCbsRule | null; problem: string | null } {
+/**
+ * IBS/CBS do perfil: a regra, null (sem o grupo) ou o problema. Perfil sem CST leva o código padrão da loja (como o
+ * `retrato` do StarChef); só com "exigir" vira pendência. Pendência só conta se o grupo vai na nota deste dia.
+ */
+function ibsCbsOf(kit: FiscalKit, p: TaxProfile, day: string): { rule: IbsCbsRule | null; problem: string | null } {
   if (!kit.ibsCbs) return { rule: null, problem: null };
-  const rule = p.ibsCbs ?? null;
-  if (!rule) return { rule: null, problem: kit.strict ? `perfil ${p.name} sem CST e cClassTrib de IBS/CBS` : null };
+  const o = kit.ibsOptions ?? DEFAULT_OPTIONS, active = groupOn(o, kit.crt, day);
+  const rule = p.ibsCbs ?? defaultRule(o);
+  if (!rule) return { rule: null, problem: active && kit.strict ? `perfil ${p.name} sem CST e cClassTrib de IBS/CBS` : null };
   const problem = ruleProblem(rule);
-  if (problem) return { rule: null, problem: `perfil ${p.name}: ${problem}` };
-  if (rule.cst !== "410") ratesOf(year); // ano sem alíquota: avisa já na venda, e não só na emissão
+  if (problem) return { rule: null, problem: active ? `perfil ${p.name}: ${problem}` : null };
+  if (active && rule.cst !== "410") ratesOf(Number(day.slice(0, 4)), o); // ano sem alíquota: avisa já na venda, e não só na emissão
   return { rule, problem: null };
 }
 
@@ -92,33 +100,33 @@ function ibsCbsOf(kit: FiscalKit, p: TaxProfile, year: number): { rule: IbsCbsRu
  * Com a loja SEM o modo estrito, perfil errado não segura a nota (o DANFE na mão): a troca fica em `warnings` e na mensagem da nota, e
  * se a SEFAZ recusar, ela sai em contingência. Sem nenhum perfil com NCM e CST não há como montar a nota.
  */
-function pickProfile(kit: FiscalKit, item: string, own: string | null, simple: boolean, year: number, warnings: string[]): { p: TaxProfile; ibsCbs: IbsCbsRule | null } {
+function pickProfile(kit: FiscalKit, item: string, own: string | null, simple: boolean, day: string, warnings: string[]): { p: TaxProfile; ibsCbs: IbsCbsRule | null } {
   // "Recusar a emissão com perfil incompleto" (strict_fiscal_profile), a configuração da loja no StarChef: vale o perfil
   // do produto (o padrão só para produto sem perfil) e nada é trocado; com problema, a nota não sai. Desligado: abaixo.
   if (kit.strict) {
     const p = kit.profiles[own ?? ""] ?? (own ? undefined : kit.profiles[kit.defaultProfile ?? ""]);
     if (!p) throw new FiscalDocumentError(own ? `Perfil fiscal do produto não está neste terminal: ${item}. Use Sincronizar (Ctrl + R).` : `Sem perfil fiscal: ${item} (e a loja não tem perfil padrão).`);
-    const why = coreProblem(p, simple) ?? ibsCbsOf(kit, p, year).problem;
+    const why = coreProblem(p, simple) ?? ibsCbsOf(kit, p, day).problem;
     if (why) throw new FiscalDocumentError(`${why}: ${item}. A loja recusa nota com perfil incompleto (StarChef › Fiscal).`);
-    return { p, ibsCbs: ibsCbsOf(kit, p, year).rule };
+    return { p, ibsCbs: ibsCbsOf(kit, p, day).rule };
   }
   const candidates = [own, kit.defaultProfile].filter((id, n, a): id is string => !!id && a.indexOf(id) === n).map((id) => kit.profiles[id]).filter((p): p is TaxProfile => !!p);
   if (candidates.length === 0) throw new FiscalDocumentError(`Sem perfil fiscal: ${item} (e a loja não tem perfil padrão).`);
   const usable = candidates.filter((p) => !coreProblem(p, simple));
   if (usable.length === 0) throw new FiscalDocumentError(`${coreProblem(candidates[0]!, simple)}: ${item}.`);
-  const perfect = usable.find((p) => !ibsCbsOf(kit, p, year).problem);
+  const perfect = usable.find((p) => !ibsCbsOf(kit, p, day).problem);
   const p = perfect ?? usable[0]!;
   const first = candidates[0]!;
-  if (p !== first) warnings.push(`${item}: ${coreProblem(first, simple) ?? ibsCbsOf(kit, first, year).problem}; usado o perfil padrão ${p.name}`);
-  else if (!perfect) warnings.push(`${item}: ${ibsCbsOf(kit, p, year).problem}; nota sem IBS/CBS`);
-  return { p, ibsCbs: perfect ? ibsCbsOf(kit, p, year).rule : null };
+  if (p !== first) warnings.push(`${item}: ${coreProblem(first, simple) ?? ibsCbsOf(kit, first, day).problem}; usado o perfil padrão ${p.name}`);
+  else if (!perfect) warnings.push(`${item}: ${ibsCbsOf(kit, p, day).problem}; nota sem IBS/CBS`);
+  return { p, ibsCbs: perfect ? ibsCbsOf(kit, p, day).rule : null };
 }
 
-export function snapshot(sale: Sale, kit: FiscalKit, profileIdOf: (productId: string) => string | null): Snapshot {
+export function snapshot(sale: Sale, kit: FiscalKit, profileIdOf: (productId: string) => string | null, now = new Date()): Snapshot {
   const lack = missing(kit);
   if (lack.length) throw new FiscalDocumentError(`Cadastro fiscal incompleto no StarChef: ${lack.join(", ")}.`);
   if (kit.ibsCbs && kit.strict === undefined) throw new FiscalDocumentError("O cadastro fiscal guardado é anterior ao IBS/CBS. Conecte ao StarChef para atualizá-lo e refaça a nota.");
-  const year = new Date().getFullYear();
+  const day = brasiliaDay(now), options = kit.ibsOptions ?? DEFAULT_OPTIONS;
   const simple = isSimple(kit.crt);
   const items = sale.items.filter((i) => !i.cancelled);
   const t = totals(sale);
@@ -127,11 +135,14 @@ export function snapshot(sale: Sale, kit: FiscalKit, profileIdOf: (productId: st
   const gross = items.reduce((a, i) => a + grossOf(i), 0);
   let left = t.fee;
   const couponOf = spread(t.coupon, items.map((i) => grossOf(i) - i.discountCents));
+  // Taxa de serviço repassada aos funcionários sai da base do IBS/CBS, mas só até 15% do consumo: acima, ela INTEIRA fica
+  // (LC 214/2025, art. 274; `gorjeta_fora_da_base` do StarChef).
+  const tipOut = kit.ibsCbs && !options.feeInBase && t.fee > 0 && t.fee * 100 <= gross * 15;
   const warnings: string[] = [];
   const lines = items.map((i, idx): DocLine => {
     const feePart = idx === items.length - 1 ? left : Math.min(left, gross ? Math.floor((t.fee * grossOf(i) * 2 + gross) / (gross * 2)) : 0);
     left -= feePart;
-    const { p, ibsCbs } = pickProfile(kit, i.description, (i.productId && profileIdOf(i.productId)) || null, simple, year, warnings);
+    const { p, ibsCbs } = pickProfile(kit, i.description, (i.productId && profileIdOf(i.productId)) || null, simple, day, warnings);
     const icmsCode = (simple ? p.csosn : p.cst)!;
     const vOutro = i.surchargeCents + feePart;
     const vDesc = i.discountCents + couponOf[idx]!, vProd = grossOf(i), base = vProd - vDesc + vOutro;
@@ -139,11 +150,16 @@ export function snapshot(sale: Sale, kit: FiscalKit, profileIdOf: (productId: st
     const pisRate = hasValue(p.pisCst) ? p.pis : 0, cofinsRate = hasValue(p.cofinsCst) ? p.cofins : 0;
     return { code: i.code.slice(0, 60), description: clean(i.description).slice(0, 120), unit: i.unit, qtyMilli: i.qtyMilli, unitCents: i.unitCents, vProd, vDesc, vOutro,
       ncm: p.ncm, cest: p.cest, cfop: simple ? cfopFor(p.cfop, icmsCode) : p.cfop, origin: p.origin, icmsCode, icmsRate, icmsValue: taxOf(base, icmsRate),
-      pisCst: p.pisCst, pisRate, pisValue: taxOf(base, pisRate), cofinsCst: p.cofinsCst, cofinsRate, cofinsValue: taxOf(base, cofinsRate), approx: taxOf(base, p.approx), base, ...(ibsCbs ? { ibsCbs } : {}) };
+      pisCst: p.pisCst, pisRate, pisValue: taxOf(base, pisRate), cofinsCst: p.cofinsCst, cofinsRate, cofinsValue: taxOf(base, cofinsRate), approx: taxOf(base, p.approx), base, ...(ibsCbs ? { ibsCbs, ...(tipOut && feePart ? { tip: feePart } : {}) } : {}) };
   });
+  // Data de cobrança "por fora" passada e a loja recusa: a nota não nasce (nem gasta número), com o motivo.
+  if (kit.ibsCbs && lines.some((l) => l.ibsCbs) && groupOn(options, kit.crt, day)) {
+    const refuse = chargeProblem(options, day);
+    if (refuse) throw new FiscalDocumentError(refuse);
+  }
   const sv = sale.service;
   const who: Customer | null = sv ? { name: clean(sv.customerName).slice(0, 60), phone: (sv.phone ?? "").replace(/\D/g, "").slice(-14), address: sv.address ?? null, text: clean(sv.addressText) } : null;
-  return { environment: kit.environment, crt: kit.crt, issuer: kit.issuer, lines, document: sale.document, ...(who ? sv!.kind === "delivery" ? { delivery: who } : { customer: who } : {}), ...(warnings.length ? { warnings } : {}),
+  return { environment: kit.environment, crt: kit.crt, issuer: kit.issuer, lines, document: sale.document, ...(who ? sv!.kind === "delivery" ? { delivery: who } : { customer: who } : {}), ...(warnings.length ? { warnings } : {}), ...(kit.ibsCbs ? { ibsOptions: options } : {}),
     payments: sale.payments.map((p) => ({ tPag: TPAG[p.method], cents: p.amountCents })), change: t.change, total: t.total };
 }
 
@@ -172,7 +188,7 @@ export function buildIni(s: Snapshot, o: { series: number; number: number; cNF: 
   };
   const simple = isSimple(s.crt), homolog = s.environment === "2", e = s.issuer;
   const sum = (k: "vProd" | "vDesc" | "vOutro" | "approx" | "icmsValue" | "pisValue" | "cofinsValue") => s.lines.reduce((a, l) => a + l[k], 0);
-  const ibs = ibsCbsSections(s.lines, o.issuedAt.getFullYear());
+  const ibs = ibsCbsSections(s.lines, o.issuedAt, { options: s.ibsOptions ?? null, crt: s.crt });
   section("infNFe", { versao: "4.00" });
   section("Identificacao", { cNF: o.cNF, natOp: "VENDA DE MERCADORIA", mod: "65", serie: o.series, nNF: o.number, dhEmi: iniDate(o.issuedAt), tpNF: "1", idDest: "1", tpImp: "4", tpEmis: o.tpEmis,
     tpAmb: s.environment, finNFe: "1", indFinal: "1", indPres: s.delivery ? "4" : "1", procEmi: "0", verProc: "StarChef Desktop",
