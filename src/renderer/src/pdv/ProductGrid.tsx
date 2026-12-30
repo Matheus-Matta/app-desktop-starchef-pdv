@@ -38,15 +38,22 @@ type Props = {
 const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
 const fromCents = (p: Product) => p.unitCents + (p.requiresVariation && p.variations.length ? Math.min(...p.variations.map((v) => v.deltaCents)) : 0);
 
-/** O tamanho do cartão pela quantidade de colunas: até 4, o de sempre; daí em diante, mais compacto. */
-function density(columns: number | null | undefined) {
-  if (!columns || columns <= 4) return { card: "min-h-[96px] gap-3 p-2.5", art: "size-[70px] text-[20px]", name: "text-[13.5px]", price: "text-[16px]", meta: true };
-  if (columns <= 6) return { card: "min-h-[80px] gap-2.5 p-2", art: "size-[52px] text-[16px]", name: "text-[12.5px]", price: "text-[14.5px]", meta: true };
-  return { card: "min-h-[68px] gap-2 p-1.5", art: "size-10 text-[13px]", name: "text-[12px]", price: "text-[13.5px]", meta: false };
-}
+/**
+ * O cartão se mede pela PRÓPRIA largura (container query), e não pelo número de colunas: mais colunas do que a tela
+ * comporta (cabem 3, o PC pede 5) e a foto, o nome, a descrição e o preço diminuem juntos, aos poucos, até um mínimo
+ * legível. Na largura de sempre (230 px ou mais) fica igual ao desenho original. Estreito, some a linha de código e
+ * categoria; muito estreito, a foto vai para cima do nome, para o nome ter a largura toda.
+ */
+const CARD = {
+  box: "@container",
+  body: "flex h-full min-h-[clamp(60px,42cqw,96px)] items-center gap-[clamp(6px,5cqw,12px)] p-[clamp(6px,4.4cqw,10px)] @max-[135px]:flex-col @max-[135px]:items-stretch",
+  art: "size-[clamp(30px,30cqw,70px)] text-[length:clamp(11px,8.6cqw,20px)] @max-[135px]:size-[clamp(26px,26cqw,40px)]",
+  name: "line-clamp-2 hyphens-auto text-[length:clamp(11.5px,calc(4px_+_4.2cqw),13.5px)] @max-[135px]:line-clamp-3",
+  meta: "@max-[170px]:hidden",
+  price: "text-[length:clamp(12.5px,calc(5px_+_4.8cqw),16px)] @max-[135px]:text-[length:clamp(11px,15cqw,13px)]",
+} as const;
 
 const ProductGrid = forwardRef<ProductGridHandle, Props>(function ProductGrid({ text, step, stamp, onPick, columns: fixed }, ref) {
-  const d = density(fixed);
   const [category, setCategory] = useState<string | null>(null);
   const [data, setData] = useState<ProductPage | null>(null);
   /** A busca a que os cartões na tela pertencem: até a nova chegar, o Enter não lança o primeiro da anterior. */
@@ -143,16 +150,19 @@ const ProductGrid = forwardRef<ProductGridHandle, Props>(function ProductGrid({ 
                   <div key={p.id} role="option" aria-selected={on} data-index={i} data-product={p.code} title={p.description}
                     onMouseDown={(e) => e.preventDefault() /* o foco fica no campo de leitura */}
                     onClick={() => { setHighlight(i); onPick(p); }}
-                    className={cx("flex min-w-0 cursor-pointer items-center overflow-hidden rounded-[10px] border bg-card text-left transition select-none active:scale-[0.985]", d.card,
+                    className={cx("min-w-0 cursor-pointer overflow-hidden rounded-[10px] border bg-card text-left transition select-none active:scale-[0.985]", CARD.box,
                       on ? "border-brand shadow-[0_0_0_3px_color-mix(in_srgb,var(--ring)_25%,transparent)]" : "border-line hover:border-brand hover:shadow-sm")}>
-                    <span className={cx("grid shrink-0 place-items-center rounded-[10px] border font-extrabold", d.art,
+                    <span className={CARD.body}>
+                    <span className={cx("grid shrink-0 place-items-center rounded-[10px] border font-extrabold", CARD.art,
                       on ? "border-brand bg-brand text-on-brand" : "border-brand-border bg-brand-subtle text-brand-text")}>{initials(p.description)}</span>
                     <span className="flex min-w-0 flex-1 flex-col gap-[3px] self-stretch">
-                      <strong className={cx("line-clamp-2 leading-snug font-bold break-words text-strong", d.name)}>{p.description}</strong>
-                      <small className={cx("truncate text-[11.5px] text-muted", !d.meta && "hidden")}>{[p.code && `#${p.code}`, p.category || "Sem categoria", p.sector].filter(Boolean).join(" · ")}</small>
-                      <span className={cx("num mt-auto font-extrabold whitespace-nowrap text-brand", d.price)}>
-                        {p.requiresVariation && <small className="text-[11px] font-semibold">a partir de </small>}{brl(fromCents(p))}{p.unit === "KG" && <small className="text-[11px] font-semibold"> / kg</small>}
+                      <strong className={cx("leading-snug font-bold break-words text-strong", CARD.name)}>{p.description}</strong>
+                      <small className={cx("truncate text-[11.5px] text-muted", CARD.meta)}>{[p.code && `#${p.code}`, p.category || "Sem categoria", p.sector].filter(Boolean).join(" · ")}</small>
+                      <span className={cx("num mt-auto flex flex-wrap items-baseline gap-x-1 font-extrabold text-brand", CARD.price)}>
+                        {p.requiresVariation && <small className="text-[11px] font-semibold whitespace-nowrap">a partir de</small>}
+                        <Price cents={fromCents(p)} kg={p.unit === "KG"} />
                       </span>
+                    </span>
                     </span>
                   </div>
                 );
@@ -163,6 +173,12 @@ const ProductGrid = forwardRef<ProductGridHandle, Props>(function ProductGrid({ 
     </div>
   );
 });
+
+/** "R$ 6,50" sempre junto; só no cartão mais estreito o valor pode descer inteiro para a linha de baixo do "R$". */
+function Price({ cents, kg }: { cents: number; kg: boolean }) {
+  const [currency, ...value] = brl(cents).split(/\s/);
+  return <span className="whitespace-nowrap @max-[135px]:whitespace-normal">{currency} <span className="whitespace-nowrap">{value.join(" ")}{kg && <small className="text-[11px] font-semibold"> / kg</small>}</span></span>;
+}
 
 function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: string }) {
   return (
