@@ -114,8 +114,8 @@ O instalador do desktop agora leva o Comunicador Fiscal dentro (doc 10). O build
 `AcbrFiscal-<versão>-windows-x64.zip` / `-linux-x64.tar.gz` e confere o SHA-256 no `SHA256SUMS.txt`. Hoje o Release
 (v1.3.2) só tem o `.exe` portátil e o AppImage: a branch `feature/comunicador-avulso` passa a publicar também o avulso.
 Sem publicar uma versão com ele, a próxima tag do desktop **falha** no passo Empacotar (de propósito: nunca sai instalador
-sem comunicador). A versão está fixada em `package.json` (`comunicadorFiscal.versao` = 1.3.3): o instalador leva sempre a
-mesma (e, desde 19/12/2026, o PDV instalado também busca sozinho as versões novas 1.x do comunicador). Cada
+sem comunicador). Desde 30/12/2026 o instalador leva sempre o Release estável mais novo do comunicador (`latest`; para fixar uma,
+`COMUNICADOR_VERSAO=1.4.0` ou `--versao`) (e, desde 19/12/2026, o PDV instalado também busca sozinho as versões novas 1.x do comunicador). Cada
 Release do comunicador agora sai com o `SHA256SUMS.txt` assinado (Ed25519): antes da tag, o segredo `ASSINATURA_RELEASE`
 tem de estar no repositório app-fiscal-acbr (a chave privada está em `C:\Users\matheus\.starchef\comunicador-release-ed25519.pem`;
 a pública já está no desktop). Sem ele, o Release para no passo Assinar. Posso cadastrar o segredo, fazer push e a tag v1.3.3 do

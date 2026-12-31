@@ -2,9 +2,9 @@
 // de onde o electron-builder leva para dentro do instalador (electron-builder.yml, extraResources). O PDV abre e
 // configura esse comunicador sozinho (src/main/fiscal/managed.ts).
 //
-//   node scripts/comunicador.mjs                 → o deste sistema, na versão de package.json (comunicadorFiscal)
+//   node scripts/comunicador.mjs                 → o deste sistema, sempre o Release estável mais novo (latest)
 //   node scripts/comunicador.mjs --win --linux   → os dois
-//   node scripts/comunicador.mjs --versao 1.4.0  → outra versão publicada (ou "latest")
+//   node scripts/comunicador.mjs --versao 1.4.0  → uma versão publicada fixa (ou COMUNICADOR_VERSAO=1.4.0)
 //   node scripts/comunicador.mjs --win --de D:\projetos\fiscal_acbr\server\windows\saida\AcbrFiscal
 //                                                → copia uma pasta gerada aqui (teste local; versão "local")
 //
@@ -39,10 +39,9 @@ function args() {
     return i >= 0 ? a[i + 1] : undefined;
   };
   const systems = ["win", "linux"].filter((s) => a.includes(`--${s}`));
-  const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
   return {
     systems: systems.length ? systems : [process.platform === "win32" ? "win" : "linux"],
-    version: value("--versao") ?? process.env.COMUNICADOR_VERSAO ?? pkg.comunicadorFiscal?.versao ?? "latest",
+    version: value("--versao") ?? process.env.COMUNICADOR_VERSAO ?? "latest",
     from: value("--de"),
     pinned: value("--versao") !== undefined,
   };
